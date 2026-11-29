@@ -223,6 +223,12 @@ npx versimo rollback app         # after an automatic return to last
 
 The command reads `VERSIMO_DEPLOY_KEY`. From code, use `createDeployClient({ key })`, which has the same calls.
 
+The read key also gives each module a status badge for your README. It shows current, next with its share, or unhealthy in red:
+
+```md
+![billing](https://versimo.dev/api/records/<read key>/billing.svg)
+```
+
 ## Health checks
 
 Your monitoring decides when current is unhealthy. When it does, write the record with `healthy: false`. Users get last at once. Then call `rollback` to make it permanent, and ship the fix as a patch.
