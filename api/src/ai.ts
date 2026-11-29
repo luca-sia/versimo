@@ -83,3 +83,102 @@ export function reviewComment(result: ReviewResult, quality: Quality): string {
   if (result.kind === 'refused') return `The AI review could not be written for this change.${footer}`;
   return `${result.text}${footer}`;
 }
+
+/** What a patch draft may read: the diff that broke the module and the changed files at the failed version. */
+export const MAX_PATCH_INPUT_CHARS = 200_000;
+/** At most this many files may change in one patch draft, to keep it a patch. */
+export const MAX_PATCH_FILES = 5;
+
+export interface PatchInput {
+  repo: string;
+  module: string;
+  /** The version that failed and was rolled back. */
+  failed: string;
+  /** The version traffic went back to. */
+  good: string;
+  /** What went wrong, from the rollback or the person. */
+  note: string;
+  /** The diff from good to failed. */
+  diff: string;
+  /** Changed files as they are at the failed version. */
+  files: { path: string; content: string }[];
+}
+
+export type PatchResult =
+  | { kind: 'patch'; summary: string; files: { path: string; content: string }[] }
+  | { kind: 'none'; reason: string }
+  | { kind: 'too-big' }
+  | { kind: 'refused' };
+
+const PATCH_SYSTEM = `You write semver patch fixes for modules shipped with Versimo. A module's new version failed in production and traffic went back to the last good version. You get the diff from the good version to the failed one, the changed files at the failed version, and what went wrong.
+
+Write the smallest fix that keeps the intent of the change and removes the failure. Do not refactor, rename or add features. Change at most ${MAX_PATCH_FILES} files, and only files you were given. Return each changed file in full.
+
+If you cannot find a safe fix from what you were given, return no files and say why in the summary. A wrong fix is worse than none.
+
+The summary is one plain British English sentence that will be the pull request title after the version.`;
+
+const PATCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    files: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { path: { type: 'string' }, content: { type: 'string' } },
+        required: ['path', 'content'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['summary', 'files'],
+  additionalProperties: false,
+};
+
+/** The next patch version: 2.4.0 gives 2.4.1. Pre-release parts are dropped. */
+export function nextPatch(version: string): string {
+  const [major, minor, patch] = version.split(/[-+]/)[0]!.split('.').map(Number) as [number, number, number];
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+export async function draftPatch(link: AiLink, input: PatchInput, doFetch: typeof fetch): Promise<PatchResult> {
+  const size = input.diff.length + input.files.reduce((n, f) => n + f.content.length, 0);
+  if (size > MAX_PATCH_INPUT_CHARS) return { kind: 'too-big' };
+  const q = QUALITIES[link.quality];
+  const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
+  const files = input.files.map((f) => `=== ${f.path} ===\n${f.content}`).join('\n\n');
+  const prompt = `Repository: ${input.repo}\nModule: ${input.module}\nFailed version: ${input.failed}\nRolled back to: ${input.good}\nWhat went wrong: ${input.note}\n\nDiff from ${input.good} to ${input.failed}:\n${input.diff}\n\nChanged files at ${input.failed}:\n${files}`;
+  const message = await client.beta.messages.create({
+    model: q.model,
+    max_tokens: 16000,
+    system: PATCH_SYSTEM,
+    output_config: { effort: q.effort, format: { type: 'json_schema', schema: PATCH_SCHEMA } },
+    ...(link.quality === 'fast' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
+    messages: [{ role: 'user', content: prompt }],
+  });
+  if (message.stop_reason === 'refusal') return { kind: 'refused' };
+  if (message.stop_reason === 'max_tokens') return { kind: 'none', reason: 'The fix was too long for one patch.' };
+  const text = message.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  let parsed: { summary?: unknown; files?: unknown };
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { kind: 'none', reason: 'The model did not return a readable fix.' };
+  }
+  const summary = typeof parsed.summary === 'string' ? parsed.summary.trim().slice(0, 200) : '';
+  const allowed = new Set(input.files.map((f) => f.path));
+  const out = Array.isArray(parsed.files)
+    ? parsed.files.filter(
+        (f): f is { path: string; content: string } =>
+          typeof f?.path === 'string' && typeof f?.content === 'string' && allowed.has(f.path),
+      )
+    : [];
+  // Only files it was shown, and few of them, or the draft is dropped.
+  if (Array.isArray(parsed.files) && out.length !== parsed.files.length) {
+    return { kind: 'none', reason: 'The fix touched files it was not shown.' };
+  }
+  if (out.length === 0) return { kind: 'none', reason: summary || 'No safe fix was found.' };
+  if (out.length > MAX_PATCH_FILES) return { kind: 'none', reason: `The fix changed more than ${MAX_PATCH_FILES} files.` };
+  return { kind: 'patch', summary: summary || 'Fix the failure', files: out };
+}

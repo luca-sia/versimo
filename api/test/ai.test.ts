@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it } from 'node:test';
 
-import { MAX_DIFF_CHARS, reviewComment } from '../src/ai.js';
+import { MAX_DIFF_CHARS, nextPatch, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { sign } from '../src/session.js';
@@ -23,13 +23,28 @@ const config: Config = {
 interface Fake {
   diff: string;
   stop: string;
+  /** What the model answers. A patch draft answers JSON. */
+  reply: string;
+  /** Files changed between the good and failed tags. */
+  changed: string[];
+  git: { method: string; path: string; body: any }[];
   messages: any[];
   reviews: { path: string; body: any }[];
   calls: string[];
 }
 
 function fakes(over: Partial<Fake> = {}) {
-  const s: Fake = { diff: 'diff --git a/x.ts b/x.ts\n+const a = 1;\n', stop: 'end_turn', messages: [], reviews: [], calls: [], ...over };
+  const s: Fake = {
+    diff: 'diff --git a/x.ts b/x.ts\n+const a = 1;\n',
+    stop: 'end_turn',
+    reply: 'Needs changes\n- x.ts:1 add a test',
+    changed: ['src/billing.ts'],
+    git: [],
+    messages: [],
+    reviews: [],
+    calls: [],
+    ...over,
+  };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
@@ -49,7 +64,7 @@ function fakes(over: Partial<Fake> = {}) {
           type: 'message',
           role: 'assistant',
           model: body.model,
-          content: s.stop === 'refusal' ? [] : [{ type: 'text', text: 'Needs changes\n- x.ts:1 add a test' }],
+          content: s.stop === 'refusal' ? [] : [{ type: 'text', text: s.reply }],
           stop_reason: s.stop,
           usage: { input_tokens: 10, output_tokens: 5 },
         });
@@ -61,6 +76,22 @@ function fakes(over: Partial<Fake> = {}) {
       }
       if (url.pathname === '/repos/acme/shop/pulls/7' && headers.get('accept') === 'application/vnd.github.diff') {
         return new Response(s.diff);
+      }
+      if (url.pathname === '/repos/acme/shop/compare/billing/v2.4.0...billing/v2.5.0') {
+        if (headers.get('accept') === 'application/vnd.github.diff') return new Response(s.diff);
+        return Response.json({ files: [...s.changed.map((filename) => ({ filename, status: 'modified' })), { filename: 'old.ts', status: 'removed' }] });
+      }
+      if (url.pathname.startsWith('/repos/acme/shop/contents/') && url.searchParams.get('ref') === 'billing/v2.5.0') {
+        return new Response(`// ${url.pathname.slice('/repos/acme/shop/contents/'.length)} at 2.5.0\nexport const total = (a) => a.price * a.qty;\n`);
+      }
+      if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
+      if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
+      if (url.pathname === '/repos/acme/shop/git/commits/base1') return Response.json({ tree: { sha: 'tree1' } });
+      if (url.pathname.startsWith('/repos/acme/shop/git/') || (url.pathname === '/repos/acme/shop/pulls' && method === 'POST')) {
+        const body = JSON.parse(String(init?.body));
+        s.git.push({ method, path: url.pathname, body });
+        if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
+        return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
       }
       if (url.pathname === '/repos/acme/shop/pulls/7/reviews' && method === 'POST') {
         s.reviews.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
@@ -224,5 +255,112 @@ describe('AI review on pull requests', () => {
 describe('review comment', () => {
   it('names the quality and the own key on every comment', () => {
     assert.match(reviewComment({ kind: 'review', text: 'Looks good', model: 'm' }, 'fast'), /^Looks good\n\n<sub>Versimo AI review, fast quality/);
+  });
+});
+
+describe('AI patch drafts after a rollback', () => {
+  const fix = JSON.stringify({
+    summary: 'Guard against a missing quantity',
+    files: [{ path: 'src/billing.ts', content: 'export const total = (a) => a.price * (a.qty ?? 1);\n' }],
+  });
+
+  async function rolledBack(over: Partial<Fake> = {}, opts: { key?: boolean; repo?: boolean } = {}) {
+    const ctx = await setup({ reply: fix, ...over });
+    if (opts.repo !== false) await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    if (opts.key !== false) await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
+    await ctx.call('POST', `/api/projects/${ctx.project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    const res = await ctx.call('POST', `/api/projects/${ctx.project.id}/modules/billing/rollback`, { note: 'Checkout total was NaN' });
+    return { ...ctx, res };
+  }
+
+  it('drafts a patch from the rolled back diff and opens it as a pull request without auto merge', async () => {
+    const { res, settle, fake } = await rolledBack();
+    assert.equal(res.status, 200);
+    const out = await res.json();
+    assert.equal(out.module.current, '2.4.0');
+    assert.equal(out.patch, 'queued');
+    await settle();
+
+    assert.equal(fake.messages.length, 1);
+    const sent = fake.messages[0].body;
+    assert.equal(sent.model, 'claude-opus-5-5');
+    assert.equal(sent.output_config.effort, 'high');
+    assert.equal(sent.output_config.format.type, 'json_schema');
+    const prompt: string = sent.messages[0].content;
+    assert.match(prompt, /Failed version: 2\.5\.0[\s\S]*Rolled back to: 2\.4\.0[\s\S]*Checkout total was NaN/);
+    assert.match(prompt, /=== src\/billing\.ts ===/);
+    assert.doesNotMatch(prompt, /old\.ts/);
+
+    const tree = fake.git.find((g) => g.path.endsWith('/git/trees'))!;
+    assert.deepEqual(tree.body.tree.map((t: any) => t.path), ['src/billing.ts']);
+    const ref = fake.git.find((g) => g.path.endsWith('/git/refs'))!;
+    assert.equal(ref.body.ref, 'refs/heads/versimo/patch-billing-v2.5.1');
+    const pull = fake.git.find((g) => g.path.endsWith('/pulls'))!;
+    assert.equal(pull.body.title, 'billing v2.5.1: Guard against a missing quantity');
+    assert.match(pull.body.body, /AI draft[\s\S]*Auto merge is off/);
+    // No auto merge call.
+    assert.ok(!fake.calls.some((c) => c.endsWith('/graphql')));
+  });
+
+  it('opens nothing when the model finds no safe fix or touches a file it was not shown', async () => {
+    for (const reply of [
+      JSON.stringify({ summary: 'Not enough to go on', files: [] }),
+      JSON.stringify({ summary: 'x', files: [{ path: 'src/other.ts', content: 'x' }] }),
+    ]) {
+      const { settle, fake } = await rolledBack({ reply });
+      await settle();
+      assert.equal(fake.messages.length, 1);
+      assert.equal(fake.git.length, 0);
+    }
+  });
+
+  it('does not ask for a patch without a key or a repository, and the rollback still works', async () => {
+    for (const opts of [{ key: false }, { repo: false }]) {
+      const { res, settle, fake } = await rolledBack({}, opts);
+      assert.equal(res.status, 200);
+      assert.equal('patch' in (await res.json()), false);
+      await settle();
+      assert.equal(fake.messages.length, 0);
+    }
+  });
+
+  it('skips too many changed files without calling the model', async () => {
+    const changed = Array.from({ length: 21 }, (_, i) => `src/f${i}.ts`);
+    const { call, project, fake } = await rolledBack({ changed }, { key: true });
+    // The automatic draft ran too. Ask again by hand and read the answer.
+    fake.messages.length = 0;
+    const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { patch: { kind: 'too-big' } });
+    assert.equal(fake.messages.length, 0);
+  });
+
+  it('asks again by hand and answers with the pull request', async () => {
+    const { call, project, settle, fake } = await rolledBack();
+    await settle();
+    fake.git.length = 0;
+    const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, { note: 'Still NaN for gift cards' });
+    assert.deepEqual(await res.json(), { patch: { kind: 'pr', version: '2.5.1', number: 9, url: 'https://github.com/acme/shop/pull/9' } });
+    assert.match(fake.messages.at(-1).body.messages[0].content, /Still NaN for gift cards/);
+  });
+
+  it('refuses a hand request with no key, no repository or no rollback', async () => {
+    const none = await setup();
+    await none.call('POST', `/api/projects/${none.project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    const path = `/api/projects/${none.project.id}/modules/billing/ai-patch`;
+    assert.match((await (await none.call('POST', path, {})).json()).error, /Anthropic API key/);
+    await none.call('PUT', `/api/projects/${none.project.id}/ai`, { quality: 'fast', apiKey: GOOD_KEY });
+    assert.match((await (await none.call('POST', path, {})).json()).error, /GitHub repository/);
+    await none.store.setGithub(none.user.id, none.project.id, { installationId: 42, repo: 'acme/shop' });
+    const res = await none.call('POST', path, {});
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /no rollback/);
+  });
+});
+
+describe('next patch version', () => {
+  it('bumps the patch and drops pre-release parts', () => {
+    assert.equal(nextPatch('2.4.0'), '2.4.1');
+    assert.equal(nextPatch('1.0.9-rc.1'), '1.0.10');
   });
 });

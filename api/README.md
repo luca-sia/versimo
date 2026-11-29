@@ -95,6 +95,17 @@ With a key saved and the repository connected, every pull request opened, reopen
 - The review runs after the webhook answers, with `waitUntil`.
 - The key is sealed like the PostHog key (HKDF, purpose `anthropic-key`). It only ever goes to `api.anthropic.com`.
 
+## AI patch drafts after a rollback
+
+When a module rolls back, from the app or from CI with the deploy key, and the project has a key and a repository, Versimo drafts the semver patch for the failed version.
+
+- It compares the tags `module/v<good>` and `module/v<failed>`, reads the changed files at the failed tag and asks the model for the smallest fix as JSON.
+- The fix may only change files it was shown, at most five. Otherwise, or when the model finds no safe fix, nothing is opened.
+- More than 20 changed files or over 200,000 characters of input is not sent.
+- A good draft opens a pull request from `versimo/patch-<module>-v<next patch>`, titled `<module> v<next patch>: <summary>`. Auto merge stays off, so a person reviews it.
+- A `note` on the rollback goes to the model as what went wrong.
+- `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none.
+
 ## Data
 
 `migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`.

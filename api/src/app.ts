@@ -8,7 +8,17 @@ import {
   type ModuleRecord,
 } from '../../src/index.js';
 import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../src/github/index.js';
-import { checkAnthropicKey, isQuality, QUALITIES, reviewComment, reviewPullRequest, type Quality } from './ai.js';
+import {
+  checkAnthropicKey,
+  draftPatch,
+  isQuality,
+  MAX_PATCH_INPUT_CHARS,
+  nextPatch,
+  QUALITIES,
+  reviewComment,
+  reviewPullRequest,
+  type Quality,
+} from './ai.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
@@ -66,6 +76,24 @@ const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+/** A patch draft reads at most this many changed files. More than that is not a patch. */
+const MAX_PATCH_SOURCE_FILES = 20;
+
+interface PatchJob {
+  installationId: number;
+  repo: string;
+  module: string;
+  failed: string;
+  good: string;
+  note: string;
+  link: { quality: Quality; apiKey: string };
+}
+
+type PatchOutcome =
+  | { kind: 'pr'; version: string; number: number; url: string }
+  | { kind: 'none'; reason: string }
+  | { kind: 'too-big' }
+  | { kind: 'refused' };
 
 interface GithubState {
   uid: string;
@@ -332,7 +360,20 @@ export function createApp(deps: Deps) {
       s.deployKey ? null : s.uid,
     );
     if (!updated) throw new HttpError(404, 'No such module');
-    return json({ module: updated, posthog: await syncShares(s.uid, projectId, [updated]) });
+    const posthog = await syncShares(s.uid, projectId, [updated]);
+    if (action === 'rollback') {
+      // A rollback asks for a patch draft on its own when the project has an AI key and a repository.
+      const job = await patchJob(s.uid, projectId, module, typeof input.note === 'string' ? input.note : '');
+      if (job) {
+        const work = runPatch(job).catch((error) => {
+          console.warn(`ai patch failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        });
+        if (deps.waitUntil) deps.waitUntil(work);
+        else await work;
+        return json({ module: updated, posthog, patch: 'queued' });
+      }
+    }
+    return json({ module: updated, posthog });
   }
 
   /** The project's PostHog with its key opened, 'off' when not connected, null when the key cannot be opened. */
@@ -519,6 +560,69 @@ export function createApp(deps: Deps) {
     await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), reviewComment(result, link.quality));
   }
 
+  /**
+   * What a patch draft needs, read while the database is open: the key, the repository and the
+   * versions of the module's latest rollback. Null when any of them is missing.
+   */
+  async function patchJob(uid: string, projectId: string, module: string, note: string): Promise<PatchJob | null> {
+    if (!config.github) return null;
+    const gh = await store.getGithub(uid, projectId);
+    if (!gh?.repo) return null;
+    const link = await reviewKey([projectId]);
+    if (!link) return null;
+    const entry = (await store.listHistory(projectId, 500)).find((h) => h.module === module && h.action === 'rollback');
+    if (!entry?.from || !entry.to) return null;
+    const why = note.trim().slice(0, 2000) || `${module} v${entry.from} was rolled back to v${entry.to}.`;
+    return { installationId: gh.installationId, repo: gh.repo, module, failed: entry.from, good: entry.to, note: why, link };
+  }
+
+  /** Drafts a semver patch for a rolled back version and opens it as a pull request for a person to review. */
+  async function runPatch(job: PatchJob): Promise<PatchOutcome> {
+    const app = github();
+    const tag = (v: string) => `${job.module}/v${v}`;
+    const { diff, files } = await app.compare(job.installationId, job.repo, tag(job.good), tag(job.failed));
+    if (files.length === 0) return { kind: 'none', reason: `Nothing changed between v${job.good} and v${job.failed}.` };
+    if (files.length > MAX_PATCH_SOURCE_FILES || diff.length > MAX_PATCH_INPUT_CHARS) return { kind: 'too-big' };
+    const sources = await Promise.all(
+      files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
+    );
+    const result = await draftPatch(
+      job.link,
+      { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources },
+      doFetch,
+    );
+    if (result.kind !== 'patch') return result;
+    const version = nextPatch(job.failed);
+    const pr = await app.openPatchPr(job.installationId, job.repo, {
+      head: `versimo/patch-${job.module}-v${version}`,
+      title: `${job.module} v${version}: ${result.summary}`,
+      body: [
+        `${job.module} v${job.failed} failed and was rolled back to v${job.good}.`,
+        '',
+        `What went wrong: ${job.note}`,
+        '',
+        `This is an AI draft of the v${version} patch. Read it and test it before you merge. Auto merge is off.`,
+        '',
+        `Changed: ${result.files.map((f) => `\`${f.path}\``).join(', ')}`,
+        '',
+        `<sub>Versimo AI patch draft, ${job.link.quality} quality, on your own Anthropic key.</sub>`,
+      ].join('\n'),
+      files: result.files,
+    });
+    return { kind: 'pr', version, number: pr.number, url: pr.url };
+  }
+
+  /** Asks for a patch draft now and waits for it, so the app can show the pull request or why there is none. */
+  async function aiPatch(s: Session, projectId: string, module: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    if (!(await store.aiForProject(projectId))) throw new HttpError(400, 'Add your Anthropic API key first');
+    const gh = await store.getGithub(s.uid, projectId);
+    if (!config.github || !gh?.repo) throw new HttpError(400, 'Connect a GitHub repository first');
+    const job = await patchJob(s.uid, projectId, module, typeof input.note === 'string' ? input.note : '');
+    if (!job) throw new HttpError(400, `${module} has no rollback to fix`);
+    return json({ patch: await runPatch(job) });
+  }
+
   function github() {
     if (!config.github) throw new HttpError(503, 'The GitHub app is not set up yet');
     return githubApp(config.github, doFetch);
@@ -703,6 +807,9 @@ export function createApp(deps: Deps) {
       return json({ history: await store.listHistory(p.id, limit) });
     }
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
+    if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {
+      return aiPatch(s, p.id, moduleName, request);
+    }
     if (sub === 'modules' && moduleName && action && !extra && method === 'POST') {
       return changeModule(s, p.id, moduleName, action, request);
     }
