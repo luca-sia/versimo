@@ -50,6 +50,7 @@ export default {
     const app = createApp({
       oidc: kept.oidc,
       fetch: doFetch,
+      waitUntil: (promise) => ctx.waitUntil(promise),
       store: new PgStore(sql),
       config: {
         issuer: env.ISSUER,

@@ -26,9 +26,9 @@ For a module with no record yet, Versimo starts one from its tags: current is th
 | --- | --- | --- |
 | Metadata | Read | Required by GitHub for every app |
 | Contents | Write | Read code and tags, and create the branch a pull request comes from |
-| Pull requests | Write | Open pull requests and turn on auto merge |
+| Pull requests | Write | Open pull requests, turn on auto merge and post the AI review |
 
-Events: `create` (a new tag adds its module) and `pull_request` (a draft or patch merged or closed). GitHub also sends `installation` events, so uninstalling the app disconnects its projects.
+Events: `create` (a new tag adds its module) and `pull_request` (a draft or patch merged or closed, and the AI review when the project has its own key). GitHub also sends `installation` events, so uninstalling the app disconnects its projects.
 
 GitHub has no permission for "create branches but not push to main". Contents write is the narrowest level that lets an app open a pull request from its own branch. Versimo keeps the promise in two ways:
 

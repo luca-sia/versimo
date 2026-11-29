@@ -1,4 +1,4 @@
-import { createAppJwt, createGitHub, getInstallationToken } from '../../src/github/index.js';
+import { createAppJwt, createGitHub, getInstallationToken, type FileChange } from '../../src/github/index.js';
 
 export interface GithubConfig {
   /** The GitHub App id. */
@@ -87,6 +87,73 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       const [owner, name] = repo.split('/') as [string, string];
       const token = await installationToken(installationId);
       return createGitHub({ token, fetch: doFetch, apiUrl: api }).moduleVersions(owner, name);
+    },
+
+    /** The pull request's diff, as GitHub renders it. */
+    async pullDiff(installationId: number, repo: string, number: number): Promise<string> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/${number}`, {
+        headers: { ...headers(token), accept: 'application/vnd.github.diff' },
+      });
+      if (!res.ok) throw new Error(`GitHub diff ${repo}#${number}: ${res.status}`);
+      return res.text();
+    },
+
+    /** The diff between two refs and the files it changes, skipping removed ones. */
+    async compare(installationId: number, repo: string, base: string, head: string): Promise<{ diff: string; files: string[] }> {
+      const token = await installationToken(installationId);
+      const ref = (r: string) => encodeURIComponent(r).replace(/%2F/g, '/');
+      const url = `${api}/repos/${repo}/compare/${ref(base)}...${ref(head)}`;
+      const [info, diff] = await Promise.all([
+        doFetch(url, { headers: headers(token) }),
+        doFetch(url, { headers: { ...headers(token), accept: 'application/vnd.github.diff' } }),
+      ]);
+      if (!info.ok || !diff.ok) throw new Error(`GitHub compare ${repo} ${base}...${head}: ${info.status}/${diff.status}`);
+      const body = (await info.json()) as { files?: { filename: string; status: string }[] };
+      const files = (body.files ?? []).filter((f) => f.status !== 'removed').map((f) => f.filename);
+      return { diff: await diff.text(), files };
+    },
+
+    /** One file's text at a ref. */
+    async fileAt(installationId: number, repo: string, ref: string, path: string): Promise<string> {
+      const token = await installationToken(installationId);
+      const file = path.split('/').map(encodeURIComponent).join('/');
+      const res = await doFetch(`${api}/repos/${repo}/contents/${file}?ref=${encodeURIComponent(ref)}`, {
+        headers: { ...headers(token), accept: 'application/vnd.github.raw+json' },
+      });
+      if (!res.ok) throw new Error(`GitHub file ${repo}:${path}@${ref}: ${res.status}`);
+      return res.text();
+    },
+
+    /** Opens a pull request from a new branch. Auto merge stays off, so a person reviews it. */
+    async openPatchPr(
+      installationId: number,
+      repo: string,
+      input: { head: string; title: string; body: string; files: FileChange[] },
+    ): Promise<{ number: number; url: string }> {
+      const [owner, name] = repo.split('/') as [string, string];
+      const token = await installationToken(installationId);
+      const pr = await createGitHub({ token, fetch: doFetch, apiUrl: api }).openPullRequest({
+        owner,
+        repo: name,
+        head: input.head,
+        title: input.title,
+        body: input.body,
+        files: input.files,
+        autoMerge: false,
+      });
+      return { number: pr.number, url: pr.url };
+    },
+
+    /** Posts a review comment that neither approves nor blocks. */
+    async commentReview(installationId: number, repo: string, number: number, commitId: string, body: string): Promise<void> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/${number}/reviews`, {
+        method: 'POST',
+        headers: { ...headers(token), 'content-type': 'application/json' },
+        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body }),
+      });
+      if (!res.ok) throw new Error(`GitHub review ${repo}#${number}: ${res.status}`);
     },
   };
 }
