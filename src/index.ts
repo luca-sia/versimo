@@ -1,3 +1,11 @@
+export {
+  affectedModules,
+  allModules,
+  matchesPattern,
+  validateAffectedMap,
+  type AffectedMap,
+  type AffectedResult,
+} from './affected.js';
 export { bucketFor } from './bucket.js';
 export { resolve, resolveVersion } from './resolve.js';
 export { draftNext, promote, rollback, setRollout } from './transitions.js';

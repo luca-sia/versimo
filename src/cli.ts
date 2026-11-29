@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { affectedModules, allModules, type AffectedMap } from './affected.js';
 import { createDeployClient } from './deploy.js';
 
 declare const process: {
   argv: string[];
   env: Record<string, string | undefined>;
   exitCode?: number;
+  stdin: AsyncIterable<string | Uint8Array>;
   stdout: { write(s: string): void };
   stderr: { write(s: string): void };
 };
@@ -17,8 +19,11 @@ const USAGE = `Usage: versimo <command> [args]
   rollout <module> <0-100>
   promote <module>
   rollback <module>
+  affected [map] [--all]
 
-Needs VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
+The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
+affected reads changed files from stdin, one per line, and prints <module>=true|false
+for each module in the map (default versimo.ci.json). --all turns every module on.
 `;
 
 async function main(args: string[]): Promise<number> {
@@ -28,6 +33,7 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(USAGE);
     return command ? 0 : 2;
   }
+  if (command === 'affected') return affected(args.slice(1));
   if (!key) {
     process.stderr.write('Set VERSIMO_DEPLOY_KEY to the project deploy key.\n');
     return 2;
@@ -61,6 +67,29 @@ async function main(args: string[]): Promise<number> {
       process.stderr.write(USAGE);
       return 2;
   }
+}
+
+async function affected(args: string[]): Promise<number> {
+  const mapPath = args.find((a) => !a.startsWith('--')) ?? 'versimo.ci.json';
+  // Loaded at run time so the library build keeps no Node types.
+  const fs = (await import('node:' + 'fs/promises')) as { readFile(path: string, enc: 'utf8'): Promise<string> };
+  const map = JSON.parse(await fs.readFile(mapPath, 'utf8')) as AffectedMap;
+  let result;
+  if (args.includes('--all')) result = allModules(map);
+  else {
+    let input = '';
+    const decoder = new TextDecoder();
+    for await (const chunk of process.stdin) input += typeof chunk === 'string' ? chunk : decoder.decode(chunk);
+    result = affectedModules(map, input.split('\n'));
+  }
+  for (const [name, on] of Object.entries(result.modules)) process.stdout.write(`${name}=${on}\n`);
+  const on = Object.keys(result.modules).filter((n) => result.modules[n]);
+  process.stderr.write(
+    result.unmatched.length
+      ? `Not in the map, so everything runs: ${result.unmatched.join(', ')}\n`
+      : `Runs: ${on.length ? on.join(', ') : 'nothing'}\n`,
+  );
+  return 0;
 }
 
 main(process.argv.slice(2)).then(

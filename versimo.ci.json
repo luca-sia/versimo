@@ -1,0 +1,15 @@
+{
+  "modules": {
+    "spec": { "paths": ["spec/", "schema/"] },
+    "ts": {
+      "paths": ["src/", "test/", "github-app/", "package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json"],
+      "uses": ["spec"]
+    },
+    "api": { "paths": ["api/"], "uses": ["ts"] },
+    "python": { "paths": ["packages/python/"], "uses": ["spec"] },
+    "go": { "paths": ["packages/go/"], "uses": ["spec"] },
+    "kotlin": { "paths": ["packages/kotlin/"], "uses": ["spec"] },
+    "swift": { "paths": ["packages/swift/", "Package.swift"], "uses": ["spec"] }
+  },
+  "ignore": ["docs/", "*.md", "LICENSE"]
+}
