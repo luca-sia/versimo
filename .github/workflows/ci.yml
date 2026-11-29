@@ -1,28 +1,84 @@
 name: CI
 
+# Change-scoped: each job runs only when its module, or a module it uses, changed.
+# The map is versimo.ci.json and the rule is `versimo affected`. A file the map does not
+# know runs everything. The nightly run and a manual run test everything.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      spec: ${{ steps.affected.outputs.spec }}
+      ts: ${{ steps.affected.outputs.ts }}
+      api: ${{ steps.affected.outputs.api }}
+      python: ${{ steps.affected.outputs.python }}
+      go: ${{ steps.affected.outputs.go }}
+      kotlin: ${{ steps.affected.outputs.kotlin }}
+      swift: ${{ steps.affected.outputs.swift }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base="$PR_BASE"
+          [ "$EVENT" = push ] && base="$PUSH_BASE"
+          if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ] || [ -z "$base" ] \
+            || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            node --import tsx src/cli.ts affected --all >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --no-renames "$base"...HEAD | node --import tsx src/cli.ts affected >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+  # Matrix jobs skip their steps, not the job, so their check names stay the same.
   test:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         node: [20, 22]
+    env:
+      RUN: ${{ needs.changes.outputs.ts }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - if: env.RUN != 'true'
+        run: echo "No TypeScript change, nothing to test."
+      - if: env.RUN == 'true'
+        uses: actions/checkout@v4
+      - if: env.RUN == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - if: env.RUN == 'true'
+        run: npm ci
+      - if: env.RUN == 'true'
+        run: npm run typecheck
+      - if: env.RUN == 'true'
+        run: npm test
+      - if: env.RUN == 'true'
+        run: npm run build
 
   api:
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -61,36 +117,55 @@ jobs:
           ./gitleaks git --redact --verbose .
 
   python:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python: ['3.10', '3.13']
+    env:
+      RUN: ${{ needs.changes.outputs.python }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - if: env.RUN != 'true'
+        run: echo "No Python change, nothing to test."
+      - if: env.RUN == 'true'
+        uses: actions/checkout@v4
+      - if: env.RUN == 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests
+      - if: env.RUN == 'true'
+        run: python -m unittest discover -s tests
         working-directory: packages/python
         env:
           PYTHONPATH: src
 
   go:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         go: ['1.22', 'stable']
+    env:
+      RUN: ${{ needs.changes.outputs.go }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - if: env.RUN != 'true'
+        run: echo "No Go change, nothing to test."
+      - if: env.RUN == 'true'
+        uses: actions/checkout@v4
+      - if: env.RUN == 'true'
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go }}
-      - run: go vet ./...
+      - if: env.RUN == 'true'
+        run: go vet ./...
         working-directory: packages/go
-      - run: go test ./...
+      - if: env.RUN == 'true'
+        run: go test ./...
         working-directory: packages/go
 
   kotlin:
+    needs: changes
+    if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +180,8 @@ jobs:
         working-directory: packages/kotlin
 
   swift:
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
