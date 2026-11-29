@@ -453,6 +453,30 @@ describe('records for apps', () => {
     assert.equal(await status(`/api/records/${second}/billing.json`), 404);
   });
 
+  it('serves a status badge for a README with the same read key', async () => {
+    const { app, session, id } = await setUp();
+    const key = await newKey(app, session, id);
+    const svg = async (path: string) => {
+      const res = await app(new Request(ORIGIN + path));
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      return res.text();
+    };
+    const ok = await svg(`/api/records/${key}/billing.svg`);
+    assert.match(ok, /^<svg [^>]*aria-label="billing: v2\.4\.0"/);
+    assert.match(ok, /#2e7d32/);
+
+    await call(app, session, 'POST', `/api/projects/${id}/modules/billing/draft`, { version: '2.5.0' });
+    await call(app, session, 'POST', `/api/projects/${id}/modules/billing/rollout`, { rollout: 20 });
+    assert.match(await svg(`/api/records/${key}/billing.svg`), /billing: v2\.4\.0 · next v2\.5\.0 20%/);
+
+    // A wrong key or module gives a grey badge, never a broken image, and leaks nothing.
+    for (const path of [`/api/records/vrk_nope/billing.svg`, `/api/records/${key}/search.svg`]) {
+      assert.match(await svg(path), /versimo: not found/);
+    }
+  });
+
   it('lets only the owner see, make or remove a read key', async () => {
     const store = new MemoryStore();
     const a = createApp({ store, config, fetch: fakeIdp('user-a', 'A').fetch });

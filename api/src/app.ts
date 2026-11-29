@@ -19,6 +19,7 @@ import {
   reviewPullRequest,
   type Quality,
 } from './ai.js';
+import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
@@ -150,6 +151,7 @@ const KEY_ROUTE: Record<string, KeyKind> = { 'read-key': 'read', 'deploy-key': '
 const isKey = (kind: KeyKind, value: string | undefined): value is string =>
   !!value && value.startsWith(KEY_PREFIX[kind]) && /^[A-Za-z0-9_-]{32,64}$/.test(value.slice(4));
 const RECORD_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
+const BADGE_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.svg$/;
 
 async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -450,6 +452,25 @@ export function createApp(deps: Deps) {
       'cache-control': 'public, max-age=15',
       'access-control-allow-origin': '*',
     });
+  }
+
+  /** A status badge for a README. Same read key as the records. Unknown keys and modules get a grey badge, not an error. */
+  async function publicBadge(key: string | undefined, file: string | undefined): Promise<Response> {
+    const svg = (body: string, maxAge: number) =>
+      new Response(body, {
+        headers: {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': `public, max-age=${maxAge}`,
+          'access-control-allow-origin': '*',
+        },
+      });
+    const slug = file?.match(BADGE_FILE)?.[1];
+    if (!isKey('read', key) || !slug) return svg(UNKNOWN_BADGE, 60);
+    const owner = await store.projectForKey('read', await sha256(key));
+    const found = owner ? (await store.listModules(owner.projectId)).find((m) => m.module === slug) : undefined;
+    if (!found) return svg(UNKNOWN_BADGE, 60);
+    const t = badgeText(toRecord(found));
+    return svg(badgeSvg(t.label, t.value, t.colour), 60);
   }
 
   async function posthogProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -761,6 +782,7 @@ export function createApp(deps: Deps) {
 
     if (parts[0] === 'api' && parts[1] === 'records' && parts.length === 4 && method === 'GET') {
       try {
+        if (parts[3]?.endsWith('.svg')) return await publicBadge(parts[2], parts[3]);
         return await publicRecord(parts[2], parts[3]);
       } catch (error) {
         console.error(error);

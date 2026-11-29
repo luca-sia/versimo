@@ -44,6 +44,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working, apart from answers cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
 | `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds. Any miss is a 404 |
+| `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
 | `GET`, `POST`, `DELETE /api/projects/:id/deploy-key` | The same for the deploy key, `{ deployKey: "vdk_..." }` |
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
 | `POST /api/deploy/modules` `{ module, current, last? }` | CI: new module |
