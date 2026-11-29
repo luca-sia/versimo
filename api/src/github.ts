@@ -88,6 +88,27 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       const token = await installationToken(installationId);
       return createGitHub({ token, fetch: doFetch, apiUrl: api }).moduleVersions(owner, name);
     },
+
+    /** The pull request's diff, as GitHub renders it. */
+    async pullDiff(installationId: number, repo: string, number: number): Promise<string> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/${number}`, {
+        headers: { ...headers(token), accept: 'application/vnd.github.diff' },
+      });
+      if (!res.ok) throw new Error(`GitHub diff ${repo}#${number}: ${res.status}`);
+      return res.text();
+    },
+
+    /** Posts a review comment that neither approves nor blocks. */
+    async commentReview(installationId: number, repo: string, number: number, commitId: string, body: string): Promise<void> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/${number}/reviews`, {
+        method: 'POST',
+        headers: { ...headers(token), 'content-type': 'application/json' },
+        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body }),
+      });
+      if (!res.ok) throw new Error(`GitHub review ${repo}#${number}: ${res.status}`);
+    },
   };
 }
 

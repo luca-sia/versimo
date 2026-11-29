@@ -8,6 +8,7 @@ import {
   type ModuleRecord,
 } from '../../src/index.js';
 import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../src/github/index.js';
+import { checkAnthropicKey, isQuality, QUALITIES, reviewComment, reviewPullRequest, type Quality } from './ai.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
@@ -34,6 +35,8 @@ export interface Deps {
   fetch?: typeof fetch;
   /** Pass one to keep discovery and keys between apps. */
   oidc?: Oidc;
+  /** Keeps work running after the answer is sent, such as an AI review. Without it the work is awaited. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 interface Session {
@@ -60,6 +63,9 @@ const GITHUB_CALLBACK = '/app/github/callback';
 const GITHUB_STATE_TTL = 15 * 60;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
+const AI_PURPOSE = 'anthropic-key';
+const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 interface GithubState {
   uid: string;
@@ -447,6 +453,72 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /** The customer's own Anthropic key for AI review. Shown back only as a hint. */
+  async function aiProject(s: Session, projectId: string, request: Request): Promise<Response> {
+    const method = request.method;
+    const qualities = Object.fromEntries(Object.entries(QUALITIES).map(([k, v]) => [k, { credits: v.credits }]));
+    if (method === 'DELETE') {
+      await store.setAi(s.uid, projectId, null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET') {
+      const stored = await store.getAi(s.uid, projectId);
+      if (!stored) return json({ ai: null, qualities });
+      const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE);
+      if (!apiKey) return json({ ai: null, qualities, error: 'The saved key can no longer be read. Add it again.' });
+      return json({ ai: { quality: stored.quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
+    }
+    if (method === 'PUT') {
+      const input = await body(request);
+      const quality = input.quality;
+      if (!isQuality(quality)) throw new HttpError(400, 'quality must be fast, balanced or best');
+      const given = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+      let apiKey = given;
+      if (!given) {
+        // Only the quality changes. The saved key stays.
+        const stored = await store.getAi(s.uid, projectId);
+        const saved = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE) : null;
+        if (!saved) throw new HttpError(400, 'Add your Anthropic API key');
+        apiKey = saved;
+      } else {
+        if (!/^sk-ant-[A-Za-z0-9_-]{20,200}$/.test(given)) throw new HttpError(400, 'apiKey must be an Anthropic API key (sk-ant-...)');
+        let accepted = false;
+        try {
+          accepted = await checkAnthropicKey(given, doFetch);
+        } catch {
+          throw new HttpError(502, 'Could not reach Anthropic to check the key. Try again.');
+        }
+        if (!accepted) throw new HttpError(400, 'Anthropic did not accept that key.');
+      }
+      await store.setAi(s.uid, projectId, { quality, sealedKey: await seal(apiKey, config.sessionSecret, AI_PURPOSE) });
+      return json({ ai: { quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  /** The own key of the first connected project that has one. Read before answering, while the database is open. */
+  async function reviewKey(projectIds: string[]): Promise<{ quality: Quality; apiKey: string } | null> {
+    for (const id of projectIds) {
+      const stored = await store.aiForProject(id);
+      const apiKey = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE) : null;
+      if (stored && apiKey) return { quality: stored.quality, apiKey };
+    }
+    return null;
+  }
+
+  /** Reviews one pull request and posts the result. Needs GitHub and Anthropic, not the database. */
+  async function reviewPull(installationId: number, repo: string, pull: any, link: { quality: Quality; apiKey: string }): Promise<void> {
+    const app = github();
+    const number = Number(pull.number);
+    const diff = await app.pullDiff(installationId, repo, number);
+    const result = await reviewPullRequest(
+      link,
+      { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff },
+      doFetch,
+    );
+    await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), reviewComment(result, link.quality));
+  }
+
   function github() {
     if (!config.github) throw new HttpError(503, 'The GitHub app is not set up yet');
     return githubApp(config.github, doFetch);
@@ -545,6 +617,22 @@ export function createApp(deps: Deps) {
       }
       return json({ module: tag.module, version: tag.version, projects: created.length }, 202);
     }
+    if (event === 'pull_request' && REVIEW_ACTIONS.has(payload.action) && installationId > 0) {
+      const repo = String(payload.repository?.full_name ?? '');
+      const pull = payload.pull_request;
+      if (!REPO.test(repo) || !pull || pull.draft || !Number.isSafeInteger(Number(pull.number))) return json({ ignored: true }, 202);
+      // Pull requests from outside the team would spend the owner's key, so only the team's get a review.
+      if (!TEAM.has(String(pull.author_association ?? ''))) return json({ ignored: true }, 202);
+      const link = await reviewKey(await store.projectsForRepo(installationId, repo));
+      if (!link) return json({ ignored: true }, 202);
+      // GitHub waits only ten seconds for an answer, so the review runs after it.
+      const work = reviewPull(installationId, repo, pull, link).catch((error) => {
+        console.warn(`ai review failed: ${error instanceof Error ? error.message : 'unknown'}`);
+      });
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+      return json({ review: 'queued' }, 202);
+    }
     return json({ ignored: true }, 202);
   }
 
@@ -606,6 +694,7 @@ export function createApp(deps: Deps) {
     }
     if (sub === 'github' && !moduleName) return githubProject(s, p.id, request);
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
+    if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);

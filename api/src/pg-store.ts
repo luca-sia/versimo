@@ -1,6 +1,7 @@
 import type postgres from 'postgres';
 
 import type {
+  AiStored,
   AuditEntry,
   GithubLink,
   Identity,
@@ -126,6 +127,26 @@ export class PgStore implements Store {
       where id = ${projectId} and owner_id = ${ownerId}
       returning id`;
     return rows.length > 0;
+  }
+
+  async getAi(ownerId: string, projectId: string): Promise<AiStored | null> {
+    const [row] = await this.sql`
+      select ai_quality, ai_key from projects
+      where id = ${projectId} and owner_id = ${ownerId} and ai_key is not null`;
+    return row ? { quality: row.ai_quality, sealedKey: row.ai_key } : null;
+  }
+
+  async setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set ai_quality = ${link?.quality ?? null}, ai_key = ${link?.sealedKey ?? null}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
+  }
+
+  async aiForProject(projectId: string): Promise<AiStored | null> {
+    const [row] = await this.sql`select ai_quality, ai_key from projects where id = ${projectId} and ai_key is not null`;
+    return row ? { quality: row.ai_quality, sealedKey: row.ai_key } : null;
   }
 
   async projectsForRepo(installationId: number, repo: string): Promise<string[]> {

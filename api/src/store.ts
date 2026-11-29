@@ -45,6 +45,12 @@ export interface PosthogStored {
   sealedKey: string;
 }
 
+/** The customer's own Anthropic key for AI review, sealed in the store, and the quality they picked. */
+export interface AiStored {
+  quality: 'fast' | 'balanced' | 'best';
+  sealedKey: string;
+}
+
 /** A read key fetches records. A deploy key also changes modules, for CI. */
 export type KeyKind = 'read' | 'deploy';
 
@@ -80,6 +86,12 @@ export interface Store {
   getPosthog(ownerId: string, projectId: string): Promise<PosthogStored | null>;
   /** Connects or, with null, disconnects PostHog. False when the project is not the owner's. */
   setPosthog(ownerId: string, projectId: string, link: PosthogStored | null): Promise<boolean>;
+  /** Null when the project has no AI key, does not exist or belongs to someone else. */
+  getAi(ownerId: string, projectId: string): Promise<AiStored | null>;
+  /** Saves or, with null, removes the AI key. False when the project is not the owner's. */
+  setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean>;
+  /** The AI key of a project the GitHub webhook found by its repository. Null when it has none. */
+  aiForProject(projectId: string): Promise<AiStored | null>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
   hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null>;
   /** Stores the hash of a new key or, with null, removes it. False when the project is not the owner's. */

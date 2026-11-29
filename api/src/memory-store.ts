@@ -1,4 +1,5 @@
 import type {
+  AiStored,
   AuditEntry,
   GithubLink,
   Identity,
@@ -15,6 +16,7 @@ interface ProjectRow extends Project {
   ownerId: string;
   github?: GithubLink | null;
   posthog?: PosthogStored | null;
+  ai?: AiStored | null;
   keys?: Partial<Record<KeyKind, string | null>>;
 }
 
@@ -99,6 +101,24 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async getAi(ownerId: string, projectId: string): Promise<AiStored | null> {
+    const row = this.projects.get(projectId);
+    return row && row.ownerId === ownerId && row.ai ? { ...row.ai } : null;
+  }
+
+  async setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean> {
+    const row = this.projects.get(projectId);
+    if (!row || row.ownerId !== ownerId) return false;
+    row.ai = link ? { ...link } : null;
+    row.updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  async aiForProject(projectId: string): Promise<AiStored | null> {
+    const row = this.projects.get(projectId);
+    return row?.ai ? { ...row.ai } : null;
+  }
+
   async projectsForRepo(installationId: number, repo: string): Promise<string[]> {
     const key = repo.toLowerCase();
     return [...this.projects.values()]
@@ -173,6 +193,6 @@ export class MemoryStore implements Store {
   }
 }
 
-function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ...project }: ProjectRow): Project {
+function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, ...project }: ProjectRow): Project {
   return { ...project };
 }

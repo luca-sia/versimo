@@ -37,6 +37,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
 | `PUT /api/projects/:id/posthog` `{ region, projectId, apiKey }` | Connect your PostHog (`eu` or `us`, the project number, a personal API key with feature flag read and write). The key is checked with PostHog, sealed, saved, and every module's flag is written |
 | `DELETE /api/projects/:id/posthog` | Disconnect. The flags stay in PostHog |
+| `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
+| `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality |
+| `DELETE /api/projects/:id/ai` | Remove the key. Reviews stop |
 | `GET /api/projects/:id/read-key` | `{ readKey: true \| false }`, whether the project has a read key |
 | `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working, apart from answers cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
@@ -81,9 +84,20 @@ A project can drive flags in its owner's own PostHog. Once connected, every modu
 - The personal API key is sealed with AES-GCM under a key derived from `SESSION_SECRET` (HKDF, purpose `posthog-key`). Changing `SESSION_SECRET` means people connect PostHog again.
 - The Worker only talks to `eu.posthog.com` and `us.posthog.com`.
 
+## AI review on your own key
+
+With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
+
+- Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
+- Anthropic bills the key's owner. Versimo charges no credits on an own key. Credits for people without a key come later.
+- Drafts and pull requests from outside the team (author association other than owner, member or collaborator) are skipped, so a stranger cannot spend the owner's key.
+- A diff over 400,000 characters is not sent. The pull request gets a note to split it.
+- The review runs after the webhook answers, with `waitUntil`.
+- The key is sealed like the PostHog key (HKDF, purpose `anthropic-key`). It only ever goes to `api.anthropic.com`.
+
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`.
 
 ## Tests
 
@@ -104,6 +118,7 @@ These steps change credentials or spend, so they wait for Catalin.
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0002_posthog.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0003_read_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0004_deploy_key.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
 
    Put the connection string in the same 1Password item.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
