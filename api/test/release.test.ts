@@ -6,7 +6,7 @@ import type { DeployClient, DeployModule } from '../../src/index.js';
 import { next, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
-function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord> } = {}) {
+function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string } = {}) {
   let rec: ModuleRecord = { module: 'api', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z', ...opts.record };
   // The live version from before Versimo has no tag.
   const versions: { id: string; tag?: string }[] = [{ id: 'cf-untagged' }];
@@ -18,7 +18,12 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord> } = {})
     create: async () => out(rec),
     draft: async (_m, v) => out((rec = draftNext(rec, v))),
     rollout: async (_m, n) => out((rec = setRollout(rec, n))),
-    promote: async () => out((rec = promoteRecord(rec))),
+    promote: async () => {
+      if (opts.promoteFails === 'before') throw new Error('Versimo is down');
+      rec = promoteRecord(rec);
+      if (opts.promoteFails === 'after') throw new Error('No reply');
+      return out(rec);
+    },
     rollback: async () => out((rec = rollbackRecord(rec))),
   };
   const run = (cmd: string, args: string[]) => {
@@ -30,8 +35,9 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord> } = {})
     }
     if (a[0] === 'versions' && a[1] === 'upload') {
       const tag = a[a.indexOf('--tag') + 1]!;
-      versions.push({ id: `cf-${tag}`, tag });
-      return `Worker Version ID: cf-${tag}`;
+      const again = versions.some((v) => v.tag === tag) ? '-again' : '';
+      versions.push({ id: `cf-${tag}${again}`, tag });
+      return `Worker Version ID: cf-${tag}${again}`;
     }
     if (a[0] === 'versions' && a[1] === 'deploy') {
       assert.ok(a.includes('--yes'));
@@ -41,6 +47,10 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord> } = {})
         const [id, pct] = s.split('@') as [string, string];
         return { version_id: id, percentage: Number(pct.replace('%', '')) };
       });
+      if (opts.deployFailsOnce === specs[0]) {
+        opts.deployFailsOnce = undefined;
+        throw new Error('npx wrangler versions deploy failed');
+      }
       return '';
     }
     throw new Error(`unexpected wrangler ${a.join(' ')}`);
@@ -74,6 +84,34 @@ describe('API release through Versimo', () => {
     assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
     assert.equal(t.rec().current, '1.0.0');
     assert.equal(t.rec().rollout, 0);
+  });
+
+  for (const promoteFails of ['before', 'after'] as const) {
+    it(`puts traffic and the record back on current when the promote fails ${promoteFails} it is saved`, async () => {
+      const t = setup({ promoteFails });
+      await next(t.deps, '1.1.0');
+      await rollout(t.deps, 25);
+      await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
+      assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+      assert.equal(t.rec().current, '1.0.0');
+      assert.equal(t.rec().rollout, 0);
+    });
+  }
+
+  it('puts all traffic back on current when the promote deploy fails after it was applied', async () => {
+    const t = setup({ deployFailsOnce: 'cf-v1.1.0@100%' });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    assert.equal(t.rec().current, '1.0.0');
+  });
+
+  it('uses the newest upload when a version is uploaded again', async () => {
+    const t = setup();
+    await next(t.deps, '1.1.0');
+    await next(t.deps, '1.1.0');
+    await promote(t.deps);
+    assert.deepEqual(t.deploys.at(-1), ['cf-v1.1.0-again@100%']);
   });
 
   it('rolls back a next with traffic to current, then current to a tagged last', async () => {

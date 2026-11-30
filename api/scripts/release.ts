@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { compareSemver, createDeployClient, isSemver, type DeployClient, type DeployModule } from '../../src/index.js';
 
 export const MODULE = 'api';
+const WRANGLER = 'wrangler@4.168.0';
 
 /** Runs a command and returns its output, or throws with it. */
 export type Run = (cmd: string, args: string[]) => string;
@@ -38,7 +39,7 @@ interface CfVersion {
 const tagOf = (version: string) => `v${version}`;
 
 function wrangler(deps: ReleaseDeps, args: string[]): string {
-  return deps.run('npx', ['wrangler', ...args]);
+  return deps.run('npx', [WRANGLER, ...args]);
 }
 
 function liveSplit(deps: ReleaseDeps): { version_id: string; percentage: number }[] {
@@ -46,10 +47,10 @@ function liveSplit(deps: ReleaseDeps): { version_id: string; percentage: number 
   return status.versions ?? [];
 }
 
-/** The Cloudflare version id for a Versimo version, found by its tag. */
+/** The newest Cloudflare version with this Versimo version's tag. Wrangler lists the last 10, oldest first. */
 function idForTag(deps: ReleaseDeps, version: string): string | null {
   const list = JSON.parse(wrangler(deps, ['versions', 'list', '--json'])) as CfVersion[];
-  return list.find((v) => v.annotations?.['workers/tag'] === tagOf(version))?.id ?? null;
+  return list.filter((v) => v.annotations?.['workers/tag'] === tagOf(version)).at(-1)?.id ?? null;
 }
 
 /** Current's id: by its tag, or for the first release, the live version that is not next. */
@@ -107,16 +108,23 @@ export async function promote(deps: ReleaseDeps) {
   const nextId = idForTag(deps, r.next);
   if (!nextId) throw new Error(`next v${r.next} is not uploaded to Cloudflare.`);
   const curId = currentId(deps, r, nextId);
-  deploy(deps, [[nextId, 100]], `versimo-api ${tagOf(r.next)} promoted`);
-  if (await deps.healthy()) {
+  let reason: string;
+  try {
+    deploy(deps, [[nextId, 100]], `versimo-api ${tagOf(r.next)} promoted`);
+    if (!(await deps.healthy())) throw new Error('it failed its health check');
     await deps.versimo.promote(MODULE);
     deps.log(`v${r.next} is current. v${r.current} is last.`);
     return;
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
   }
-  // Unhealthy at 100%: all traffic back to current at once, and next stays off.
-  deploy(deps, [[curId, 100]], `versimo-api ${tagOf(r.next)} failed its health check`);
-  await deps.versimo.rollout(MODULE, 0);
-  throw new Error(`v${r.next} failed its health check after promote. Traffic is back on v${r.current}.`);
+  // The record is saved by the API being released, so traffic goes back before the record is read or changed.
+  deploy(deps, [[curId, 100]], `versimo-api back to ${tagOf(r.current)}`);
+  deps.log(`Traffic is back on v${r.current}.`);
+  const after = await record(deps);
+  if (after.current === r.next) await deps.versimo.rollback(MODULE);
+  else await deps.versimo.rollout(MODULE, 0);
+  throw new Error(`v${r.next} was not promoted: ${reason}. Traffic is back on v${r.current}.`);
 }
 
 export async function rollback(deps: ReleaseDeps) {
