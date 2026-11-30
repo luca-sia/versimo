@@ -1,0 +1,173 @@
+/**
+ * Releases the versimo.dev API through Versimo itself: next goes up as a tagged
+ * Cloudflare version, gets a share of traffic, then is promoted or rolled back.
+ * Every step is recorded on versimo.dev as module `api`, with the deploy key.
+ *
+ *   npm run release -- status
+ *   npm run release -- next 1.1.0       upload v1.1.0, 0% of traffic
+ *   npm run release -- rollout 10       10% of requests on next
+ *   npm run release -- promote          next to 100%, checked, or back to current
+ *   npm run release -- rollback         next off, or current back to last
+ *
+ * Needs VERSIMO_DEPLOY_KEY and a Wrangler login. Migrations run before `next`
+ * and must stay readable by current and last, so a rollback never meets a schema
+ * it cannot read.
+ */
+import { spawnSync } from 'node:child_process';
+
+import { compareSemver, createDeployClient, isSemver, type DeployClient, type DeployModule } from '../../src/index.js';
+
+export const MODULE = 'api';
+
+/** Runs a command and returns its output, or throws with it. */
+export type Run = (cmd: string, args: string[]) => string;
+
+export interface ReleaseDeps {
+  versimo: DeployClient;
+  run: Run;
+  /** Answers true when the live API is healthy. */
+  healthy: () => Promise<boolean>;
+  log: (line: string) => void;
+}
+
+interface CfVersion {
+  id: string;
+  annotations?: Record<string, string>;
+}
+
+const tagOf = (version: string) => `v${version}`;
+
+function wrangler(deps: ReleaseDeps, args: string[]): string {
+  return deps.run('npx', ['wrangler', ...args]);
+}
+
+function liveSplit(deps: ReleaseDeps): { version_id: string; percentage: number }[] {
+  const status = JSON.parse(wrangler(deps, ['deployments', 'status', '--json'])) as { versions?: { version_id: string; percentage: number }[] };
+  return status.versions ?? [];
+}
+
+/** The Cloudflare version id for a Versimo version, found by its tag. */
+function idForTag(deps: ReleaseDeps, version: string): string | null {
+  const list = JSON.parse(wrangler(deps, ['versions', 'list', '--json'])) as CfVersion[];
+  return list.find((v) => v.annotations?.['workers/tag'] === tagOf(version))?.id ?? null;
+}
+
+/** Current's id: by its tag, or for the first release, the live version that is not next. */
+function currentId(deps: ReleaseDeps, record: DeployModule, nextId: string | null = null): string {
+  const tagged = idForTag(deps, record.current);
+  if (tagged) return tagged;
+  const others = liveSplit(deps).filter((v) => v.version_id !== nextId);
+  if (others.length !== 1) throw new Error(`Cannot find current v${record.current} on Cloudflare: it has no tag and more than one version is live.`);
+  return others[0]!.version_id;
+}
+
+function deploy(deps: ReleaseDeps, specs: [string, number][], message: string) {
+  const args = ['versions', 'deploy', ...specs.map(([id, pct]) => `${id}@${pct}%`), '--message', message, '--yes'];
+  wrangler(deps, args);
+}
+
+async function record(deps: ReleaseDeps): Promise<DeployModule> {
+  const found = (await deps.versimo.list()).find((m) => m.module === MODULE);
+  if (!found) throw new Error(`versimo.dev has no module "${MODULE}". Create it first: npx versimo create ${MODULE} <live version>`);
+  return found;
+}
+
+export async function status(deps: ReleaseDeps) {
+  const r = await record(deps);
+  deps.log(`versimo: last ${r.last ?? '-'}, current ${r.current}, next ${r.next ?? '-'} at ${r.rollout}%, ${r.healthy ? 'healthy' : 'unhealthy'}`);
+  for (const v of liveSplit(deps)) deps.log(`cloudflare: ${v.version_id} at ${v.percentage}%`);
+}
+
+export async function next(deps: ReleaseDeps, version: string) {
+  const r = await record(deps);
+  if (!isSemver(version) || compareSemver(version, r.current) <= 0) {
+    throw new Error(`next must be a semver above current v${r.current}.`);
+  }
+  if (r.next && r.rollout > 0) throw new Error(`next v${r.next} has ${r.rollout}% of traffic. Promote it or roll it back first.`);
+  // Upload first: a version with no traffic changes nothing, and Versimo only records next once it exists.
+  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}`]);
+  await deps.versimo.draft(MODULE, version);
+  deps.log(`next v${version} uploaded with no traffic. Run rollout to give it a share.`);
+}
+
+export async function rollout(deps: ReleaseDeps, share: number) {
+  if (!Number.isInteger(share) || share < 1 || share > 99) throw new Error('rollout takes a whole share from 1 to 99. Use promote for 100.');
+  const r = await record(deps);
+  if (!r.next) throw new Error('There is no next to roll out.');
+  const nextId = idForTag(deps, r.next);
+  if (!nextId) throw new Error(`next v${r.next} is not uploaded to Cloudflare.`);
+  deploy(deps, [[currentId(deps, r, nextId), 100 - share], [nextId, share]], `versimo-api ${tagOf(r.next)} at ${share}%`);
+  await deps.versimo.rollout(MODULE, share);
+  deps.log(`next v${r.next} serves ${share}% of requests.`);
+}
+
+export async function promote(deps: ReleaseDeps) {
+  const r = await record(deps);
+  if (!r.next) throw new Error('There is no next to promote.');
+  const nextId = idForTag(deps, r.next);
+  if (!nextId) throw new Error(`next v${r.next} is not uploaded to Cloudflare.`);
+  const curId = currentId(deps, r, nextId);
+  deploy(deps, [[nextId, 100]], `versimo-api ${tagOf(r.next)} promoted`);
+  if (await deps.healthy()) {
+    await deps.versimo.promote(MODULE);
+    deps.log(`v${r.next} is current. v${r.current} is last.`);
+    return;
+  }
+  // Unhealthy at 100%: all traffic back to current at once, and next stays off.
+  deploy(deps, [[curId, 100]], `versimo-api ${tagOf(r.next)} failed its health check`);
+  await deps.versimo.rollout(MODULE, 0);
+  throw new Error(`v${r.next} failed its health check after promote. Traffic is back on v${r.current}.`);
+}
+
+export async function rollback(deps: ReleaseDeps) {
+  const r = await record(deps);
+  if (r.next && r.rollout > 0) {
+    deploy(deps, [[currentId(deps, r, idForTag(deps, r.next)), 100]], `versimo-api ${tagOf(r.next)} rolled back`);
+    await deps.versimo.rollout(MODULE, 0);
+    deps.log(`next v${r.next} has no traffic again. current v${r.current} serves everyone.`);
+    return;
+  }
+  if (!r.last) throw new Error('Nothing to roll back to: last is empty.');
+  const lastId = idForTag(deps, r.last);
+  if (!lastId) throw new Error(`last v${r.last} has no Cloudflare tag. Roll back by hand: npx wrangler rollback`);
+  deploy(deps, [[lastId, 100]], `versimo-api back to ${tagOf(r.last)}`);
+  await deps.versimo.rollback(MODULE);
+  deps.log(`v${r.last} is current again. Ship the fix as a patch.`);
+}
+
+async function main(argv: string[]) {
+  const key = process.env.VERSIMO_DEPLOY_KEY;
+  if (!key) throw new Error('Set VERSIMO_DEPLOY_KEY.');
+  const base = process.env.VERSIMO_BASE ?? 'https://versimo.dev';
+  const deps: ReleaseDeps = {
+    versimo: createDeployClient({ key, base }),
+    run: (cmd, args) => {
+      const res = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
+      if (res.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed`);
+      return res.stdout;
+    },
+    healthy: async () => {
+      for (let i = 0; i < 3; i++) {
+        const ok = await fetch(`${base}/api/me`).then((r) => r.ok, () => false);
+        if (ok) return true;
+        await new Promise((done) => setTimeout(done, 2000));
+      }
+      return false;
+    },
+    log: (line) => console.log(line),
+  };
+  const [command, arg] = argv;
+  if (command === 'status') return status(deps);
+  if (command === 'next' && arg) return next(deps, arg);
+  if (command === 'rollout' && arg) return rollout(deps, Number(arg));
+  if (command === 'promote') return promote(deps);
+  if (command === 'rollback') return rollback(deps);
+  throw new Error('Use: status | next <version> | rollout <1-99> | promote | rollback');
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

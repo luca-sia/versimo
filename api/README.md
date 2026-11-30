@@ -119,6 +119,23 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 CI runs both, the second against Postgres 18.
 
+## Releasing
+
+After the first deploy, the API ships through Versimo itself, as module `api` in the Versimo project on versimo.dev. Each step changes Cloudflare's traffic split and records it on versimo.dev with the deploy key.
+
+    export VERSIMO_DEPLOY_KEY=vdk_...      # from 1Password
+    npm run release -- status
+    npm run release -- next 1.1.0         # uploads v1.1.0 as a tagged Cloudflare version, no traffic
+    npm run release -- rollout 10         # 10% of requests on next
+    npm run release -- promote            # next to 100%, then checks /api/me
+    npm run release -- rollback           # next off again, or current back to last
+
+- If `/api/me` fails after a promote, all traffic goes back to current at once and next keeps no traffic.
+- Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
+- Cloudflare picks the version per request, so during a rollout one person can hit both versions. Keep next compatible with current's sessions and data.
+- The version live before this flow has no tag. The first release finds it from the live split. Rolling back past it is a manual `npx wrangler rollback`.
+- Before the first release, create the module once: `npx versimo create api 1.0.0`.
+
 ## First deploy
 
 These steps change credentials or spend, so they wait for Catalin.
