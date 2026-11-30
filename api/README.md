@@ -119,6 +119,25 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 CI runs both, the second against Postgres 18.
 
+## Releasing
+
+After the first deploy, the API ships through Versimo itself, as module `api` in the Versimo project on versimo.dev. Each step changes Cloudflare's traffic split and records it on versimo.dev with the deploy key.
+
+    export VERSIMO_DEPLOY_KEY=vdk_...      # from 1Password
+    npm run release -- status
+    npm run release -- next 1.1.0         # uploads v1.1.0 as a tagged Cloudflare version, no traffic
+    npm run release -- rollout 10         # 10% of requests on next
+    npm run release -- promote            # next to 100%, then checks /api/me
+    npm run release -- rollback           # next off again, or current back to last
+
+- If the deploy, the `/api/me` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. `/api/me` does not touch the database when signed out, so it only shows that the API answers.
+- If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
+- The automatic return runs only during `promote`. A failure later needs `rollback`. Wrangler only lists the last 10 versions, so an older last needs a manual `npx wrangler rollback`.
+- Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
+- Cloudflare picks the version per request, so during a rollout one person can hit both versions. Keep next compatible with current's sessions and data.
+- The version live before this flow has no tag. The first release finds it from the live split. Rolling back past it is a manual `npx wrangler rollback`.
+- Before the first release, create the module once: `npx versimo create api 1.0.0`.
+
 ## First deploy
 
 These steps change credentials or spend, so they wait for Catalin.
