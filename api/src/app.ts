@@ -22,6 +22,9 @@ import {
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { createOidc, type Oidc } from './oidc.js';
+import { logFailure, type ProductEventName } from './obs.js';
+
+export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal } from './seal.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
@@ -48,6 +51,8 @@ export interface Deps {
   oidc?: Oidc;
   /** Keeps work running after the answer is sent, such as an AI review. Without it the work is awaited. */
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** A project or release action. The name and the action only. */
+  product?: (name: ProductEventName, action?: string) => void;
 }
 
 interface Session {
@@ -173,12 +178,19 @@ const fromRecord = (r: ModuleRecord): StoredModule => ({
 });
 
 export function createApp(deps: Deps) {
+  const tell = (name: ProductEventName, action?: string) => {
+    try {
+      deps.product?.(name, action);
+    } catch {
+      // Analytics never changes the answer.
+    }
+  };
   const { store, config } = deps;
   const doFetch = deps.fetch ?? fetch;
   const oidc = deps.oidc ?? createOidc(config.issuer, doFetch);
 
   function refused(error: unknown, headers: string[]): Response {
-    console.warn(`sign in refused: ${error instanceof Error ? error.message : 'unknown'}`);
+    logFailure('sign_in', error);
     return redirect('/app?signin=failed', headers);
   }
 
@@ -324,6 +336,7 @@ export function createApp(deps: Deps) {
     const ok = await store.createModule(projectId, fromRecord(record), entry, s.deployKey ? null : s.uid);
     if (!ok) throw new HttpError(409, `A module called ${record.module} already exists`);
     const synced = await syncShares(s.uid, projectId, [fromRecord(record)]);
+    tell('module_created', 'create');
     return json({ module: fromRecord(record), posthog: synced }, 201);
   }
 
@@ -362,13 +375,14 @@ export function createApp(deps: Deps) {
       s.deployKey ? null : s.uid,
     );
     if (!updated) throw new HttpError(404, 'No such module');
+    tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
       // A rollback asks for a patch draft on its own when the project has an AI key and a repository.
       const job = await patchJob(s.uid, projectId, module, typeof input.note === 'string' ? input.note : '');
       if (job) {
         const work = runPatch(job).catch((error) => {
-          console.warn(`ai patch failed: ${error instanceof Error ? error.message : 'unknown'}`);
+          logFailure('ai_patch', error);
         });
         if (deps.waitUntil) deps.waitUntil(work);
         else await work;
@@ -399,7 +413,7 @@ export function createApp(deps: Deps) {
       for (const m of modules) await client.setShare(m.module, m.rollout);
       return 'synced';
     } catch (error) {
-      console.warn(`posthog sync failed: ${error instanceof Error ? error.message : 'unknown'}`);
+      logFailure('posthog_sync', error);
       return 'failed';
     }
   }
@@ -752,7 +766,7 @@ export function createApp(deps: Deps) {
       if (!link) return json({ ignored: true }, 202);
       // GitHub waits only ten seconds for an answer, so the review runs after it.
       const work = reviewPull(installationId, repo, pull, link).catch((error) => {
-        console.warn(`ai review failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        logFailure('ai_review', error);
       });
       if (deps.waitUntil) deps.waitUntil(work);
       else await work;
@@ -785,7 +799,7 @@ export function createApp(deps: Deps) {
         if (parts[3]?.endsWith('.svg')) return await publicBadge(parts[2], parts[3]);
         return await publicRecord(parts[2], parts[3]);
       } catch (error) {
-        console.error(error);
+        logFailure('record', error);
         return json({ error: 'Something went wrong' }, 500, { 'access-control-allow-origin': '*' });
       }
     }
@@ -800,6 +814,7 @@ export function createApp(deps: Deps) {
       if (method === 'GET') return json({ projects: await store.listProjects(s.uid) });
       if (method === 'POST') {
         const p = await store.createProject(s.uid, projectName((await body(request)).name));
+        tell('project_created');
         return json({ project: p, modules: [] }, 201);
       }
       throw new HttpError(405, 'Method not allowed');
@@ -810,10 +825,12 @@ export function createApp(deps: Deps) {
       if (method === 'GET') return json({ project: p, modules: await store.listModules(p.id) });
       if (method === 'PATCH') {
         const renamed = await store.renameProject(s.uid, p.id, projectName((await body(request)).name));
+        tell('project_renamed');
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
         await store.deleteProject(s.uid, p.id);
+        tell('project_deleted');
         return new Response(null, { status: 204 });
       }
       throw new HttpError(405, 'Method not allowed');
@@ -844,7 +861,7 @@ export function createApp(deps: Deps) {
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
       if (error instanceof VersimoError) return json({ error: error.message }, 400);
-      console.error(error);
+      logFailure('request', error);
       return json({ error: 'Something went wrong' }, 500);
     }
   };

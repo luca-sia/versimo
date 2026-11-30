@@ -1,7 +1,17 @@
 import postgres from 'postgres';
 
-import { createApp } from './app.js';
+import { createApp, type ProductEventName } from './app.js';
+import { healthBody, pingDb, type Ping } from './health.js';
 import { createOidc, type Oidc } from './oidc.js';
+import {
+  captureBody,
+  exceptionBody,
+  logLine,
+  POSTHOG_HOST,
+  posthogKey,
+  productProperties,
+  traceIdFrom,
+} from './obs.js';
 import { PgStore } from './pg-store.js';
 
 export interface Env {
@@ -11,6 +21,8 @@ export interface Env {
   APP_ORIGIN: string;
   CLIENT_SECRET: string;
   SESSION_SECRET: string;
+  /** Project ingest key (phc_). Unset means capture stays off. */
+  POSTHOG_PROJECT_KEY?: string;
   /** The GitHub app. All six are needed. Until then the GitHub routes answer 503. */
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
@@ -39,32 +51,100 @@ interface Ctx {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+type Connect = (connectionString: string, options: { max: number; fetch_types: false }) => postgres.Sql;
+
 const doFetch: typeof fetch = (input, init) => fetch(input, init);
 let kept: { issuer: string; oidc: Oidc } | undefined;
 
-export default {
-  async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
-    // Hyperdrive pools the connections, so one client per request is cheap.
-    const sql = postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
-    if (kept?.issuer !== env.ISSUER) kept = { issuer: env.ISSUER, oidc: createOidc(env.ISSUER, doFetch) };
-    const app = createApp({
-      oidc: kept.oidc,
-      fetch: doFetch,
-      waitUntil: (promise) => ctx.waitUntil(promise),
-      store: new PgStore(sql),
-      config: {
-        issuer: env.ISSUER,
-        clientId: env.CLIENT_ID,
-        clientSecret: env.CLIENT_SECRET,
-        sessionSecret: env.SESSION_SECRET,
-        appOrigin: env.APP_ORIGIN,
-        github: githubConfig(env),
-      },
-    });
-    try {
-      return await app(request);
-    } finally {
-      ctx.waitUntil(sql.end());
-    }
-  },
-};
+function withTrace(res: Response, traceId: string): Response {
+  const headers = new Headers(res.headers);
+  headers.set('x-trace-id', traceId);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+function send(key: string, body: ReturnType<typeof captureBody>, ctx: Ctx): void {
+  if (!key || !body) return;
+  const work = fetch(`${POSTHOG_HOST}/i/v0/e/`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then(
+    () => undefined,
+    () => undefined,
+  );
+  ctx.waitUntil(work);
+}
+
+export function createWorker(connect: Connect = postgres) {
+  return {
+    async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
+      const started = Date.now();
+      const traceId = traceIdFrom(request.headers.get('x-trace-id') ?? request.headers.get('traceparent'));
+      const key = posthogKey(env.POSTHOG_PROJECT_KEY);
+      let sql: postgres.Sql | undefined;
+      const events: Array<{ name: ProductEventName; action?: string }> = [];
+      try {
+        sql = connect(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
+        const url = new URL(request.url);
+        let res: Response;
+        if (request.method === 'GET' && url.pathname === '/api/health') {
+          const up = await pingDb(sql as unknown as Ping);
+          res = Response.json(healthBody(up), {
+            status: up ? 200 : 503,
+            headers: { 'cache-control': 'no-store' },
+          });
+        } else {
+          if (kept?.issuer !== env.ISSUER) kept = { issuer: env.ISSUER, oidc: createOidc(env.ISSUER, doFetch) };
+          const app = createApp({
+            oidc: kept.oidc,
+            fetch: doFetch,
+            waitUntil: (promise) => ctx.waitUntil(promise),
+            store: new PgStore(sql),
+            product: (name, action) => events.push(action ? { name, action } : { name }),
+            config: {
+              issuer: env.ISSUER,
+              clientId: env.CLIENT_ID,
+              clientSecret: env.CLIENT_SECRET,
+              sessionSecret: env.SESSION_SECRET,
+              appOrigin: env.APP_ORIGIN,
+              github: githubConfig(env),
+            },
+          });
+          res = await app(request);
+        }
+        const traced = withTrace(res, traceId);
+        const line = logLine({
+          trace_id: traceId,
+          level: traced.status >= 500 ? 'error' : 'info',
+          event: url.pathname === '/api/health' ? 'health' : 'request',
+          duration_ms: Date.now() - started,
+          status: traced.status,
+        });
+        if (traced.status >= 500) console.error(line);
+        else console.log(line);
+        if (traced.status >= 500 && url.pathname !== '/api/health') send(key, exceptionBody(key, new Error('request')), ctx);
+        for (const event of events) send(key, captureBody(key, event.name, productProperties(event.action)), ctx);
+        return traced;
+      } catch (error) {
+        console.error(
+          logLine({
+            trace_id: traceId,
+            level: 'error',
+            event: 'request',
+            duration_ms: Date.now() - started,
+            status: 503,
+          }),
+        );
+        send(key, exceptionBody(key, error), ctx);
+        return Response.json(
+          { status: 'error' },
+          { status: 503, headers: { 'cache-control': 'no-store', 'x-trace-id': traceId } },
+        );
+      } finally {
+        if (sql) ctx.waitUntil(sql.end());
+      }
+    },
+  };
+}
+
+export default createWorker();
