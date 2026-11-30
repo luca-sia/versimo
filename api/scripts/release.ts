@@ -14,6 +14,8 @@
  * it cannot read.
  */
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 import { compareSemver, createDeployClient, isSemver, type DeployClient, type DeployModule } from '../../src/index.js';
 
@@ -97,8 +99,10 @@ export async function rollout(deps: ReleaseDeps, share: number) {
   if (!r.next) throw new Error('There is no next to roll out.');
   const nextId = idForTag(deps, r.next);
   if (!nextId) throw new Error(`next v${r.next} is not uploaded to Cloudflare.`);
-  deploy(deps, [[currentId(deps, r, nextId), 100 - share], [nextId, share]], `versimo-api ${tagOf(r.next)} at ${share}%`);
+  const curId = currentId(deps, r, nextId);
+  // Saved first: rollback takes next off only when the record says it has traffic.
   await deps.versimo.rollout(MODULE, share);
+  deploy(deps, [[curId, 100 - share], [nextId, share]], `versimo-api ${tagOf(r.next)} at ${share}%`);
   deps.log(`next v${r.next} serves ${share}% of requests.`);
 }
 
@@ -156,7 +160,7 @@ async function main(argv: string[]) {
     },
     healthy: async () => {
       for (let i = 0; i < 3; i++) {
-        const ok = await fetch(`${base}/api/me`).then((r) => r.ok, () => false);
+        const ok = await fetch(`${base}/api/me`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
         if (ok) return true;
         await new Promise((done) => setTimeout(done, 2000));
       }
@@ -173,7 +177,7 @@ async function main(argv: string[]) {
   throw new Error('Use: status | next <version> | rollout <1-99> | promote | rollback');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2)).catch((error) => {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);

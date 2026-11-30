@@ -6,7 +6,7 @@ import type { DeployClient, DeployModule } from '../../src/index.js';
 import { next, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
-function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string } = {}) {
+function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean } = {}) {
   let rec: ModuleRecord = { module: 'api', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z', ...opts.record };
   // The live version from before Versimo has no tag.
   const versions: { id: string; tag?: string }[] = [{ id: 'cf-untagged' }];
@@ -17,7 +17,10 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     list: async () => [out(rec)],
     create: async () => out(rec),
     draft: async (_m, v) => out((rec = draftNext(rec, v))),
-    rollout: async (_m, n) => out((rec = setRollout(rec, n))),
+    rollout: async (_m, n) => {
+      if (opts.rolloutFails) throw new Error('Versimo is down');
+      return out((rec = setRollout(rec, n)));
+    },
     promote: async () => {
       if (opts.promoteFails === 'before') throw new Error('Versimo is down');
       rec = promoteRecord(rec);
@@ -104,6 +107,22 @@ describe('API release through Versimo', () => {
     await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
     assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
     assert.equal(t.rec().current, '1.0.0');
+  });
+
+  it('gives next no traffic when the rollout cannot be saved', async () => {
+    const t = setup({ rolloutFails: true });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(rollout(t.deps, 25), /Versimo is down/);
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+  });
+
+  it('can roll back a rollout whose deploy failed', async () => {
+    const t = setup({ deployFailsOnce: 'cf-untagged@75%' });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(rollout(t.deps, 25), /deploy failed/);
+    await rollback(t.deps);
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    assert.equal(t.rec().rollout, 0);
   });
 
   it('uses the newest upload when a version is uploaded again', async () => {
