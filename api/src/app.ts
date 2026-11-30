@@ -825,7 +825,7 @@ export function createApp(deps: Deps) {
       if (method === 'GET') return json({ project: p, modules: await store.listModules(p.id) });
       if (method === 'PATCH') {
         const renamed = await store.renameProject(s.uid, p.id, projectName((await body(request)).name));
-        tell('project_renamed');
+        if (renamed) tell('project_renamed');
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
