@@ -11,7 +11,7 @@ private val ACTIONS = listOf("draft", "promote", "rollback", "rollout", "patch")
 private val KEYS = setOf("\$schema", "module", "last", "current", "next", "rollout", "healthy", "updatedAt", "history")
 private val ENTRY_KEYS = setOf("at", "action", "from", "to", "by", "reason")
 
-private fun isDateTime(v: Any?): Boolean {
+internal fun isDateTime(v: Any?): Boolean {
     if (v !is String) return false
     val g = DATE_TIME.matchEntire(v)?.groupValues ?: return false
     val month = g[2].toInt()

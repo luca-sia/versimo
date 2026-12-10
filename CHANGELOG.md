@@ -11,7 +11,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 - The API serves the runtime file with a strong ETag and 304
 - PostHog moved out of the core. Import `postHogRollout`, `postHogFlagKey`, `rolloutFromFlag` and `POSTHOG_DISTINCT_ID` from `versimo/posthog`
 - Breaking: the health monitor `posthog` option is gone. Pass `observe: postHogObserve({ host, projectId, apiKey })` from `versimo/posthog` instead, or error rate checks stop
-- Python, Go, Kotlin and Swift get the runtime and the same vectors. Python moves PostHog to `versimo.posthog`
+- Python, Go, Kotlin and Swift get the runtime and the same vectors. Python moves PostHog to `versimo.posthog` and Go to its `posthog` package
 - Bucketing is unchanged
 
 ## 0.4.0
