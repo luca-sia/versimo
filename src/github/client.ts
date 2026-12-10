@@ -4,7 +4,7 @@ import { modulesFromTags } from './tags.js';
 const API = 'https://api.github.com';
 const PROTECTED = ['main', 'master'];
 // A conservative subset of what git allows in a branch name.
-const BRANCH = /^(?!\/)(?!.*\/\/)(?!.*\.\.)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._\/-]+$/;
+const BRANCH = /^(?!\/)(?!.*\/\/)(?!.*\.\.)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]+$/;
 
 export interface GitHubOptions {
   /** An installation token, or any token with the same rights. */

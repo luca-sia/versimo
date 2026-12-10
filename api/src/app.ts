@@ -582,7 +582,7 @@ export function createApp(deps: Deps) {
       if (!Number.isSafeInteger(phProject) || phProject <= 0) throw new HttpError(400, 'projectId must be the PostHog project number');
       if (apiKey.length < 10 || apiKey.length > 200 || /\s/.test(apiKey)) throw new HttpError(400, 'apiKey must be a PostHog personal API key');
       const link: PosthogLink = { region, projectId: phProject, apiKey };
-      let accepted = false;
+      let accepted: boolean;
       try {
         accepted = await posthog(link, doFetch).check();
       } catch {
@@ -631,7 +631,7 @@ export function createApp(deps: Deps) {
         apiKey = saved;
       } else {
         if (!/^sk-ant-[A-Za-z0-9_-]{20,200}$/.test(given)) throw new HttpError(400, 'apiKey must be an Anthropic API key (sk-ant-...)');
-        let accepted = false;
+        let accepted: boolean;
         try {
           accepted = await checkAnthropicKey(given, doFetch);
         } catch {

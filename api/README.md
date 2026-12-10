@@ -79,7 +79,7 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 
 ## Deploy key for CI
 
-A release script that already runs last, current and next on its own (the Lucasia app's `worker-release.js`, for example) keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets and in 1Password, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
+A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
 
 ## PostHog flags
 
@@ -128,7 +128,7 @@ CI runs both, the second against Postgres 18.
 
 After the first deploy, the API ships through Versimo itself, as module `api` in the Versimo project on versimo.dev. Each step changes Cloudflare's traffic split and records it on versimo.dev with the deploy key.
 
-    export VERSIMO_DEPLOY_KEY=vdk_...      # from 1Password
+    export VERSIMO_DEPLOY_KEY=vdk_...      # from your secret store
     npm run release -- status
     npm run release -- next 1.1.0         # uploads v1.1.0 as a tagged Cloudflare version, no traffic
     npm run release -- rollout 10         # 10% of requests on next
@@ -146,9 +146,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 
 ## First deploy
 
-These steps change credentials or spend, so they wait for Catalin.
-
-1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is in 1Password, `LUCASIA/versimo-production`.
+1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
 2. **Make the database.** On the Postgres 18 server, create a `versimo` database and a `versimo_app` role that owns it, then run the migration:
 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0001_init.sql
@@ -158,7 +156,7 @@ These steps change credentials or spend, so they wait for Catalin.
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
 
-   Put the connection string in the same 1Password item.
+   Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
 4. **Set the secrets.**
 
