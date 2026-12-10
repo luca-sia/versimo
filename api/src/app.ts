@@ -27,6 +27,7 @@ import {
   reviewPullRequest,
   type Quality,
 } from './ai.js';
+import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { createOidc, type Oidc } from './oidc.js';
@@ -645,6 +646,19 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /** Requests for history older than the plan keeps online. Everyone is on the free plan until plans are stored. */
+  async function archiveRequests(s: Session, projectId: string, request: Request): Promise<Response> {
+    const plan: Plan = 'free';
+    const responseHours = RESPONSE_HOURS[plan];
+    if (request.method === 'GET') return json({ requests: await store.listArchiveRequests(projectId), plan, responseHours });
+    if (request.method === 'POST') {
+      const checked = archiveRequest(await body(request), s.uid, plan, new Date());
+      if (typeof checked === 'string') throw new HttpError(400, checked);
+      return json({ request: await store.createArchiveRequest(projectId, checked), plan, responseHours }, 201);
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   /** The own key of the first connected project that has one. Read before answering, while the database is open. */
   async function reviewKey(projectIds: string[]): Promise<{ quality: Quality; apiKey: string } | null> {
     for (const id of projectIds) {
@@ -926,6 +940,7 @@ export function createApp(deps: Deps) {
     if (sub === 'history' && !moduleName && method === 'GET') {
       return json({ history: await store.listHistory(p.id, historyLimit(url)) });
     }
+    if (sub === 'archive-requests' && !moduleName) return archiveRequests(s, p.id, request);
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {
       return aiPatch(s, p.id, moduleName, request);

@@ -3,12 +3,14 @@ import type postgres from 'postgres';
 import type {
   Actor,
   AiStored,
+  ArchiveRequest,
   AuditEntry,
   GithubLink,
   HistoryEntry,
   Identity,
   KeyKind,
   KeyOwner,
+  NewArchiveRequest,
   PosthogStored,
   Project,
   Store,
@@ -49,6 +51,16 @@ const toEntry = (r: postgres.Row): HistoryEntry => ({
   byUser: r.by_user,
   actor: r.actor_kind,
   client: r.actor_client,
+});
+
+const toArchiveRequest = (r: postgres.Row): ArchiveRequest => ({
+  id: r.id,
+  requestedBy: r.requested_by,
+  fromDay: r.from_day,
+  toDay: r.to_day,
+  createdAt: iso(r.created_at),
+  dueAt: iso(r.due_at),
+  status: r.status,
 });
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
@@ -239,6 +251,23 @@ export class PgStore implements Store {
       select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client from history
       where project_id = ${projectId} order by id desc limit ${limit}`;
     return rows.map(toEntry);
+  }
+
+  async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {
+    const [row] = await this.sql`
+      insert into archive_requests (project_id, requested_by, from_day, to_day, due_at)
+      values (${projectId}, ${request.requestedBy}, ${request.fromDay}, ${request.toDay}, ${request.dueAt})
+      returning id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day, to_char(to_day, 'YYYY-MM-DD') as to_day,
+        created_at, due_at, status`;
+    return toArchiveRequest(row!);
+  }
+
+  async listArchiveRequests(projectId: string): Promise<ArchiveRequest[]> {
+    const rows = await this.sql`
+      select id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day, to_char(to_day, 'YYYY-MM-DD') as to_day,
+        created_at, due_at, status from archive_requests
+      where project_id = ${projectId} order by created_at desc, id`;
+    return rows.map(toArchiveRequest);
   }
 }
 

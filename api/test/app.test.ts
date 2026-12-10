@@ -661,3 +661,35 @@ describe('deploy key for CI', () => {
     assert.equal(await status(`Bearer ${deployKey}`), 401);
   });
 });
+
+describe('archive requests', () => {
+  it('stores a day range with the plan due time and keeps it to the owner', async () => {
+    const store = new MemoryStore();
+    const a = createApp({ store, config, fetch: fakeIdp('user-a', 'A').fetch });
+    const b = createApp({ store, config, fetch: fakeIdp('user-b', 'B').fetch });
+    const sa = (await signIn(a)).session;
+    const sb = (await signIn(b)).session;
+    const { project } = (await (await call(a, sa, 'POST', '/api/projects', { name: 'Mine' })).json()) as {
+      project: { id: string };
+    };
+    const path = `/api/projects/${project.id}/archive-requests`;
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+    assert.equal((await call(a, sa, 'POST', path, { from: day(-1), to: day(-2) })).status, 400);
+    const before = Date.now();
+    const res = await call(a, sa, 'POST', path, { from: day(-400), to: day(-200) });
+    assert.equal(res.status, 201);
+    const made = (await res.json()) as { request: { id: string; fromDay: string; dueAt: string; status: string }; plan: string; responseHours: number };
+    assert.equal(made.plan, 'free');
+    assert.equal(made.responseHours, 720);
+    assert.equal(made.request.status, 'open');
+    assert.equal(made.request.fromDay, day(-400));
+    assert.ok(Date.parse(made.request.dueAt) - before >= 720 * 3_600_000);
+
+    const list = (await (await call(a, sa, 'GET', path)).json()) as { requests: { id: string }[] };
+    assert.deepEqual(list.requests.map((r) => r.id), [made.request.id]);
+    assert.equal((await call(b, sb, 'GET', path)).status, 404);
+    assert.equal((await call(b, sb, 'POST', path, { from: day(-3), to: day(-2) })).status, 404);
+    assert.equal((await call(a, sa, 'DELETE', path)).status, 405);
+  });
+});
