@@ -53,7 +53,7 @@ val runtime = VersimoRuntime(key = "vrk_...", defaults = defaults)
 val version = runtime.version("billing", "user-42")
 ```
 
-It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo` as `rtc-<name>.json`, readable only by you. On Android pass `storage = FileStorage(File(context.cacheDir, "rtc-app.json"))`. Evaluations never throw. When nothing is known the answer is null.
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo` as `rtc-<name>.json`, readable only by you. On Android pass `storage = FileStorage(File(context.cacheDir, "rtc-app.json"))`. `FileStorage` needs Android 8 (API 26) or later, below that pass your own `RuntimeStorage` or `noStorage = true`. Evaluations never throw. When nothing is known the answer is null.
 
 Refreshes run on a background thread. Set `background = false` to fetch on the caller, or call `refresh(force = true)` yourself. `refreshMs` and `jitterMs` set the interval. `versimo defaults` in the TypeScript CLI writes a defaults file.
 
