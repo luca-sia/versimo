@@ -83,7 +83,8 @@ const versimo = createClient({ source: `https://versimo.dev/api/records/${VERSIM
 CI changes them with the deploy key:
 
 ```sh
-VERSIMO_DEPLOY_KEY=... npx versimo draft billing 2.6.0
+export VERSIMO_DEPLOY_KEY=...
+npx versimo draft billing 2.6.0
 npx versimo rollout billing 10
 npx versimo promote billing
 npx versimo rollback billing
