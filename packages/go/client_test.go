@@ -214,3 +214,16 @@ func TestParseRecord(t *testing.T) {
 		t.Errorf("not json: %v", err)
 	}
 }
+
+func TestClientIgnoresOutOfRangeRollout(t *testing.T) {
+	rec := sampleRecord()
+	rec.Rollout = 100
+	c, _ := NewClient(ClientOptions{
+		Source:  func(context.Context, string) (*ModuleRecord, error) { r := rec; return &r, nil },
+		Rollout: func(context.Context, string) (int, bool) { return 150, true },
+	})
+	got, _ := c.Record(context.Background(), "billing")
+	if got.Rollout != 100 {
+		t.Errorf("got %d", got.Rollout)
+	}
+}

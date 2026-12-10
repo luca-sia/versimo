@@ -1,7 +1,10 @@
 // Package versimo resolves the last, current and next version of a module for each user.
 package versimo
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // HistoryEntry is one change in a record's history.
 type HistoryEntry struct {
@@ -44,3 +47,7 @@ type TransitionOptions struct {
 
 // Ptr returns a pointer to v. It is handy for the Last and Next fields.
 func Ptr[T any](v T) *T { return &v }
+
+// RolloutSource returns the share on next for a module, from 0 to 100.
+// ok false means no override: the record's own rollout is used.
+type RolloutSource func(ctx context.Context, module string) (share int, ok bool)

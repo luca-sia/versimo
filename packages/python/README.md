@@ -41,7 +41,7 @@ runtime = create_runtime(key="vrk_...", defaults=json.load(open("versimo.default
 runtime.version("billing", "user-42")
 ```
 
-It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in the system temp folder as `rtc-<name>.json` unless you pass `storage=FileStorage(path)`. Evaluations never raise. When nothing is known the answer is `None`.
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in `~/.cache/versimo` (or `$XDG_CACHE_HOME/versimo`) as `rtc-<name>.json`, readable only by you, unless you pass `storage=FileStorage(path)`. Evaluations never raise. When nothing is known the answer is `None`.
 
 Refreshes run on a background thread. Pass `background=False` to fetch inline, or call `refresh(force=True)` and `settle()` yourself. `refresh_ms` and `jitter_ms` set the interval. `versimo defaults` in the TypeScript CLI writes a defaults file.
 

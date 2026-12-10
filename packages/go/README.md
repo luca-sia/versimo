@@ -45,6 +45,29 @@ var ve *versimo.Error
 if errors.As(err, &ve) && ve.Code == versimo.CodeNotFound { ... }
 ```
 
+## One runtime file per app
+
+`NewRuntime` loads every module of an app from one file, `/api/runtime/<key>.json`. It keeps the file in memory and checks for a new one every 30 seconds with `If-None-Match`, so most checks get a 304.
+
+```go
+defaults, _ := os.ReadFile("versimo.defaults.json")
+rt := versimo.NewRuntime(versimo.RuntimeOptions{Key: "vrk_...", Defaults: defaults})
+version, ok := rt.Version(ctx, "billing", "user-42")
+```
+
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in `~/.cache/versimo` (or `$XDG_CACHE_HOME/versimo`) as `rtc-<name>.json`, readable only by you. Evaluations never fail or log. When nothing is known `ok` is false.
+
+Refreshes run in a goroutine. Set `Inline` to fetch on the calling goroutine, or call `Refresh(ctx, true)` yourself. `Refresh` and `Jitter` set the interval. `versimo defaults` in the TypeScript CLI writes a defaults file.
+
+The core imports no vendor SDK. To take the rollout share from PostHog flags, use the `posthog` package:
+
+```go
+import "github.com/luca-sia/versimo/packages/go/posthog"
+
+rollout, _ := posthog.NewRollout(posthog.Options{APIKey: "phc_..."})
+rt := versimo.NewRuntime(versimo.RuntimeOptions{Key: "vrk_...", Rollout: rollout})
+```
+
 ## Working with records
 
 ```go

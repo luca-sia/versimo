@@ -29,7 +29,7 @@ type ClientOptions struct {
 	Now func() time.Time
 	// HTTPClient is used for URL sources. Default is a client with a 10 second timeout.
 	HTTPClient *http.Client
-	// Rollout optionally overrides the record's share on next, for example NewPostHogRollout.
+	// Rollout optionally overrides the record's share on next, for example a feature flag service.
 	// Only the share changes. Who lands on next is still decided by BucketFor.
 	Rollout RolloutSource
 }
