@@ -1,3 +1,4 @@
+import { changeFields, NO_CHANGE_RULES, type ChangeFields, type ChangeSettings } from './change.js';
 import { VersimoError } from './types.js';
 
 export interface DeployModule {
@@ -10,6 +11,24 @@ export interface DeployModule {
   updatedAt: string;
 }
 
+export interface DeployHistoryEntry {
+  module: string;
+  at: string;
+  action: string;
+  from: string | null;
+  to: string | null;
+  by: string | null;
+  byUser: string | null;
+  actor: 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
+  client: string | null;
+}
+
+export interface DeployActor {
+  kind: 'cli' | 'mcp';
+  /** Letters, digits, dots, dashes or underscores, up to 48. Needed for an MCP, for example `Claude-CLI-ab12cd`. */
+  client?: string;
+}
+
 export interface DeployClientOptions {
   /** The project's deploy key from versimo.dev, `vdk_...`. Keep it in CI secrets only. */
   key: string;
@@ -17,28 +36,38 @@ export interface DeployClientOptions {
   base?: string;
   /** Fetch implementation. Defaults to the global `fetch`. */
   fetch?: typeof fetch;
+  /** Who is changing modules. Without it the history shows the deploy key. */
+  actor?: DeployActor;
 }
 
 export interface DeployClient {
   list(): Promise<DeployModule[]>;
-  create(module: string, current: string, last?: string): Promise<DeployModule>;
-  draft(module: string, version: string, opts?: { patch?: boolean }): Promise<DeployModule>;
-  rollout(module: string, share: number): Promise<DeployModule>;
-  promote(module: string): Promise<DeployModule>;
-  rollback(module: string): Promise<DeployModule>;
+  create(module: string, current: string, last?: string, change?: ChangeFields): Promise<DeployModule>;
+  draft(module: string, version: string, opts?: { patch?: boolean } & ChangeFields): Promise<DeployModule>;
+  rollout(module: string, share: number, change?: ChangeFields): Promise<DeployModule>;
+  promote(module: string, change?: ChangeFields): Promise<DeployModule>;
+  rollback(module: string, change?: ChangeFields): Promise<DeployModule>;
+  /** The project's history, newest first. */
+  history(limit?: number): Promise<DeployHistoryEntry[]>;
+  /** The change request fields the project needs on every change. */
+  settings(): Promise<ChangeSettings>;
 }
 
 /** Changes a versimo.dev project's modules from CI, with its deploy key. */
 export function createDeployClient(options: DeployClientOptions): DeployClient {
-  const base = `${(options.base ?? 'https://versimo.dev').replace(/\/+$/, '')}/api/deploy/modules`;
+  const base = `${(options.base ?? 'https://versimo.dev').replace(/\/+$/, '')}/api/deploy`;
+  const headers: Record<string, string> = { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' };
+  if (options.actor) headers['x-versimo-actor'] = options.actor.kind;
+  if (options.actor?.client) headers['x-versimo-client'] = options.actor.client;
 
-  async function call(method: 'GET' | 'POST', path: string, body?: object): Promise<Record<string, unknown>> {
+  async function call(method: 'GET' | 'POST', path: string, body?: object, missing?: object): Promise<Record<string, unknown>> {
     const f = options.fetch ?? globalThis.fetch;
     const res = await f(base + path, {
       method,
-      headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
+      headers,
       body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
     });
+    if (res.status === 404 && missing) return missing as Record<string, unknown>;
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const reason = typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
@@ -47,15 +76,19 @@ export function createDeployClient(options: DeployClientOptions): DeployClient {
     return data;
   }
 
-  const one = async (path: string, body?: object) => (await call('POST', path, body)).module as DeployModule;
+  const one = async (path: string, body: object, change: ChangeFields = {}) =>
+    (await call('POST', `/modules${path}`, { ...body, ...changeFields(change) })).module as DeployModule;
   const at = (module: string, action: string) => `/${encodeURIComponent(module)}/${action}`;
 
   return {
-    list: async () => (await call('GET', '')).modules as DeployModule[],
-    create: (module, current, last) => one('', { module, current, last }),
-    draft: (module, version, opts) => one(at(module, 'draft'), { version, patch: opts?.patch === true }),
-    rollout: (module, share) => one(at(module, 'rollout'), { rollout: share }),
-    promote: (module) => one(at(module, 'promote')),
-    rollback: (module) => one(at(module, 'rollback')),
+    list: async () => (await call('GET', '/modules')).modules as DeployModule[],
+    create: (module, current, last, change) => one('', { module, current, last }, change),
+    draft: (module, version, opts) => one(at(module, 'draft'), { version, patch: opts?.patch === true }, opts),
+    rollout: (module, share, change) => one(at(module, 'rollout'), { rollout: share }, change),
+    promote: (module, change) => one(at(module, 'promote'), {}, change),
+    rollback: (module, change) => one(at(module, 'rollback'), {}, change),
+    history: async (limit = 50) => (await call('GET', `/history?limit=${limit}`)).history as DeployHistoryEntry[],
+    settings: async () =>
+      (await call('GET', '/settings', undefined, { changeRequest: NO_CHANGE_RULES })).changeRequest as ChangeSettings,
   };
 }

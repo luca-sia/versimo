@@ -45,3 +45,42 @@ test('turns a refusal into a VersimoError with the API reason', async () => {
   const v = createDeployClient({ key: 'vdk_x', fetch: fetchImpl });
   await assert.rejects(v.promote('app'), (e: unknown) => e instanceof VersimoError && /next is empty/.test(e.message));
 });
+
+test('names the CLI or the MCP client and adds change fields only when set', async () => {
+  const { calls, fetchImpl } = fake();
+  const v = createDeployClient({ key: 'vdk_x', fetch: fetchImpl, actor: { kind: 'mcp', client: 'Claude-CLI-ab12cd' } });
+  await v.rollout('app', 10, { reason: ' Canary ', ticket: '', environment: 'prod' });
+  await v.draft('app', '1.2.0', { ticket: 'LV-9' });
+  assert.deepEqual(
+    calls.map((c) => c.init.body),
+    ['{"rollout":10,"reason":"Canary","environment":"prod"}', '{"version":"1.2.0","patch":false,"ticket":"LV-9"}'],
+  );
+  const headers = new Headers(calls[0]!.init.headers);
+  assert.equal(headers.get('x-versimo-actor'), 'mcp');
+  assert.equal(headers.get('x-versimo-client'), 'Claude-CLI-ab12cd');
+
+  const cli = fake();
+  await createDeployClient({ key: 'vdk_x', fetch: cli.fetchImpl, actor: { kind: 'cli' } }).promote('app');
+  assert.equal(new Headers(cli.calls[0]!.init.headers).get('x-versimo-actor'), 'cli');
+  assert.equal(new Headers(cli.calls[0]!.init.headers).get('x-versimo-client'), null);
+});
+
+test('reads the history and the change request settings', async () => {
+  const { calls, fetchImpl } = fake(200, { history: [{ action: 'promote' }], changeRequest: { required: ['reason'] } });
+  const v = createDeployClient({ key: 'vdk_x', fetch: fetchImpl });
+  assert.deepEqual(await v.history(5), [{ action: 'promote' }]);
+  assert.deepEqual(await v.settings(), { required: ['reason'] });
+  assert.deepEqual(
+    calls.map((c) => [c.init.method, c.url]),
+    [
+      ['GET', 'https://versimo.dev/api/deploy/history?limit=5'],
+      ['GET', 'https://versimo.dev/api/deploy/settings'],
+    ],
+  );
+});
+
+test('treats a missing settings route as no change request rules', async () => {
+  const { fetchImpl } = fake(404, { error: 'Not found' });
+  assert.deepEqual(await createDeployClient({ key: 'vdk_x', fetch: fetchImpl }).settings(), { required: [] });
+  await assert.rejects(createDeployClient({ key: 'vdk_x', fetch: fetchImpl }).history(), VersimoError);
+});
