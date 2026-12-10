@@ -109,7 +109,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them.
 
 ## Tests
 
@@ -150,6 +150,7 @@ These steps change credentials or spend, so they wait for Catalin.
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0003_read_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0004_deploy_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
 
    Put the connection string in the same 1Password item.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

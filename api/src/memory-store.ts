@@ -1,7 +1,9 @@
 import type {
+  Actor,
   AiStored,
   AuditEntry,
   GithubLink,
+  HistoryEntry,
   Identity,
   KeyKind,
   KeyOwner,
@@ -25,7 +27,7 @@ export class MemoryStore implements Store {
   private users = new Map<string, User>();
   private projects = new Map<string, ProjectRow>();
   private modules = new Map<string, Map<string, StoredModule>>();
-  private history: (AuditEntry & { projectId: string })[] = [];
+  private history: (HistoryEntry & { projectId: string })[] = [];
   private ids = 0;
 
   private id(): string {
@@ -152,7 +154,10 @@ export class MemoryStore implements Store {
 
   async projectForKey(kind: KeyKind, hash: string): Promise<KeyOwner | null> {
     for (const row of this.projects.values()) {
-      if (row.keys?.[kind] === hash) return { projectId: row.id, ownerId: row.ownerId };
+      if (row.keys?.[kind] === hash) {
+        const owner = [...this.users.values()].find((u) => u.id === row.ownerId);
+        return { projectId: row.id, ownerId: row.ownerId, ownerName: owner?.name ?? null };
+      }
     }
     return null;
   }
@@ -163,11 +168,11 @@ export class MemoryStore implements Store {
       .map((m) => ({ ...m }));
   }
 
-  async createModule(projectId: string, module: StoredModule, entry: AuditEntry): Promise<boolean> {
+  async createModule(projectId: string, module: StoredModule, entry: AuditEntry, actor: Actor): Promise<boolean> {
     const set = this.modules.get(projectId);
     if (!set || set.has(module.module)) return false;
     set.set(module.module, { ...module });
-    this.history.push({ ...entry, projectId });
+    this.history.push(stamp(entry, actor, projectId));
     return true;
   }
 
@@ -175,16 +180,17 @@ export class MemoryStore implements Store {
     projectId: string,
     module: string,
     change: (record: StoredModule) => { record: StoredModule; entries: AuditEntry[] },
+    actor: Actor,
   ): Promise<StoredModule | null> {
     const current = this.modules.get(projectId)?.get(module);
     if (!current) return null;
     const { record, entries } = change({ ...current });
     this.modules.get(projectId)!.set(module, { ...record });
-    for (const entry of entries) this.history.push({ ...entry, projectId });
+    for (const entry of entries) this.history.push(stamp(entry, actor, projectId));
     return { ...record };
   }
 
-  async listHistory(projectId: string, limit: number): Promise<AuditEntry[]> {
+  async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
     return this.history
       .filter((h) => h.projectId === projectId)
       .slice(-limit)
@@ -195,4 +201,8 @@ export class MemoryStore implements Store {
 
 function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, ...project }: ProjectRow): Project {
   return { ...project };
+}
+
+function stamp(entry: AuditEntry, actor: Actor, projectId: string): HistoryEntry & { projectId: string } {
+  return { ...entry, byUser: actor.userId, actor: actor.kind, client: actor.client, projectId };
 }

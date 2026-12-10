@@ -1,9 +1,11 @@
 import type postgres from 'postgres';
 
 import type {
+  Actor,
   AiStored,
   AuditEntry,
   GithubLink,
+  HistoryEntry,
   Identity,
   KeyKind,
   KeyOwner,
@@ -37,13 +39,16 @@ const toModule = (r: postgres.Row): StoredModule => ({
   updatedAt: iso(r.updated_at),
 });
 
-const toEntry = (r: postgres.Row): AuditEntry => ({
+const toEntry = (r: postgres.Row): HistoryEntry => ({
   module: r.module,
   at: iso(r.at),
   action: r.action,
   from: r.from_version,
   to: r.to_version,
   by: r.by_name,
+  byUser: r.by_user,
+  actor: r.actor_kind,
+  client: r.actor_client,
 });
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
@@ -181,8 +186,9 @@ export class PgStore implements Store {
 
   async projectForKey(kind: KeyKind, hash: string): Promise<KeyOwner | null> {
     const [row] = await this.sql`
-      select id, owner_id from projects where ${this.sql(KEY_COLUMN[kind])} = ${hash}`;
-    return row ? { projectId: String(row.id), ownerId: String(row.owner_id) } : null;
+      select p.id, p.owner_id, u.name from projects p join users u on u.id = p.owner_id
+      where p.${this.sql(KEY_COLUMN[kind])} = ${hash}`;
+    return row ? { projectId: String(row.id), ownerId: String(row.owner_id), ownerName: row.name ?? null } : null;
   }
 
   async listModules(projectId: string): Promise<StoredModule[]> {
@@ -192,7 +198,7 @@ export class PgStore implements Store {
     return rows.map(toModule);
   }
 
-  async createModule(projectId: string, m: StoredModule, entry: AuditEntry, byUser: string | null): Promise<boolean> {
+  async createModule(projectId: string, m: StoredModule, entry: AuditEntry, actor: Actor): Promise<boolean> {
     return this.sql.begin(async (tx) => {
       const rows = await tx`
         insert into modules (project_id, module, last, current, next, rollout, healthy, updated_at)
@@ -200,7 +206,7 @@ export class PgStore implements Store {
         on conflict do nothing
         returning module`;
       if (rows.length === 0) return false;
-      await insertEntries(tx, projectId, [entry], byUser);
+      await insertEntries(tx, projectId, [entry], actor);
       await touch(tx, projectId);
       return true;
     }) as Promise<boolean>;
@@ -210,7 +216,7 @@ export class PgStore implements Store {
     projectId: string,
     module: string,
     change: (record: StoredModule) => { record: StoredModule; entries: AuditEntry[] },
-    byUser: string | null,
+    actor: Actor,
   ): Promise<StoredModule | null> {
     return this.sql.begin(async (tx) => {
       const [row] = await tx`
@@ -223,25 +229,25 @@ export class PgStore implements Store {
         update modules set last = ${m.last}, current = ${m.current}, next = ${m.next},
           rollout = ${m.rollout}, healthy = ${m.healthy}, updated_at = ${m.updatedAt}
         where project_id = ${projectId} and module = ${module}`;
-      await insertEntries(tx, projectId, entries, byUser);
+      await insertEntries(tx, projectId, entries, actor);
       await touch(tx, projectId);
       return m;
     }) as Promise<StoredModule | null>;
   }
 
-  async listHistory(projectId: string, limit: number): Promise<AuditEntry[]> {
+  async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
     const rows = await this.sql`
-      select module, at, action, from_version, to_version, by_name from history
+      select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client from history
       where project_id = ${projectId} order by id desc limit ${limit}`;
     return rows.map(toEntry);
   }
 }
 
-async function insertEntries(tx: postgres.TransactionSql, projectId: string, entries: AuditEntry[], byUser: string | null) {
+async function insertEntries(tx: postgres.TransactionSql, projectId: string, entries: AuditEntry[], actor: Actor) {
   for (const e of entries) {
     await tx`
-      insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name)
-      values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${byUser}, ${e.by})`;
+      insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client)
+      values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${actor.userId}, ${e.by}, ${actor.kind}, ${actor.client})`;
   }
 }
 

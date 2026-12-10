@@ -31,6 +31,20 @@ export interface AuditEntry {
   by: string | null;
 }
 
+export type ActorKind = 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
+
+export interface Actor {
+  kind: ActorKind;
+  userId: string | null;
+  client: string | null;
+}
+
+export interface HistoryEntry extends AuditEntry {
+  byUser: string | null;
+  actor: ActorKind;
+  client: string | null;
+}
+
 /** The repository a project is connected to through the GitHub app. */
 export interface GithubLink {
   installationId: number;
@@ -57,6 +71,7 @@ export type KeyKind = 'read' | 'deploy';
 export interface KeyOwner {
   projectId: string;
   ownerId: string;
+  ownerName: string | null;
 }
 
 /** A module as stored. The same shape as a Versimo record, without the history. */
@@ -99,11 +114,8 @@ export interface Store {
   /** The project whose key of this kind has this hash, or null. */
   projectForKey(kind: KeyKind, hash: string): Promise<KeyOwner | null>;
   listModules(projectId: string): Promise<StoredModule[]>;
-  /**
-   * Adds a module and its create entry. False when the slug is taken.
-   * byUser is null when the GitHub app made the change.
-   */
-  createModule(projectId: string, module: StoredModule, entry: AuditEntry, byUser: string | null): Promise<boolean>;
+  /** Adds a module and its create entry. False when the slug is taken. */
+  createModule(projectId: string, module: StoredModule, entry: AuditEntry, actor: Actor): Promise<boolean>;
   /**
    * Reads the module, applies `change` and writes the result and the new
    * history entries in one transaction. Null when the module does not exist.
@@ -112,7 +124,7 @@ export interface Store {
     projectId: string,
     module: string,
     change: (record: StoredModule) => { record: StoredModule; entries: AuditEntry[] },
-    byUser: string | null,
+    actor: Actor,
   ): Promise<StoredModule | null>;
-  listHistory(projectId: string, limit: number): Promise<AuditEntry[]>;
+  listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
 }
