@@ -87,14 +87,22 @@ export VERSIMO_DEPLOY_KEY=...
 npx versimo draft billing 2.6.0
 npx versimo rollout billing 10
 npx versimo promote billing
+```
+
+If a release goes wrong, roll it back to the last good version with the same key:
+
+```sh
 npx versimo rollback billing
 ```
 
-And CI can test only what changed:
+And CI can test only what changed, on a checkout with the base branch history fetched:
 
 ```sh
-git diff --name-only origin/main...HEAD | npx versimo affected
+set -o pipefail
+git diff --name-only --no-renames origin/main...HEAD | npx versimo affected
 ```
+
+[docs/ci.md](docs/ci.md) explains both flags and how to gate jobs on the result.
 
 The read key also serves a badge for each module: `https://versimo.dev/api/records/<read key>/billing.svg`.
 
