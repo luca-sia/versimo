@@ -95,6 +95,16 @@ If a promoted release goes wrong, roll it back to the last good version with the
 npx versimo rollback billing
 ```
 
+A change can carry `--reason`, `--ticket` and `--environment`. A project can make them required, and then the command refuses a change without them.
+
+AI assistants get the same commands through the MCP server, with the same key and the same rules. Every change shows in the history with your name and the assistant, for example `MCP: Claude-CLI-ab12cd`:
+
+```json
+{ "mcpServers": { "versimo": { "command": "npx", "args": ["-y", "-p", "versimo", "versimo-mcp"], "env": { "VERSIMO_DEPLOY_KEY": "..." } } } }
+```
+
+`npx versimo history` shows the same history from the command line.
+
 And CI can test only what changed, on a checkout with the base branch history fetched:
 
 ```sh

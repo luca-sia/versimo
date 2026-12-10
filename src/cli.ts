@@ -1,101 +1,67 @@
 #!/usr/bin/env node
-import { affectedModules, allModules, type AffectedMap } from './affected.js';
+import type { AffectedResult } from './affected.js';
+import { COMMANDS, findCommand, parseArgs, runCommand, usageLine } from './commands.js';
 import { createDeployClient } from './deploy.js';
-
-declare const process: {
-  argv: string[];
-  env: Record<string, string | undefined>;
-  exitCode?: number;
-  stdin: AsyncIterable<string | Uint8Array>;
-  stdout: { write(s: string): void };
-  stderr: { write(s: string): void };
-};
+import { lines, proc, readFile } from './node.js';
 
 const USAGE = `Usage: versimo <command> [args]
 
-  list
-  create <module> <current> [last]
-  draft <module> <version> [--patch]
-  rollout <module> <0-100>
-  promote <module>
-  rollback <module>
-  affected [map] [--all]
+${COMMANDS.map((c) => `  ${usageLine(c)}`).join('\n')}
 
+Changes also take --reason, --ticket and --environment. A project can make them required.
 The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
 affected reads changed files from stdin, one per line, and prints <module>=true|false
 for each module in the map (default versimo.ci.json). --all turns every module on.
 `;
 
 async function main(args: string[]): Promise<number> {
-  const [command, module, value, extra] = args;
-  const key = process.env.VERSIMO_DEPLOY_KEY;
-  if (!command || command === 'help' || command === '--help') {
-    process.stdout.write(USAGE);
-    return command ? 0 : 2;
+  const [name, ...rest] = args;
+  if (!name || name === 'help' || name === '--help') {
+    proc.stdout.write(USAGE);
+    return name ? 0 : 2;
   }
-  if (command === 'affected') return affected(args.slice(1));
-  if (!key) {
-    process.stderr.write('Set VERSIMO_DEPLOY_KEY to the project deploy key.\n');
+  const command = findCommand(name);
+  if (!command) {
+    proc.stderr.write(USAGE);
     return 2;
   }
-  const versimo = createDeployClient({ key, base: process.env.VERSIMO_BASE });
-  const need = (v: string | undefined): string => {
-    if (!v) throw new Error(USAGE);
-    return v;
-  };
-  const out = (x: unknown) => process.stdout.write(`${JSON.stringify(x, null, 2)}\n`);
-  switch (command) {
-    case 'list':
-      out(await versimo.list());
-      return 0;
-    case 'create':
-      out(await versimo.create(need(module), need(value), extra));
-      return 0;
-    case 'draft':
-      out(await versimo.draft(need(module), need(value), { patch: extra === '--patch' }));
-      return 0;
-    case 'rollout':
-      out(await versimo.rollout(need(module), Number(need(value))));
-      return 0;
-    case 'promote':
-      out(await versimo.promote(need(module)));
-      return 0;
-    case 'rollback':
-      out(await versimo.rollback(need(module)));
-      return 0;
-    default:
-      process.stderr.write(USAGE);
-      return 2;
+  const input = parseArgs(command, rest);
+  if (name === 'affected' && input.all !== true) {
+    const files: string[] = [];
+    for await (const line of lines(proc.stdin)) files.push(line);
+    input.files = files;
   }
+  const result = await runCommand(
+    {
+      client: () => {
+        const key = proc.env.VERSIMO_DEPLOY_KEY;
+        if (!key) throw new Error('Set VERSIMO_DEPLOY_KEY to the project deploy key.');
+        return createDeployClient({ key, base: proc.env.VERSIMO_BASE, actor: { kind: 'cli' } });
+      },
+      readFile,
+    },
+    name,
+    input,
+  );
+  if (name === 'affected') printAffected(result as AffectedResult);
+  else proc.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return 0;
 }
 
-async function affected(args: string[]): Promise<number> {
-  const mapPath = args.find((a) => !a.startsWith('--')) ?? 'versimo.ci.json';
-  // Loaded at run time so the library build keeps no Node types.
-  const fs = (await import('node:' + 'fs/promises')) as { readFile(path: string, enc: 'utf8'): Promise<string> };
-  const map = JSON.parse(await fs.readFile(mapPath, 'utf8')) as AffectedMap;
-  let result;
-  if (args.includes('--all')) result = allModules(map);
-  else {
-    let input = '';
-    const decoder = new TextDecoder();
-    for await (const chunk of process.stdin) input += typeof chunk === 'string' ? chunk : decoder.decode(chunk);
-    result = affectedModules(map, input.split('\n'));
-  }
-  for (const [name, on] of Object.entries(result.modules)) process.stdout.write(`${name}=${on}\n`);
+function printAffected(result: AffectedResult): void {
+  for (const [name, on] of Object.entries(result.modules)) proc.stdout.write(`${name}=${on}\n`);
   const on = Object.keys(result.modules).filter((n) => result.modules[n]);
-  process.stderr.write(
+  proc.stderr.write(
     result.unmatched.length
       ? `Not in the map, so everything runs: ${result.unmatched.join(', ')}\n`
       : `Runs: ${on.length ? on.join(', ') : 'nothing'}\n`,
   );
-  return 0;
 }
 
-main(process.argv.slice(2)).then(
-  (code) => (process.exitCode = code),
+main(proc.argv.slice(2)).then(
+  (code) => (proc.exitCode = code),
   (error: Error) => {
-    process.stderr.write(`${error.message}\n`);
-    process.exitCode = 1;
+    proc.stderr.write(`${error.message}\n`);
+    proc.exitCode = 1;
   },
 );

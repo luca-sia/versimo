@@ -58,6 +58,8 @@ export interface Deps {
   oidc?: Oidc;
   /** Keeps work running after the answer is sent, such as an AI review. Without it the work is awaited. */
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** The change request fields a project needs on every change. Default: none. */
+  changeSettings?: (projectId: string) => Promise<ChangeSettings>;
   /** A project or release action. The name and the action only. */
   product?: (name: ProductEventName, action?: string) => void;
 }
@@ -76,13 +78,6 @@ const actorOf = (s: Session): Actor => {
   const kind = s.actor ?? 'app';
   return { kind, userId: kind === 'deploy' ? null : s.uid, client: s.client ?? null };
 };
-
-const changeSettings = async (_projectId: string): Promise<ChangeSettings> => NO_CHANGE_RULES;
-
-async function checkChange(projectId: string, input: object): Promise<void> {
-  const missing = missingChangeFields(await changeSettings(projectId), input);
-  if (missing.length) throw new HttpError(400, changeRefusal(missing));
-}
 
 interface SignIn {
   state: string;
@@ -208,6 +203,12 @@ export function createApp(deps: Deps) {
   };
   const { store, config } = deps;
   const doFetch = deps.fetch ?? fetch;
+  const changeSettings = deps.changeSettings ?? (async () => NO_CHANGE_RULES);
+
+  async function checkChange(projectId: string, input: object): Promise<void> {
+    const missing = missingChangeFields(await changeSettings(projectId), input);
+    if (missing.length) throw new HttpError(400, changeRefusal(missing));
+  }
   const oidc = deps.oidc ?? createOidc(config.issuer, doFetch);
 
   function refused(error: unknown, headers: string[]): Response {

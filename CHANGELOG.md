@@ -2,6 +2,12 @@
 
 All notable changes are listed here. This project follows [semver](https://semver.org).
 
+## Unreleased
+
+- `versimo-mcp`, an MCP server over stdio with the same commands as the `versimo` command and a read only `history`. The CLI and the MCP share one command layer, so they take the same input and apply the same rules
+- Changes take `reason`, `ticket` and `environment`. The command reads the project's rules from `GET /api/deploy/settings` and refuses a change that misses a required field. The API checks again
+- The history records who made each change: the app, the CLI, an MCP client such as `Claude-CLI-ab12cd`, the deploy key or GitHub. `createDeployClient` takes an `actor` and gains `history` and `settings`
+
 ## 0.4.0
 
 - Change-scoped CI. `versimo affected` reads changed files and a module map (`versimo.ci.json`) and says which modules to test: the ones that changed and every module that uses them. A file the map does not know runs everything. `affectedModules` does the same in code

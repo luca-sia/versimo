@@ -28,6 +28,8 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       return out(rec);
     },
     rollback: async () => out((rec = rollbackRecord(rec))),
+    history: async () => [],
+    settings: async () => ({ required: [] }),
   };
   const run = (cmd: string, args: string[]) => {
     assert.equal(cmd, 'npx');
