@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -8,13 +8,14 @@ import {
   buildRuntimeFile,
   createRuntime,
   httpRuntimeSource,
+  runtimeStorageName,
   runtimeUrl,
   validateRuntimeFile,
   type RuntimeFetchResult,
   type RuntimeFile,
   type RuntimeStorage,
 } from '../src/index.js';
-import { createRuntime as createNodeRuntime, fileStorage } from '../src/node.js';
+import { cacheFolder, createRuntime as createNodeRuntime, fileStorage } from '../src/node.js';
 import { makeRecord } from './helpers.js';
 
 const START = Date.now();
@@ -252,6 +253,54 @@ test('fileStorage writes atomically and the Node runtime reads it on start', asy
     assert.equal(second.state().origin, 'disk');
     assert.equal(await fileStorage(join(dir, 'missing.json')).read(), null);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a source that never answers times out and falls back to defaults', async () => {
+  const hung = () => new Promise<RuntimeFetchResult>(() => {});
+  const rt = createRuntime({ source: hung, storage: false, defaults: fileWith('0.9.0'), timeoutMs: 20, now: () => START });
+  assert.equal(await rt.version('billing'), '0.9.0');
+  assert.equal(rt.state().origin, 'defaults');
+  await rt.refresh(true);
+  assert.equal(rt.state().fetches, 2);
+});
+
+test('the HTTP source gives up after the timeout', async () => {
+  const stalled = ((_url: string, init: RequestInit) =>
+    new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof fetch;
+  const rt = createRuntime({ key: 'rk_x', fetch: stalled, storage: false, defaults: fileWith('0.9.0'), timeoutMs: 20 });
+  assert.equal(await rt.version('billing'), '0.9.0');
+});
+
+test('the saved copy is named after the app URL and kept in a private cache folder', async () => {
+  assert.equal(runtimeStorageName({ name: 'shop' }), 'shop');
+  assert.equal(runtimeStorageName({}), 'default');
+  const a = runtimeStorageName({ key: 'rk_a' });
+  assert.match(a, /^app-[0-9a-f]{8}$/);
+  assert.notEqual(a, runtimeStorageName({ key: 'rk_b' }));
+  assert.equal(a, runtimeStorageName({ url: runtimeUrl('rk_a') }));
+  assert.ok(!a.includes('rk_a'));
+
+  const dir = mkdtempSync(join(tmpdir(), 'versimo-cache-'));
+  const before = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = dir;
+  try {
+    assert.equal(await cacheFolder(), join(dir, 'versimo'));
+    const { source } = scriptedSource([fileWith('3.0.0')]);
+    const rt = createNodeRuntime({ key: 'rk_a', source, now: () => START });
+    assert.equal(await rt.version('billing'), '3.0.0');
+    const path = join(dir, 'versimo', `rtc-${a}.json`);
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).body.modules[0].current, '3.0.0');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.equal(statSync(join(dir, 'versimo')).mode & 0o777, 0o700);
+    }
+    const other = createNodeRuntime({ key: 'rk_b', source: down, now: () => START });
+    assert.equal(await other.version('billing'), null);
+  } finally {
+    if (before === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = before;
     rmSync(dir, { recursive: true, force: true });
   }
 });

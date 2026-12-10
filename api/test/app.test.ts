@@ -465,8 +465,10 @@ describe('records for apps', () => {
     assert.deepEqual(res.headers.getSetCookie(), []);
     const etag = res.headers.get('etag')!;
     assert.match(etag, /^"[0-9a-f]{64}"$/);
-    const file = (await res.json()) as { modules: { module: string }[] };
+    const file = (await res.json()) as { app: string; modules: { module: string }[] };
     assert.deepEqual(validateRuntimeFile(file), { ok: true, errors: [] });
+    assert.match(file.app, /^[0-9a-f]{16}$/);
+    assert.ok(!file.app.includes(id) && !id.includes(file.app));
     assert.deepEqual(file.modules.map((m) => m.module), ['auth', 'billing']);
 
     const again = await app(new Request(url, { headers: { 'if-none-match': etag } }));

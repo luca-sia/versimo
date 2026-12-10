@@ -633,6 +633,19 @@ async function runtimeScenarios() {
       responses: [error, changed(a, '"a"')],
       steps: [step(0), step(1000), step(1001)],
     },
+    {
+      ...base,
+      name: 'an older file from the network is ignored',
+      responses: [changed(b, '"b"'), changed(a, '"a"')],
+      steps: [step(0), step(1000), step(1001)],
+    },
+    {
+      ...base,
+      name: 'the network replaces a newer saved copy',
+      saved: savedCopy(b, '"b"'),
+      responses: [changed(a, '"a"')],
+      steps: [step(0), step(1)],
+    },
   ];
   const out = [];
   for (const s of scenarios) out.push(await runScenario(s));

@@ -36,6 +36,7 @@ export {
   browserStorage,
   createRuntime,
   httpRuntimeSource,
+  runtimeStorageName,
   runtimeUrl,
   type RuntimeFetchResult,
   type RuntimeOptions,

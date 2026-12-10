@@ -2,6 +2,18 @@
 
 All notable changes are listed here. This project follows [semver](https://semver.org).
 
+## 0.5.0
+
+- One runtime file per app. `createRuntime({ key })` loads every module from `/api/runtime/<read key>.json` and serves evaluations from memory
+- Refreshes send `If-None-Match` and a 304 costs no body. Interval and jitter are options. A slow origin times out after 5 seconds
+- A saved copy is read on start before the first fetch: `localStorage` in a browser, a private file in the user cache folder in Node. The order is memory, saved copy, network, bundled defaults. Evaluations never throw
+- `versimo defaults` writes the defaults file to bundle with your app
+- The API serves the runtime file with a strong ETag and 304
+- PostHog moved out of the core. Import `postHogRollout`, `postHogFlagKey`, `rolloutFromFlag` and `POSTHOG_DISTINCT_ID` from `versimo/posthog`
+- Breaking: the health monitor `posthog` option is gone. Pass `observe: postHogObserve({ host, projectId, apiKey })` from `versimo/posthog` instead, or error rate checks stop
+- Python, Go, Kotlin and Swift get the runtime and the same vectors. Python moves PostHog to `versimo.posthog`
+- Bucketing is unchanged
+
 ## 0.4.0
 
 - Change-scoped CI. `versimo affected` reads changed files and a module map (`versimo.ci.json`) and says which modules to test: the ones that changed and every module that uses them. A file the map does not know runs everything. `affectedModules` does the same in code

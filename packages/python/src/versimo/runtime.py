@@ -64,11 +64,33 @@ def http_runtime_source(url: str, timeout: float = 10.0) -> RuntimeSource:
     return source
 
 
+def runtime_storage_name(name: Optional[str] = None, url: Optional[str] = None) -> str:
+    """The saved copy name: `name`, else a FNV-1a hash of the runtime URL, else "default"."""
+    if name:
+        return name
+    if not url:
+        return "default"
+    h = 0x811C9DC5
+    for unit in _utf16_units(url):
+        h = ((h ^ unit) * 0x01000193) & 0xFFFFFFFF
+    return f"app-{h:08x}"
+
+
+def _utf16_units(text: str) -> list[int]:
+    data = text.encode("utf-16-le")
+    return [data[i] | (data[i + 1] << 8) for i in range(0, len(data), 2)]
+
+
+def cache_folder() -> str:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "versimo")
+
+
 class FileStorage:
-    """A saved copy in one file, written to a temporary file and renamed into place."""
+    """A saved copy in one private file, written to a temporary file and renamed into place."""
 
     def __init__(self, path: Optional[str] = None, name: str = "default") -> None:
-        self.path = path or os.path.join(tempfile.gettempdir(), f"rtc-{name}.json")
+        self.path = path or os.path.join(cache_folder(), f"rtc-{name}.json")
 
     def read(self) -> Optional[str]:
         try:
@@ -79,7 +101,7 @@ class FileStorage:
 
     def write(self, value: str) -> None:
         folder = os.path.dirname(os.path.abspath(self.path))
-        os.makedirs(folder, exist_ok=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -116,7 +138,7 @@ class Runtime:
         key: Optional[str] = None,
         base: str = "https://versimo.dev",
         storage: Union[RuntimeStorage, bool, None] = None,
-        name: str = "default",
+        name: Optional[str] = None,
         defaults: Optional[dict[str, Any]] = None,
         refresh_ms: int = 30_000,
         jitter_ms: Optional[int] = None,
@@ -124,15 +146,17 @@ class Runtime:
         random: Optional[Callable[[], float]] = None,
         rollout: Optional[RolloutSource] = None,
         background: bool = True,
-        timeout: float = 10.0,
+        timeout: float = 5.0,
     ) -> None:
-        if isinstance(source, str):
+        url = source if isinstance(source, str) else runtime_url(key, base) if key else None
+        if source is None and url:
+            source = http_runtime_source(url, timeout)
+        elif isinstance(source, str):
             source = http_runtime_source(source, timeout)
-        elif source is None and key:
-            source = http_runtime_source(runtime_url(key, base), timeout)
         self._source = source
+        self._timeout = timeout
         if storage is None or storage is True:
-            storage = FileStorage(name=name)
+            storage = FileStorage(name=runtime_storage_name(name, url))
         self._storage: Optional[RuntimeStorage] = storage or None
         self._defaults = defaults if defaults is not None and validate_runtime_file(defaults).ok else None
         self._refresh_ms = refresh_ms
@@ -174,12 +198,19 @@ class Runtime:
             return
         if status != "changed" or not validate_runtime_file(file).ok:
             return
+        if self._file is not None and self._origin == "network" and file["revision"] < self._file["revision"]:
+            return
         self._use(file, "network", etag)
         if self._storage is not None:
             try:
                 self._storage.write(json.dumps({"etag": etag, "body": file}))
             except Exception:
                 pass
+
+    def _kick_now(self) -> None:
+        with self._lock:
+            self._due_now = True
+        self._kick()
 
     def _kick(self) -> None:
         with self._lock:
@@ -217,7 +248,13 @@ class Runtime:
             self._use(saved[1], "disk", saved[0])
             self._due_now = True
             return
-        self.refresh(force=True)
+        if self._background:
+            self._kick_now()
+            t = self._inflight
+            if t is not None:
+                t.join(self._timeout)
+        else:
+            self.refresh(force=True)
         if self._file is None and self._defaults is not None:
             self._use(self._defaults, "defaults", None)
 

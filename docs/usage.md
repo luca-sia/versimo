@@ -142,7 +142,8 @@ Set up one PostHog flag per module:
 - Payload `{"rollout": 25}`, a whole number from 0 to 100.
 
 ```ts
-import { createClient, postHogRollout } from 'versimo';
+import { createClient } from 'versimo';
+import { postHogRollout } from 'versimo/posthog';
 
 const versimo = createClient({
   source: 'https://example.com/versimo/',

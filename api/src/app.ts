@@ -484,7 +484,8 @@ export function createApp(deps: Deps) {
     if (!isKey('read', key)) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
-    const body = JSON.stringify(buildRuntimeFile(owner.projectId, await store.listModules(owner.projectId)));
+    const appId = (await sha256(owner.projectId)).slice(0, 16);
+    const body = JSON.stringify(buildRuntimeFile(appId, await store.listModules(owner.projectId)));
     const headers = { ...RUNTIME_CORS, etag: `"${await sha256(body)}"`, 'cache-control': 'public, max-age=15' };
     const sent = (request.headers.get('if-none-match') ?? '').split(',').map((t) => t.trim().replace(/^W\//, ''));
     if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });

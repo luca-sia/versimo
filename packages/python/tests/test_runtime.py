@@ -201,6 +201,49 @@ class RuntimeTests(unittest.TestCase):
         rt.settle()
         self.assertEqual(rt.state().fetches, 2)
 
+    def test_hung_source_falls_back_to_defaults(self):
+        gate = threading.Event()
+
+        def hung(etag):
+            gate.wait(5)
+            raise OSError("late")
+
+        rt = create_runtime(hung, storage=False, defaults=runtime_file("0.9.0"), timeout=0.05)
+        started = time.monotonic()
+        self.assertEqual(rt.version("billing"), "0.9.0")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(rt.state().origin, "defaults")
+        gate.set()
+        rt.settle()
+
+    def test_saved_copy_is_private_and_named_after_the_app(self):
+        from versimo.runtime import cache_folder, runtime_storage_name
+
+        a = runtime_storage_name(None, versimo.runtime_url("rk_a"))
+        self.assertRegex(a, r"^app-[0-9a-f]{8}$")
+        self.assertNotEqual(a, runtime_storage_name(None, versimo.runtime_url("rk_b")))
+        self.assertEqual(runtime_storage_name("shop", "x"), "shop")
+        self.assertEqual(runtime_storage_name(), "default")
+        with tempfile.TemporaryDirectory() as d:
+            before = os.environ.get("XDG_CACHE_HOME")
+            os.environ["XDG_CACHE_HOME"] = d
+            try:
+                self.assertEqual(cache_folder(), os.path.join(d, "versimo"))
+                rt = create_runtime(lambda e: ("changed", runtime_file("3.0.0"), None), key="rk_a", background=False)
+                self.assertEqual(rt.version("billing"), "3.0.0")
+                path = os.path.join(d, "versimo", f"rtc-{a}.json")
+                self.assertEqual(json.loads(Path(path).read_text())["body"]["modules"][0]["current"], "3.0.0")
+                if os.name == "posix":
+                    self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                    self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+                other = create_runtime(lambda e: 1 / 0, key="rk_b", background=False)
+                self.assertIsNone(other.version("billing"))
+            finally:
+                if before is None:
+                    del os.environ["XDG_CACHE_HOME"]
+                else:
+                    os.environ["XDG_CACHE_HOME"] = before
+
 
 class CoreDependencyTests(unittest.TestCase):
     def test_core_names_no_vendor(self):

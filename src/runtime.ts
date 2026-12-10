@@ -27,6 +27,7 @@ export interface RuntimeOptions {
   now?: () => number;
   random?: () => number;
   rollout?: RolloutFn;
+  timeoutMs?: number;
 }
 
 export type RuntimeOrigin = 'memory' | 'disk' | 'network' | 'defaults' | 'none';
@@ -58,12 +59,21 @@ export function runtimeUrl(key: string, base = 'https://versimo.dev'): string {
   return `${base.replace(/\/+$/, '')}/api/runtime/${encodeURIComponent(key)}.json`;
 }
 
-export function httpRuntimeSource(url: string, fetchImpl?: typeof fetch): RuntimeSource {
+export function runtimeStorageName(options: Pick<RuntimeOptions, 'name' | 'url' | 'key' | 'base'>): string {
+  if (options.name) return options.name;
+  const url = options.url ?? (options.key ? runtimeUrl(options.key, options.base) : undefined);
+  if (!url) return 'default';
+  let h = 0x811c9dc5;
+  for (let i = 0; i < url.length; i++) h = Math.imul(h ^ url.charCodeAt(i), 0x01000193);
+  return `app-${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function httpRuntimeSource(url: string, fetchImpl?: typeof fetch, timeoutMs = 5000): RuntimeSource {
   return async (etag) => {
     const f = fetchImpl ?? globalThis.fetch;
     const headers: Record<string, string> = { accept: 'application/json' };
     if (etag) headers['if-none-match'] = etag;
-    const res = await f(url, { headers });
+    const res = await f(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
     if (res.status === 304) return { status: 'unchanged' };
     if (!res.ok) throw new Error(String(res.status));
     return { status: 'changed', file: await res.json(), etag: res.headers.get('etag') };
@@ -93,6 +103,14 @@ function quietly<T>(work: () => T): T | undefined {
   }
 }
 
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 function parseSaved(raw: string | null | undefined): Saved | null {
   if (!raw) return null;
   try {
@@ -109,9 +127,10 @@ export function createRuntime(options: RuntimeOptions): VersimoRuntime {
   const jitterMs = options.jitterMs ?? Math.floor(refreshMs / 10);
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
-  const storage = options.storage === undefined ? browserStorage(options.name) : options.storage;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const storage = options.storage === undefined ? browserStorage(runtimeStorageName(options)) : options.storage;
   const url = options.url ?? (options.key ? runtimeUrl(options.key, options.base) : undefined);
-  const source = options.source ?? (url ? httpRuntimeSource(url, options.fetch) : undefined);
+  const source = options.source ?? (url ? httpRuntimeSource(url, options.fetch, timeoutMs) : undefined);
   const defaults = options.defaults && validateRuntimeFile(options.defaults).ok ? options.defaults : null;
 
   let modules = new Map<string, RuntimeModule>();
@@ -145,7 +164,7 @@ export function createRuntime(options: RuntimeOptions): VersimoRuntime {
   async function fetchOnce(): Promise<void> {
     if (!source) return;
     fetches++;
-    const result = await quiet(() => source(etag));
+    const result = await quiet(() => withTimeout(source(etag), timeoutMs));
     schedule();
     if (!result) return;
     if (result.status === 'unchanged') {
@@ -153,6 +172,7 @@ export function createRuntime(options: RuntimeOptions): VersimoRuntime {
       return;
     }
     if (!validateRuntimeFile(result.file).ok) return;
+    if (file && origin === 'network' && (result.file as RuntimeFile).revision < file.revision) return;
     use(result.file as RuntimeFile, 'network', result.etag);
     if (storage) {
       const saved: Saved = { etag: result.etag, body: result.file as RuntimeFile };

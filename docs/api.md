@@ -132,7 +132,41 @@ Concurrent loads of one module share a single request. If a refresh fails with a
 
 Module slugs must match `^[a-z0-9]+(-[a-z0-9]+)*$`.
 
+## Runtime
+
+### `createRuntime(options)`
+
+```ts
+interface RuntimeOptions {
+  key?: string;              // the project read key, vrk_...
+  base?: string;             // default https://versimo.dev
+  url?: string;              // or the runtime file URL itself
+  source?: (etag: string | null) => Promise<RuntimeFetchResult>;
+  storage?: RuntimeStorage | false; // default: localStorage in a browser, a private file in Node
+  name?: string;             // saved copy name, default a hash of the URL
+  defaults?: RuntimeFile | null; // the bundled defaults file
+  refreshMs?: number;        // default 30000
+  jitterMs?: number;         // default refreshMs / 10
+  timeoutMs?: number;        // default 5000
+  rollout?: (module: string) => number | null | undefined | Promise<number | null | undefined>;
+}
+```
+
+Loads every module of an app from one runtime file, `/api/runtime/<read key>.json`, and keeps it in memory. It reads in this order: memory, the saved copy, the network, then `defaults`. With a saved copy it answers at once and fetches in the background. Without one it waits for the first fetch, up to `timeoutMs`, then uses `defaults`. Each refresh sends `If-None-Match`, so an unchanged file costs a 304. A file older than the one in memory is ignored.
+
+In a browser the saved copy is in `localStorage` under `rtc.<name>`. In Node it is `rtc-<name>.json` in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo`, readable only by you, written to a temporary file and renamed into place. `fileStorage(path?, name?)` from `versimo/node` picks another file.
+
+Returns a `VersimoRuntime` with `ready`, `record`, `resolve`, `version`, `refresh(force?)` and `state()`. Evaluations never throw. An unknown module gives null. `state()` says where the copy came from (`disk`, `network`, `defaults` or `none`), its revision and ETag, the fetch count and the next refresh time.
+
+### `validateRuntimeFile(file)` and `buildRuntimeFile(app, records)`
+
+Check a runtime file, or build one from records. The format is in `schema/runtime-file.schema.json`.
+
+`versimo defaults [file]` writes the current runtime file for `VERSIMO_READ_KEY` to `versimo.defaults.json`, ready to bundle.
+
 ## PostHog
+
+Import these from `versimo/posthog`. The core package imports nothing from PostHog.
 
 ### `postHogRollout(options)`
 
@@ -155,6 +189,10 @@ The share on next from one flag of a PostHog `/flags?v=2` answer, or null to kee
 ### `postHogFlagKey(module)`
 
 `versimo-<module>`.
+
+### `postHogObserve(options)`
+
+An `observe` function for `createHealthMonitor`. It counts events and `$exception` events for the module and version in PostHog. See [health](health.md).
 
 ## OpenFeature provider
 

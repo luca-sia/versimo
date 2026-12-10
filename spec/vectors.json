@@ -6806,6 +6806,183 @@
           }
         }
       ]
+    },
+    {
+      "saved": null,
+      "defaults": null,
+      "refreshMs": 1000,
+      "jitterMs": 0,
+      "random": 0,
+      "name": "an older file from the network is ignored",
+      "responses": [
+        {
+          "status": "changed",
+          "file": {
+            "format": 1,
+            "app": "shop",
+            "revision": 2000,
+            "updatedAt": "2026-03-12T09:30:00.000Z",
+            "signature": null,
+            "modules": [
+              {
+                "module": "billing",
+                "last": "2.4.0",
+                "current": "2.5.0",
+                "next": null,
+                "rollout": 0,
+                "healthy": true,
+                "updatedAt": "2026-03-12T09:30:00Z"
+              }
+            ]
+          },
+          "etag": "\"b\""
+        },
+        {
+          "status": "changed",
+          "file": {
+            "format": 1,
+            "app": "shop",
+            "revision": 1000,
+            "updatedAt": "2026-03-12T09:30:00.000Z",
+            "signature": null,
+            "modules": [
+              {
+                "module": "billing",
+                "last": "2.3.1",
+                "current": "2.4.0",
+                "next": null,
+                "rollout": 0,
+                "healthy": true,
+                "updatedAt": "2026-03-12T09:30:00Z"
+              }
+            ]
+          },
+          "etag": "\"a\""
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "module": "billing",
+          "userId": "user-1",
+          "expected": {
+            "version": "2.5.0",
+            "origin": "network",
+            "revision": 2000,
+            "etag": "\"b\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              null
+            ],
+            "savedEtag": "\"b\""
+          }
+        },
+        {
+          "at": 1000,
+          "module": "billing",
+          "userId": "user-1",
+          "expected": {
+            "version": "2.5.0",
+            "origin": "network",
+            "revision": 2000,
+            "etag": "\"b\"",
+            "fetches": 2,
+            "nextRefreshAt": 2000,
+            "sent": [
+              null,
+              "\"b\""
+            ],
+            "savedEtag": "\"b\""
+          }
+        },
+        {
+          "at": 1001,
+          "module": "billing",
+          "userId": "user-1",
+          "expected": {
+            "version": "2.5.0",
+            "origin": "network",
+            "revision": 2000,
+            "etag": "\"b\"",
+            "fetches": 2,
+            "nextRefreshAt": 2000,
+            "sent": [
+              null,
+              "\"b\""
+            ],
+            "savedEtag": "\"b\""
+          }
+        }
+      ]
+    },
+    {
+      "saved": "{\"etag\":\"\\\"b\\\"\",\"body\":{\"format\":1,\"app\":\"shop\",\"revision\":2000,\"updatedAt\":\"2026-03-12T09:30:00.000Z\",\"signature\":null,\"modules\":[{\"module\":\"billing\",\"last\":\"2.4.0\",\"current\":\"2.5.0\",\"next\":null,\"rollout\":0,\"healthy\":true,\"updatedAt\":\"2026-03-12T09:30:00Z\"}]}}",
+      "defaults": null,
+      "refreshMs": 1000,
+      "jitterMs": 0,
+      "random": 0,
+      "name": "the network replaces a newer saved copy",
+      "responses": [
+        {
+          "status": "changed",
+          "file": {
+            "format": 1,
+            "app": "shop",
+            "revision": 1000,
+            "updatedAt": "2026-03-12T09:30:00.000Z",
+            "signature": null,
+            "modules": [
+              {
+                "module": "billing",
+                "last": "2.3.1",
+                "current": "2.4.0",
+                "next": null,
+                "rollout": 0,
+                "healthy": true,
+                "updatedAt": "2026-03-12T09:30:00Z"
+              }
+            ]
+          },
+          "etag": "\"a\""
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "module": "billing",
+          "userId": "user-1",
+          "expected": {
+            "version": "2.5.0",
+            "origin": "network",
+            "revision": 1000,
+            "etag": "\"a\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              "\"b\""
+            ],
+            "savedEtag": "\"a\""
+          }
+        },
+        {
+          "at": 1,
+          "module": "billing",
+          "userId": "user-1",
+          "expected": {
+            "version": "2.4.0",
+            "origin": "network",
+            "revision": 1000,
+            "etag": "\"a\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              "\"b\""
+            ],
+            "savedEtag": "\"a\""
+          }
+        }
+      ]
     }
   ]
 }
