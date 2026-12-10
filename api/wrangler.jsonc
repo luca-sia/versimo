@@ -10,6 +10,8 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
+  "minify": true,
+  "upload_source_maps": false,
   // The callbacks end in * because a route without one does not match a URL with a
   // query string, and Lucasia and GitHub always add ?code=...&state=...
   "routes": [

@@ -93,6 +93,8 @@ jobs:
         run: npm test
       - if: env.RUN == 'true'
         run: npm run build
+      - if: env.RUN == 'true'
+        run: npm run check:package
 
   api:
     needs: changes

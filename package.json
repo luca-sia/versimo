@@ -62,6 +62,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "check:package": "node --import tsx scripts/check-package.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "spec:generate": "node --import tsx spec/generate.ts",
