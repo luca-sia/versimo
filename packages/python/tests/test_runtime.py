@@ -209,15 +209,36 @@ class RuntimeTests(unittest.TestCase):
             raise OSError("late")
 
         rt = create_runtime(hung, storage=False, defaults=runtime_file("0.9.0"), timeout=0.05)
+        threads = threading.active_count()
         started = time.monotonic()
         self.assertEqual(rt.version("billing"), "0.9.0")
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(rt.state().origin, "defaults")
         started = time.monotonic()
-        rt.refresh(force=True)
+        for _ in range(5):
+            rt.refresh(force=True)
         self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(rt.state().fetches, 2)
+        self.assertEqual(rt.state().fetches, 6)
+        self.assertLessEqual(threading.active_count(), threads + 1)
         gate.set()
+
+    def test_forced_refresh_fetches_while_a_slow_save_runs(self):
+        calls = []
+
+        class SlowStorage(Memory):
+            def write(self, value):
+                time.sleep(0.5)
+                super().write(value)
+
+        def source(etag):
+            calls.append(etag)
+            return ("changed", runtime_file("1.0.0"), '"a"')
+
+        rt = create_runtime(source, storage=SlowStorage(), timeout=0.1, refresh_ms=0, jitter_ms=0)
+        self.assertEqual(rt.version("billing"), "1.0.0")
+        time.sleep(0.05)
+        rt.refresh(force=True)
+        self.assertGreaterEqual(len(calls), 3)
 
     def test_callers_during_the_first_load_wait_for_it(self):
         def slow(etag):

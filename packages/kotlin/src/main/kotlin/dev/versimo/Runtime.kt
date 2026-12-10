@@ -144,6 +144,9 @@ class VersimoRuntime(
     private val jitterMs = jitterMs ?: (refreshMs / 10)
     private val lock = Any()
     private val startLock = Any()
+    private val writeLock = Any()
+
+    @Volatile private var worker: Thread? = null
 
     @Volatile private var started = false
     private var modules: Map<String, ModuleRecord> = emptyMap()
@@ -170,22 +173,24 @@ class VersimoRuntime(
 
     private fun call(tag: String?): RuntimeFetch? {
         val src = source ?: return null
+        if (worker?.isAlive == true) return null
         var out: RuntimeFetch? = null
-        val worker = Thread {
+        val t = Thread {
             out = try {
                 src.fetch(tag)
             } catch (e: Throwable) {
                 null
             }
         }
-        worker.isDaemon = true
-        worker.start()
-        worker.join(timeoutMs)
-        return if (worker.isAlive) null else out
+        t.isDaemon = true
+        worker = t
+        t.start()
+        t.join(timeoutMs)
+        return if (t.isAlive) null else out
     }
 
-    private fun fetchOnce() {
-        if (source == null) return
+    private fun fetchOnce(): RuntimeFile? {
+        if (source == null) return null
         val sent = synchronized(lock) {
             fetches++
             etag
@@ -194,26 +199,29 @@ class VersimoRuntime(
         val incoming = (result as? RuntimeFetch.Changed)?.let { parseRuntime(it.body) }
         synchronized(lock) {
             nextRefreshAt = clock() + refreshMs + Math.floor(random() * (jitterMs + 1)).toLong()
-            when (result) {
-                null -> return
-                is RuntimeFetch.Unchanged -> {
-                    if (file != null && origin != "defaults") origin = "network"
-                    return
-                }
-                is RuntimeFetch.Changed -> {
-                    val held = file
-                    if (incoming == null || (held != null && origin == "network" && incoming.revision < held.revision)) return
-                    use(incoming, "network", result.etag)
-                }
-            }
+            if (result is RuntimeFetch.Unchanged && file != null && origin != "defaults") origin = "network"
+            if (result !is RuntimeFetch.Changed || incoming == null) return null
+            val held = file
+            if (held != null && origin == "network" && incoming.revision < held.revision) return null
+            use(incoming, "network", result.etag)
         }
-        val changed = result as RuntimeFetch.Changed
-        val saved = LinkedHashMap<String, Any?>()
-        saved["etag"] = changed.etag
-        saved["body"] = Json.parse(changed.body)
-        try {
-            storage?.write(Json.stringify(saved))
-        } catch (e: Exception) {
+        return incoming
+    }
+
+    private fun save(saved: RuntimeFile) {
+        val store = storage ?: return
+        synchronized(writeLock) {
+            val text = synchronized(lock) {
+                if (file !== saved) return
+                val m = LinkedHashMap<String, Any?>()
+                m["etag"] = etag
+                m["body"] = saved.toMap()
+                Json.stringify(m)
+            }
+            try {
+                store.write(text)
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -226,11 +234,13 @@ class VersimoRuntime(
     }
 
     private fun runFetch() {
+        var saved: RuntimeFile? = null
         try {
-            fetchOnce()
+            saved = fetchOnce()
         } finally {
             synchronized(lock) { inflight = null }
         }
+        saved?.let { save(it) }
     }
 
     /** Fetches now when a fetch is due, or always with [force], and waits for it at most the timeout. */

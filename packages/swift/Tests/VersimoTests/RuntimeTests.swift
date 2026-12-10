@@ -153,9 +153,15 @@ final class RuntimeTests: XCTestCase {
     }
 
     func testHungSourceFallsBackToDefaults() async {
+        let cancelled = Box(0)
         var options = RuntimeOptions(defaults: runtimeFile("0.9.0"))
         options.source = { _ in
-            try await Task.sleep(nanoseconds: 2_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            } catch {
+                cancelled.value += 1
+                throw error
+            }
             return .unchanged
         }
         options.noStorage = true
@@ -169,6 +175,8 @@ final class RuntimeTests: XCTestCase {
         let st = await rt.state
         XCTAssertEqual(st.origin, "defaults")
         XCTAssertEqual(st.fetches, 2)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(cancelled.value, 2)
     }
 
     func testCallersDuringTheFirstLoadWaitForIt() async {

@@ -43,7 +43,7 @@ let runtime = VersimoRuntime(RuntimeOptions(key: "vrk_...", defaults: defaults))
 let version = await runtime.version("billing", userId: "user-42")
 ```
 
-It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in the user caches folder (or `$XDG_CACHE_HOME/versimo`) as `rtc-<name>.json`, readable only by you. Evaluations never throw. When nothing is known the answer is nil.
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in the user caches folder as `rtc-<name>.json`, readable only by you. Evaluations never throw. When nothing is known the answer is nil.
 
 Refreshes run in a background task. Set `inline` to fetch on the caller, or call `refresh(force: true)` yourself. `refresh` and `jitter` set the interval in seconds. `versimo defaults` in the TypeScript CLI writes a defaults file.
 

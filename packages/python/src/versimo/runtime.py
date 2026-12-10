@@ -176,6 +176,8 @@ class Runtime:
         self._start_lock = threading.Lock()
         self._due_now = False
         self._inflight: Optional[threading.Thread] = None
+        self._worker: Optional[threading.Thread] = None
+        self._write_lock = threading.Lock()
 
     def _use(self, file: dict[str, Any], origin: str, etag: Optional[str]) -> None:
         self._file = file
@@ -184,7 +186,12 @@ class Runtime:
         self._modules = {m["module"]: m for m in file["modules"]}
 
     def _call(self, etag: Optional[str]) -> Any:
-        """Runs the source on its own thread and gives up on it after the timeout."""
+        """Runs the source on its own thread and gives up on it after the timeout.
+
+        While an earlier call is still stuck no new thread starts and the fetch fails.
+        """
+        if self._worker is not None and self._worker.is_alive():
+            return None
         out: list[Any] = [None]
 
         def run() -> None:
@@ -194,13 +201,15 @@ class Runtime:
                 pass
 
         worker = threading.Thread(target=run, daemon=True)
+        self._worker = worker
         worker.start()
         worker.join(self._timeout)
         return out[0]
 
-    def _fetch_once(self) -> None:
+    def _fetch_once(self) -> Optional[dict]:
+        """Fetches once and returns the new file to save, if there is one."""
         if self._source is None:
-            return
+            return None
         with self._lock:
             self._fetches += 1
             sent = self._etag
@@ -212,17 +221,13 @@ class Runtime:
             if status == "unchanged":
                 if self._file is not None and self._origin != "defaults":
                     self._origin = "network"
-                return
+                return None
             if not changed:
-                return
+                return None
             if self._file is not None and self._origin == "network" and file["revision"] < self._file["revision"]:
-                return
+                return None
             self._use(file, "network", etag)
-        if self._storage is not None:
-            try:
-                self._storage.write(json.dumps({"etag": etag, "body": file}))
-            except Exception:
-                pass
+        return file
 
     def _kick(self) -> None:
         with self._lock:
@@ -239,11 +244,23 @@ class Runtime:
         self._run_fetch()
 
     def _run_fetch(self) -> None:
+        saved = None
         try:
-            self._fetch_once()
+            saved = self._fetch_once()
         finally:
             with self._lock:
                 self._inflight = None
+        if saved is None or self._storage is None:
+            return
+        with self._write_lock:
+            with self._lock:
+                if self._file is not saved:
+                    return
+                text = json.dumps({"etag": self._etag, "body": saved})
+            try:
+                self._storage.write(text)
+            except Exception:
+                pass
 
     def ready(self) -> None:
         """Loads the saved copy, or waits for the first fetch when there is none.

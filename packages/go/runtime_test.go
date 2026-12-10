@@ -353,3 +353,26 @@ func TestCoreNeverReferencesAVendor(t *testing.T) {
 		t.Fatalf("checked %d files", checked)
 	}
 }
+
+func TestRuntimeTimeoutAboveFiveSecondsIsKept(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits over 5 seconds")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5200 * time.Millisecond)
+		_, _ = w.Write(runtimeBody("2.0.0", 5))
+	}))
+	defer srv.Close()
+	rt := NewRuntime(RuntimeOptions{URL: srv.URL, NoStorage: true, Timeout: 8 * time.Second, Defaults: runtimeBody("0.9.0", 1)})
+	if v, _ := rt.Version(context.Background(), "billing", "u1"); v != "2.0.0" {
+		t.Fatalf("got %q", v)
+	}
+}
+
+func TestCacheFolderIsNeverRelative(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	if got := CacheFolder(); got != "" && !filepath.IsAbs(got) {
+		t.Fatalf("relative folder %q", got)
+	}
+}

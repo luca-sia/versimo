@@ -149,12 +149,44 @@ class RuntimeTest {
             defaults = runtimeFile("0.9.0"),
             timeoutMs = 50,
         )
+        val threads = Thread.activeCount()
         val started = System.nanoTime()
         assertEquals("0.9.0", rt.version("billing"))
-        rt.refresh(force = true)
+        repeat(5) { rt.refresh(force = true) }
         assertTrue(System.nanoTime() - started < 1_000_000_000L)
         assertEquals("defaults", rt.state().origin)
-        assertEquals(2, rt.state().fetches)
+        assertEquals(6, rt.state().fetches)
+        assertTrue(Thread.activeCount() <= threads + 1)
+    }
+
+    @Test
+    fun forcedRefreshFetchesWhileASlowSaveRuns() {
+        val calls = AtomicInteger(0)
+        val store = object : RuntimeStorage {
+            @Volatile var saved: String? = null
+
+            override fun read() = saved
+
+            override fun write(value: String) {
+                Thread.sleep(500)
+                saved = value
+            }
+        }
+        val rt = VersimoRuntime(
+            source = {
+                calls.incrementAndGet()
+                RuntimeFetch.Changed(runtimeFile("1.0.0"), "\"a\"")
+            },
+            storage = store,
+            refreshMs = 0,
+            jitterMs = 0,
+            timeoutMs = 100,
+        )
+        assertEquals("1.0.0", rt.version("billing"))
+        Thread.sleep(50)
+        rt.refresh(force = true)
+        assertTrue(calls.get() >= 3)
+        assertEquals("1.0.0", VersimoRuntime(source = { null!! }, storage = store, background = false).version("billing"))
     }
 
     @Test

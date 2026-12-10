@@ -142,19 +142,29 @@ public struct FileStorage: RuntimeStorage {
 private final class Once<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Never>?
-    var timer: Task<Void, Never>?
+    private var tasks: [Task<Void, Never>] = []
 
     init(_ continuation: CheckedContinuation<T, Never>) {
         self.continuation = continuation
+    }
+
+    /// Keeps tasks to cancel on the first resume, or cancels them at once after it.
+    func hold(_ more: Task<Void, Never>...) {
+        lock.lock()
+        let done = continuation == nil
+        if !done { tasks += more }
+        lock.unlock()
+        if done { more.forEach { $0.cancel() } }
     }
 
     func resume(_ value: T) {
         lock.lock()
         let c = continuation
         continuation = nil
-        let t = timer
+        let held = tasks
+        tasks = []
         lock.unlock()
-        t?.cancel()
+        held.forEach { $0.cancel() }
         c?.resume(returning: value)
     }
 }
@@ -217,11 +227,12 @@ public actor VersimoRuntime {
         let timeout = self.timeout
         return await withCheckedContinuation { (c: CheckedContinuation<RuntimeFetch?, Never>) in
             let once = Once(c)
-            once.timer = Task {
+            let work = Task { once.resume(try? await source(tag)) }
+            let timer = Task {
                 try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
                 once.resume(nil)
             }
-            Task { once.resume(try? await source(tag)) }
+            once.hold(work, timer)
         }
     }
 

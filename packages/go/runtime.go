@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -125,9 +126,10 @@ func RuntimeStorageName(name, runtimeURL string) string {
 }
 
 // HTTPRuntimeSource fetches the runtime file from a URL with If-None-Match.
+// With no client the request is bounded by its context only.
 func HTTPRuntimeSource(address string, hc *http.Client) RuntimeSource {
 	if hc == nil {
-		hc = &http.Client{Timeout: 5 * time.Second}
+		hc = &http.Client{}
 	}
 	return func(ctx context.Context, etag string) (RuntimeFetch, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
@@ -158,10 +160,19 @@ func HTTPRuntimeSource(address string, hc *http.Client) RuntimeSource {
 }
 
 // CacheFolder is $XDG_CACHE_HOME/versimo, or ~/.cache/versimo.
+// It is empty when no home folder is known.
 func CacheFolder() string {
 	base := os.Getenv("XDG_CACHE_HOME")
 	if base == "" {
-		home, _ := os.UserHomeDir()
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			if u, uerr := user.Current(); uerr == nil {
+				home = u.HomeDir
+			}
+		}
+		if home == "" {
+			return ""
+		}
 		base = filepath.Join(home, ".cache")
 	}
 	return filepath.Join(base, "versimo")
@@ -250,7 +261,7 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 	case o.NoStorage:
 	case o.Storage != nil:
 		r.storage = o.Storage
-	default:
+	case CacheFolder() != "":
 		r.storage = NewFileStorage(RuntimeStorageName(o.Name, address))
 	}
 	if o.Defaults != nil {
@@ -398,7 +409,8 @@ func (r *Runtime) kick() {
 }
 
 // Ready loads the saved copy, or waits for the first fetch when there is none,
-// then falls back to the defaults. Only the first call does any work.
+// then falls back to the defaults. Only the first call does any work. The wait
+// is bounded by the runtime Timeout, not by ctx.
 func (r *Runtime) Ready(ctx context.Context) {
 	r.start.Lock()
 	defer r.start.Unlock()
