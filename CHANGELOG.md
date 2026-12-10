@@ -2,10 +2,11 @@
 
 All notable changes are listed here. This project follows [semver](https://semver.org).
 
-## Unreleased
+## 0.4.0
 
 - Change-scoped CI. `versimo affected` reads changed files and a module map (`versimo.ci.json`) and says which modules to test: the ones that changed and every module that uses them. A file the map does not know runs everything. `affectedModules` does the same in code
 - This repo's CI now tests only the affected languages on each pull request and push, and everything nightly at 02:17 UTC
+- README covers hosted records, the deploy command, change-scoped CI and the status badge
 
 ## 0.3.0
 

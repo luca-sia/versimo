@@ -13,6 +13,9 @@ Versimo is the small, dependency-free library that answers one question: which v
 - Health checks (error rate, latency, a custom URL) with automatic rollback, alerts and PostHog error tracking
 - A hand-written record validator and a JSON Schema
 - An OpenFeature compatible provider, with no OpenFeature import
+- Hosted records: apps read their modules from versimo.dev with a read key, and CI changes them with a deploy key and the `versimo` command
+- Change-scoped CI: `versimo affected` says which modules a change touches and which modules use them
+- A status badge per module for your README
 
 Site: [versimo.dev](https://versimo.dev)
 
@@ -38,13 +41,7 @@ The rest of this page uses TypeScript.
 npm install versimo
 ```
 
-The package is not on npm yet. Until it is published, install it from GitHub:
-
-```sh
-npm install github:luca-sia/versimo
-```
-
-The install builds the package on your machine, so it needs a working `npm` and Node 20 or later.
+It needs Node 20 or later. Each release is published from GitHub Actions with npm provenance.
 
 ## Quick start
 
@@ -74,6 +71,31 @@ record = promote(record, { by: 'alex' });
 ```
 
 These functions never change the record you pass in. They return a new one with a history entry. Saving it is your job.
+
+### Hosted on versimo.dev
+
+Create a project on [versimo.dev](https://versimo.dev/app/) and your apps read their records with the project's read key:
+
+```ts
+const versimo = createClient({ source: `https://versimo.dev/api/records/${VERSIMO_READ_KEY}` });
+```
+
+CI changes them with the deploy key:
+
+```sh
+VERSIMO_DEPLOY_KEY=... npx versimo draft billing 2.6.0
+npx versimo rollout billing 10
+npx versimo promote billing
+npx versimo rollback billing
+```
+
+And CI can test only what changed:
+
+```sh
+git diff --name-only origin/main...HEAD | npx versimo affected
+```
+
+The read key also serves a badge for each module: `https://versimo.dev/api/records/<read key>/billing.svg`.
 
 ## The record
 
