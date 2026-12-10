@@ -213,8 +213,26 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rt.version("billing"), "0.9.0")
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(rt.state().origin, "defaults")
+        started = time.monotonic()
+        rt.refresh(force=True)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(rt.state().fetches, 2)
         gate.set()
-        rt.settle()
+
+    def test_callers_during_the_first_load_wait_for_it(self):
+        def slow(etag):
+            time.sleep(0.2)
+            return ("changed", runtime_file("1.0.0"), '"a"')
+
+        rt = create_runtime(slow, storage=False, defaults=runtime_file("0.9.0"))
+        seen = []
+        threads = [threading.Thread(target=lambda: seen.append(rt.version("billing"))) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(seen, ["1.0.0"] * 4)
+        self.assertEqual(rt.state().fetches, 1)
 
     def test_saved_copy_is_private_and_named_after_the_app(self):
         from versimo.runtime import cache_folder, runtime_storage_name

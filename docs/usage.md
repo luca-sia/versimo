@@ -169,7 +169,7 @@ One request to `/flags?v=2` serves every module, once per TTL (30 seconds by def
 
 No user data goes to PostHog. The request carries only the project key and the fixed distinct id `versimo`. User ids stay in the app.
 
-The same works in Python (`Client(source, rollout=PostHogRollout(api_key))`) and Go (`ClientOptions{Rollout: rollout}` with `NewPostHogRollout`).
+The same works in Python (`Client(source, rollout=PostHogRollout(api_key))` with `from versimo.posthog import PostHogRollout`) and Go (`ClientOptions{Rollout: rollout}` with `posthog.NewRollout` from `github.com/luca-sia/versimo/packages/go/posthog`).
 
 You can also keep the whole record in the flag payload and use PostHog as the source. The `rollout` field of that record is read the same way.
 

@@ -143,7 +143,7 @@ interface RuntimeOptions {
   url?: string;              // or the runtime file URL itself
   source?: (etag: string | null) => Promise<RuntimeFetchResult>;
   storage?: RuntimeStorage | false; // default: localStorage in a browser, a private file in Node
-  name?: string;             // saved copy name, default a hash of the URL
+  name?: string;             // saved copy name, default a hash of the URL. Set it with a custom source
   defaults?: RuntimeFile | null; // the bundled defaults file
   refreshMs?: number;        // default 30000
   jitterMs?: number;         // default refreshMs / 10

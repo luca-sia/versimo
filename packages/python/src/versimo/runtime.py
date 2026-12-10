@@ -173,6 +173,7 @@ class Runtime:
         self._next_refresh_at = 0.0
         self._fetches = 0
         self._started = False
+        self._start_lock = threading.Lock()
         self._due_now = False
         self._inflight: Optional[threading.Thread] = None
 
@@ -182,35 +183,46 @@ class Runtime:
         self._origin = origin
         self._modules = {m["module"]: m for m in file["modules"]}
 
+    def _call(self, etag: Optional[str]) -> Any:
+        """Runs the source on its own thread and gives up on it after the timeout."""
+        out: list[Any] = [None]
+
+        def run() -> None:
+            try:
+                out[0] = self._source(etag)
+            except Exception:
+                pass
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(self._timeout)
+        return out[0]
+
     def _fetch_once(self) -> None:
         if self._source is None:
             return
-        self._fetches += 1
-        status, file, etag = None, None, None
-        try:
-            status, file, etag = self._source(self._etag)
-        except Exception:
-            pass
-        self._next_refresh_at = self._now() + self._refresh_ms + int(self._random() * (self._jitter_ms + 1))
-        if status == "unchanged":
-            if self._file is not None and self._origin != "defaults":
-                self._origin = "network"
-            return
-        if status != "changed" or not validate_runtime_file(file).ok:
-            return
-        if self._file is not None and self._origin == "network" and file["revision"] < self._file["revision"]:
-            return
-        self._use(file, "network", etag)
+        with self._lock:
+            self._fetches += 1
+            sent = self._etag
+        result = self._call(sent)
+        status, file, etag = result if isinstance(result, tuple) and len(result) == 3 else (None, None, None)
+        changed = status == "changed" and validate_runtime_file(file).ok
+        with self._lock:
+            self._next_refresh_at = self._now() + self._refresh_ms + int(self._random() * (self._jitter_ms + 1))
+            if status == "unchanged":
+                if self._file is not None and self._origin != "defaults":
+                    self._origin = "network"
+                return
+            if not changed:
+                return
+            if self._file is not None and self._origin == "network" and file["revision"] < self._file["revision"]:
+                return
+            self._use(file, "network", etag)
         if self._storage is not None:
             try:
                 self._storage.write(json.dumps({"etag": etag, "body": file}))
             except Exception:
                 pass
-
-    def _kick_now(self) -> None:
-        with self._lock:
-            self._due_now = True
-        self._kick()
 
     def _kick(self) -> None:
         with self._lock:
@@ -234,10 +246,19 @@ class Runtime:
                 self._inflight = None
 
     def ready(self) -> None:
-        """Loads the saved copy, or waits for the first fetch when there is none."""
+        """Loads the saved copy, or waits for the first fetch when there is none.
+
+        Callers that arrive while the first load runs wait for it.
+        """
         if self._started:
             return
-        self._started = True
+        with self._start_lock:
+            if self._started:
+                return
+            self._load()
+            self._started = True
+
+    def _load(self) -> None:
         saved = None
         if self._storage is not None:
             try:
@@ -245,18 +266,14 @@ class Runtime:
             except Exception:
                 saved = None
         if saved is not None:
-            self._use(saved[1], "disk", saved[0])
-            self._due_now = True
+            with self._lock:
+                self._use(saved[1], "disk", saved[0])
+                self._due_now = True
             return
-        if self._background:
-            self._kick_now()
-            t = self._inflight
-            if t is not None:
-                t.join(self._timeout)
-        else:
-            self.refresh(force=True)
-        if self._file is None and self._defaults is not None:
-            self._use(self._defaults, "defaults", None)
+        self.refresh(force=True)
+        with self._lock:
+            if self._file is None and self._defaults is not None:
+                self._use(self._defaults, "defaults", None)
 
     def refresh(self, force: bool = False) -> None:
         """Fetches now when due, or always with force, and waits for it."""
@@ -271,15 +288,17 @@ class Runtime:
         self._run_fetch()
 
     def settle(self) -> None:
-        """Waits for a background fetch to finish."""
-        t = self._inflight
+        """Waits for a background fetch to finish, at most the timeout."""
+        with self._lock:
+            t = self._inflight
         if t is not None and t is not threading.current_thread():
-            t.join()
+            t.join(self._timeout + 0.1)
 
     def record(self, module: str) -> Optional[ModuleRecord]:
         try:
             self.ready()
-            m = self._modules.get(module)
+            with self._lock:
+                m = self._modules.get(module)
             self._kick()
             return self._with_rollout(m) if m is not None else None
         except Exception:
@@ -306,8 +325,9 @@ class Runtime:
         return r.version if r is not None else None
 
     def state(self) -> RuntimeState:
-        revision = self._file["revision"] if self._file is not None else None
-        return RuntimeState(self._origin, revision, self._etag, self._next_refresh_at, self._fetches)
+        with self._lock:
+            revision = self._file["revision"] if self._file is not None else None
+            return RuntimeState(self._origin, revision, self._etag, self._next_refresh_at, self._fetches)
 
 
 def create_runtime(source: Optional[Union[RuntimeSource, str]] = None, **options: Any) -> Runtime:
