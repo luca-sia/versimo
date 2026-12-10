@@ -89,7 +89,7 @@ npx versimo rollout billing 10
 npx versimo promote billing
 ```
 
-If a release goes wrong, roll it back to the last good version with the same key:
+If a promoted release goes wrong, roll it back to the last good version with the same key:
 
 ```sh
 npx versimo rollback billing
