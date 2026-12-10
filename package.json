@@ -1,6 +1,6 @@
 {
   "name": "versimo",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Release model with no staging. Resolve last, current and next versions of a module for each user.",
   "type": "module",
   "license": "MIT",
@@ -28,14 +28,27 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./posthog": {
+      "types": "./dist/posthog.d.ts",
+      "default": "./dist/posthog.js"
     },
     "./github": {
       "types": "./dist/github/index.d.ts",
       "default": "./dist/github/index.js"
     },
     "./schema": "./schema/module-record.schema.json",
+    "./schema/runtime": "./schema/runtime-file.schema.json",
     "./package.json": "./package.json"
   },
   "files": [

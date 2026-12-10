@@ -1,15 +1,19 @@
-package versimo
+package posthog
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	versimo "github.com/luca-sia/versimo/packages/go"
 )
 
 func onFlag(rollout int) map[string]any {
@@ -39,17 +43,17 @@ func fakePostHog(t *testing.T, answers ...any) (*httptest.Server, *int32, *[]str
 	return srv, &calls, &bodies
 }
 
-func phClient(t *testing.T, rec ModuleRecord, o PostHogOptions) *Client {
+func phClient(t *testing.T, rec versimo.ModuleRecord, o Options) *versimo.Client {
 	t.Helper()
 	if o.APIKey == "" {
 		o.APIKey = "phc_test"
 	}
-	rollout, err := NewPostHogRollout(o)
+	rollout, err := NewRollout(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewClient(ClientOptions{
-		Source:  func(context.Context, string) (*ModuleRecord, error) { r := rec; return &r, nil },
+	c, err := versimo.NewClient(versimo.ClientOptions{
+		Source:  func(context.Context, string) (*versimo.ModuleRecord, error) { r := rec; return &r, nil },
 		Rollout: rollout,
 	})
 	if err != nil {
@@ -62,7 +66,7 @@ func TestPostHogShareDrivesNext(t *testing.T) {
 	srv, _, _ := fakePostHog(t, map[string]any{"versimo-billing": onFlag(100)})
 	rec := sampleRecord()
 	rec.Rollout = 0
-	c := phClient(t, rec, PostHogOptions{Host: srv.URL})
+	c := phClient(t, rec, Options{Host: srv.URL})
 	r, err := c.Resolve(context.Background(), "billing", "user-42")
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +81,7 @@ func TestPostHogBoundaryFollowsBucket(t *testing.T) {
 		srv, _, _ := fakePostHog(t, map[string]any{"versimo-billing": onFlag(share)})
 		rec := sampleRecord()
 		rec.Rollout = 0
-		got, _ := phClient(t, rec, PostHogOptions{Host: srv.URL}).Version(context.Background(), "billing", "user-42")
+		got, _ := phClient(t, rec, Options{Host: srv.URL}).Version(context.Background(), "billing", "user-42")
 		if got != want {
 			t.Errorf("share %d: got %s, want %s", share, got, want)
 		}
@@ -88,11 +92,11 @@ func TestPostHogFlagOffAndMissing(t *testing.T) {
 	rec := sampleRecord()
 	rec.Rollout = 100
 	srv, _, _ := fakePostHog(t, map[string]any{"versimo-billing": map[string]any{"enabled": false}})
-	if got, _ := phClient(t, rec, PostHogOptions{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.4.0" {
+	if got, _ := phClient(t, rec, Options{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.4.0" {
 		t.Errorf("flag off: got %s", got)
 	}
 	srv2, _, _ := fakePostHog(t, map[string]any{"versimo-search": onFlag(0)})
-	if got, _ := phClient(t, rec, PostHogOptions{Host: srv2.URL}).Version(context.Background(), "billing", "user-42"); got != "2.5.0" {
+	if got, _ := phClient(t, rec, Options{Host: srv2.URL}).Version(context.Background(), "billing", "user-42"); got != "2.5.0" {
 		t.Errorf("no flag: got %s", got)
 	}
 }
@@ -101,7 +105,7 @@ func TestPostHogUnhealthyGoesToLast(t *testing.T) {
 	srv, _, _ := fakePostHog(t, map[string]any{"versimo-billing": onFlag(100)})
 	rec := sampleRecord()
 	rec.Healthy = false
-	if got, _ := phClient(t, rec, PostHogOptions{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.3.1" {
+	if got, _ := phClient(t, rec, Options{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.3.1" {
 		t.Errorf("got %s", got)
 	}
 }
@@ -110,7 +114,7 @@ func TestPostHogDownUsesRecord(t *testing.T) {
 	srv, _, _ := fakePostHog(t, 503)
 	rec := sampleRecord()
 	rec.Rollout = 100
-	if got, _ := phClient(t, rec, PostHogOptions{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.5.0" {
+	if got, _ := phClient(t, rec, Options{Host: srv.URL}).Version(context.Background(), "billing", "user-42"); got != "2.5.0" {
 		t.Errorf("got %s", got)
 	}
 }
@@ -118,7 +122,7 @@ func TestPostHogDownUsesRecord(t *testing.T) {
 func TestPostHogKeepsLastGoodAnswerAndCachesPerTTL(t *testing.T) {
 	srv, calls, _ := fakePostHog(t, map[string]any{"versimo-billing": onFlag(100), "versimo-search": onFlag(20)}, 500)
 	clk := &clock{t: time.Unix(0, 0)}
-	rollout, _ := NewPostHogRollout(PostHogOptions{APIKey: "phc_test", Host: srv.URL, TTL: time.Second, Now: clk.now})
+	rollout, _ := NewRollout(Options{APIKey: "phc_test", Host: srv.URL, TTL: time.Second, Now: clk.now})
 	ctx := context.Background()
 	if n, ok := rollout(ctx, "billing"); !ok || n != 100 {
 		t.Fatalf("got %d %v", n, ok)
@@ -140,7 +144,7 @@ func TestPostHogKeepsLastGoodAnswerAndCachesPerTTL(t *testing.T) {
 
 func TestPostHogSendsNoUserData(t *testing.T) {
 	srv, _, bodies := fakePostHog(t, map[string]any{"versimo-billing": onFlag(50)})
-	c := phClient(t, sampleRecord(), PostHogOptions{Host: srv.URL + "/"})
+	c := phClient(t, sampleRecord(), Options{Host: srv.URL + "/"})
 	if _, err := c.Resolve(context.Background(), "billing", "sealed-client-user-7"); err != nil {
 		t.Fatal(err)
 	}
@@ -157,20 +161,53 @@ func TestPostHogSendsNoUserData(t *testing.T) {
 }
 
 func TestPostHogNeedsAPIKey(t *testing.T) {
-	if _, err := NewPostHogRollout(PostHogOptions{}); codeOf(err) != CodeInvalidInput {
+	if _, err := NewRollout(Options{}); !isInvalidInput(err) {
 		t.Errorf("got %v", err)
 	}
 }
 
-func TestClientIgnoresOutOfRangeRollout(t *testing.T) {
-	rec := sampleRecord()
-	rec.Rollout = 100
-	c, _ := NewClient(ClientOptions{
-		Source:  func(context.Context, string) (*ModuleRecord, error) { r := rec; return &r, nil },
-		Rollout: func(context.Context, string) (int, bool) { return 150, true },
-	})
-	got, _ := c.Record(context.Background(), "billing")
-	if got.Rollout != 100 {
-		t.Errorf("got %d", got.Rollout)
+func sampleRecord() versimo.ModuleRecord {
+	return versimo.ModuleRecord{
+		Module: "billing", Last: versimo.Ptr("2.3.1"), Current: "2.4.0", Next: versimo.Ptr("2.5.0"),
+		Rollout: 10, Healthy: true, UpdatedAt: "2026-03-12T09:30:00Z",
+	}
+}
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time { return c.t }
+
+func isInvalidInput(err error) bool {
+	var ve *versimo.Error
+	return errors.As(err, &ve) && ve.Code == versimo.CodeInvalidInput
+}
+
+func TestVectors(t *testing.T) {
+	data, err := os.ReadFile("../../../spec/vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Posthog []struct {
+			Name    string `json:"name"`
+			Flag    any    `json:"flag"`
+			Rollout *int   `json:"rollout"`
+		} `json:"posthog"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Posthog) == 0 {
+		t.Fatal("no posthog vectors")
+	}
+	for _, c := range v.Posthog {
+		got, ok := RolloutFromFlag(c.Flag)
+		if c.Rollout == nil {
+			if ok {
+				t.Errorf("%s: got %d, want no override", c.Name, got)
+			}
+		} else if !ok || got != *c.Rollout {
+			t.Errorf("%s: got %d %v, want %d", c.Name, got, ok, *c.Rollout)
+		}
 	}
 }

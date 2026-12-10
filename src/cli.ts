@@ -2,18 +2,23 @@
 import type { AffectedResult } from './affected.js';
 import { COMMANDS, findCommand, parseArgs, runCommand, usageLine } from './commands.js';
 import { createDeployClient } from './deploy.js';
-import { lines, proc, readFile } from './node.js';
+import { lines, proc, readFile } from './node-io.js';
+import { validateRuntimeFile } from './runtime-file.js';
+import { httpRuntimeSource, runtimeUrl } from './runtime.js';
 
 const NO_KEY = 'Set VERSIMO_DEPLOY_KEY to the project deploy key.';
 
 const USAGE = `Usage: versimo <command> [args]
 
 ${COMMANDS.map((c) => `  ${usageLine(c)}`).join('\n')}
+  defaults [file]
 
 Changes also take --reason, --ticket and --environment. The API says which ones the project requires.
 The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
 affected reads changed files from stdin, one per line, and prints <module>=true|false
 for each module in the map (default versimo.ci.json). --all turns every module on.
+defaults needs VERSIMO_READ_KEY and writes the runtime file to bundle with your app
+(default versimo.defaults.json).
 `;
 
 async function main(args: string[]): Promise<number> {
@@ -22,6 +27,7 @@ async function main(args: string[]): Promise<number> {
     proc.stdout.write(USAGE);
     return name ? 0 : 2;
   }
+  if (name === 'defaults') return defaults(rest[0] ?? 'versimo.defaults.json');
   const command = findCommand(name);
   if (!command) {
     proc.stderr.write(USAGE);
@@ -47,6 +53,22 @@ async function main(args: string[]): Promise<number> {
   );
   if (name === 'affected') printAffected(result as AffectedResult);
   else proc.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return 0;
+}
+
+async function defaults(path: string): Promise<number> {
+  const readKey = proc.env.VERSIMO_READ_KEY;
+  if (!readKey) {
+    proc.stderr.write('Set VERSIMO_READ_KEY to the project read key.\n');
+    return 2;
+  }
+  const result = await httpRuntimeSource(runtimeUrl(readKey, proc.env.VERSIMO_BASE))(null);
+  if (result.status !== 'changed') throw new Error('No runtime file returned.');
+  const check = validateRuntimeFile(result.file);
+  if (!check.ok) throw new Error(`Runtime file is not valid: ${check.errors.join(', ')}`);
+  const fs = (await import('node:' + 'fs/promises')) as { writeFile(path: string, data: string): Promise<void> };
+  await fs.writeFile(path, `${JSON.stringify(result.file, null, 2)}\n`);
+  proc.stderr.write(`Wrote ${path}\n`);
   return 0;
 }
 

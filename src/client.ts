@@ -1,7 +1,6 @@
 import { resolve } from './resolve.js';
 import { validateRecord } from './validate.js';
-import { VersimoError, type Context, type ModuleRecord, type Resolution } from './types.js';
-import type { RolloutFn } from './posthog.js';
+import { VersimoError, type Context, type ModuleRecord, type Resolution, type RolloutFn } from './types.js';
 
 export type SourceFn = (module: string) => ModuleRecord | null | undefined | Promise<ModuleRecord | null | undefined>;
 
@@ -19,7 +18,7 @@ export interface ClientOptions {
   /** Fetch implementation for URL sources. Defaults to the global `fetch`. */
   fetch?: typeof fetch;
   /**
-   * Overrides the record's `rollout`, for example `postHogRollout(...)`.
+   * Overrides the record's `rollout`, for example from a flag service adapter.
    * Only the share changes. Who lands on `next` is still decided by `bucketFor`.
    * When it returns null or fails, the record's own rollout is used.
    */

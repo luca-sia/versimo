@@ -44,6 +44,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working, apart from answers cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
 | `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds. Any miss is a 404 |
+| `GET /api/runtime/:readKey.json` | Every module of the project in one runtime file for the app runtime. No session, CORS open, cached for 15 seconds. A strong `ETag` and `If-None-Match` give a 304 when nothing changed. `app` is a hash of the project id, not the id. Any miss is a 404 |
 | `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
 | `GET`, `POST`, `DELETE /api/projects/:id/deploy-key` | The same for the deploy key, `{ deployKey: "vdk_..." }` |
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
@@ -55,7 +56,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 
 Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
-Every write needs the session cookie and `Origin: https://versimo.dev`, except the webhook, which GitHub signs. The records route needs only the read key and the deploy routes only the deploy key. A project that belongs to someone else answers 404.
+Every write needs the session cookie and `Origin: https://versimo.dev`, except the webhook, which GitHub signs. The records and runtime routes need only the read key and the deploy routes only the deploy key. A project that belongs to someone else answers 404.
 
 ## GitHub app
 

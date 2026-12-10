@@ -3,6 +3,7 @@ import {
   promote,
   rollback,
   setRollout,
+  buildRuntimeFile,
   validateRecord,
   VersimoError,
   type ModuleRecord,
@@ -180,6 +181,11 @@ const isKey = (kind: KeyKind, value: string | undefined): value is string =>
   !!value && value.startsWith(KEY_PREFIX[kind]) && /^[A-Za-z0-9_-]{32,64}$/.test(value.slice(4));
 const RECORD_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 const BADGE_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.svg$/;
+const RUNTIME_CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': 'if-none-match',
+  'access-control-expose-headers': 'etag',
+};
 
 async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -517,6 +523,24 @@ export function createApp(deps: Deps) {
     });
   }
 
+  /** Every module of the project in one runtime file, for an app holding the read key. Sends 304 when the ETag matches. */
+  async function publicRuntime(request: Request, file: string | undefined): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { ...RUNTIME_CORS, 'access-control-max-age': '86400' } });
+    }
+    const missing = () => json({ error: 'Not found' }, 404, RUNTIME_CORS);
+    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    if (!isKey('read', key)) return missing();
+    const owner = await store.projectForKey('read', await sha256(key));
+    if (!owner) return missing();
+    const appId = (await sha256(owner.projectId)).slice(0, 16);
+    const body = JSON.stringify(buildRuntimeFile(appId, await store.listModules(owner.projectId)));
+    const headers = { ...RUNTIME_CORS, etag: `"${await sha256(body)}"`, 'cache-control': 'public, max-age=15' };
+    const sent = (request.headers.get('if-none-match') ?? '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    return new Response(body, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
+  }
+
   /** A status badge for a README. Same read key as the records. Unknown keys and modules get a grey badge, not an error. */
   async function publicBadge(key: string | undefined, file: string | undefined): Promise<Response> {
     const svg = (body: string, maxAge: number) =>
@@ -850,6 +874,15 @@ export function createApp(deps: Deps) {
       } catch (error) {
         logFailure('record', error);
         return json({ error: 'Something went wrong' }, 500, { 'access-control-allow-origin': '*' });
+      }
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'runtime' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+      try {
+        return await publicRuntime(request, parts[2]);
+      } catch (error) {
+        logFailure('runtime', error);
+        return json({ error: 'Something went wrong' }, 500, RUNTIME_CORS);
       }
     }
 

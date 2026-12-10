@@ -2,11 +2,20 @@
 
 All notable changes are listed here. This project follows [semver](https://semver.org).
 
-## Unreleased
+## 0.5.0
 
+- One runtime file per app. `createRuntime({ key })` loads every module from `/api/runtime/<read key>.json` and serves evaluations from memory
+- Refreshes send `If-None-Match` and a 304 costs no body. Interval and jitter are options. A slow origin times out after 5 seconds
+- A saved copy is read on start before the first fetch: `localStorage` in a browser, a private file in the user cache folder in Node. The order is memory, saved copy, network, bundled defaults. Evaluations never throw
+- `versimo defaults` writes the defaults file to bundle with your app
+- The API serves the runtime file with a strong ETag and 304
+- PostHog moved out of the core. Import `postHogRollout`, `postHogFlagKey`, `rolloutFromFlag` and `POSTHOG_DISTINCT_ID` from `versimo/posthog`
+- Breaking: the health monitor `posthog` option is gone. Pass `observe: postHogObserve({ host, projectId, apiKey })` from `versimo/posthog` instead, or error rate checks stop
+- Python, Go, Kotlin and Swift get the runtime and the same vectors. Python moves PostHog to `versimo.posthog` and Go to its `posthog` package
 - `versimo-mcp`, an MCP server over stdio with the same commands as the `versimo` command and a read only `history`. The CLI and the MCP share one command layer, so they take the same input and apply the same rules
 - Changes take `reason`, `ticket` and `environment`. The command reads the project's rules from `GET /api/deploy/settings` and refuses a change that misses a required field. The API checks again
 - The history records who made each change: the app, the CLI, an MCP client such as `Claude-CLI-ab12cd`, the deploy key or GitHub. `createDeployClient` takes an `actor` and gains `history` and `settings`
+- Bucketing is unchanged
 
 ## 0.4.0
 

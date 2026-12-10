@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { createClient, validateRecord } from '../../src/index.js';
+import { createClient, createRuntime, validateRecord, validateRuntimeFile } from '../../src/index.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
@@ -451,6 +451,57 @@ describe('records for apps', () => {
     assert.equal(await status(`/api/records/${second}/billing`), 404);
     assert.equal((await call(app, session, 'DELETE', `/api/projects/${id}/read-key`)).status, 204);
     assert.equal(await status(`/api/records/${second}/billing.json`), 404);
+  });
+
+  it('serves every module in one runtime file with a strong ETag and 304', async () => {
+    const { app, session, id } = await setUp();
+    await call(app, session, 'POST', `/api/projects/${id}/modules`, { module: 'auth', current: '1.0.0' });
+    const key = await newKey(app, session, id);
+    const url = `${ORIGIN}/api/runtime/${key}.json`;
+    const res = await app(new Request(url));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.match(res.headers.get('access-control-expose-headers')!, /etag/);
+    assert.deepEqual(res.headers.getSetCookie(), []);
+    const etag = res.headers.get('etag')!;
+    assert.match(etag, /^"[0-9a-f]{64}"$/);
+    const file = (await res.json()) as { app: string; modules: { module: string }[] };
+    assert.deepEqual(validateRuntimeFile(file), { ok: true, errors: [] });
+    assert.match(file.app, /^[0-9a-f]{16}$/);
+    assert.ok(!file.app.includes(id) && !id.includes(file.app));
+    assert.deepEqual(file.modules.map((m) => m.module), ['auth', 'billing']);
+
+    const again = await app(new Request(url, { headers: { 'if-none-match': etag } }));
+    assert.equal(again.status, 304);
+    assert.equal(again.headers.get('etag'), etag);
+    assert.equal(await again.text(), '');
+    assert.equal((await app(new Request(url, { headers: { 'if-none-match': `W/${etag}` } }))).status, 304);
+    assert.equal((await app(new Request(url, { headers: { 'if-none-match': '"other"' } }))).status, 200);
+
+    await call(app, session, 'POST', `/api/projects/${id}/modules/billing/rollback`, {});
+    const changed = await app(new Request(url, { headers: { 'if-none-match': etag } }));
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get('etag'), etag);
+
+    const preflight = await app(new Request(url, { method: 'OPTIONS' }));
+    assert.equal(preflight.status, 204);
+    assert.match(preflight.headers.get('access-control-allow-headers')!, /if-none-match/);
+
+    const runtime = createRuntime({ key, base: ORIGIN, storage: false, fetch: (input, init) => app(new Request(input as string, init)) });
+    assert.equal(await runtime.version('billing', { userId: 'u1' }), '2.3.1');
+    assert.equal(await runtime.version('auth'), '1.0.0');
+  });
+
+  it('answers 404 alike for a runtime file with a wrong, revoked or malformed key', async () => {
+    const { app, session, id } = await setUp();
+    const key = await newKey(app, session, id);
+    const status = async (path: string) => (await app(new Request(ORIGIN + path))).status;
+    assert.equal(await status(`/api/runtime/${key}.json`), 200);
+    assert.equal(await status(`/api/runtime/${key}`), 404);
+    assert.equal(await status(`/api/runtime/vrk_nope.json`), 404);
+    assert.equal(await status(`/api/runtime/${key}.json/extra`), 404);
+    assert.equal((await call(app, session, 'DELETE', `/api/projects/${id}/read-key`)).status, 204);
+    assert.equal(await status(`/api/runtime/${key}.json`), 404);
   });
 
   it('serves a status badge for a README with the same read key', async () => {

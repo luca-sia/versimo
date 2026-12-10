@@ -28,6 +28,7 @@ Then draft the fix as a patch, `draftNext(record, '2.4.1', { patch: true })`, an
 
 ```ts
 import { createHealthMonitor } from 'versimo';
+import { postHogObserve } from 'versimo/posthog';
 
 const monitor = createHealthMonitor({
   store: {
@@ -37,12 +38,11 @@ const monitor = createHealthMonitor({
   checks: {
     billing: { maxErrorRate: 0.02, maxLatencyMs: 800, url: 'https://billing.example.com/health', minRequests: 100 },
   },
-  posthog: {
+  observe: postHogObserve({
     host: 'https://eu.posthog.com',
     projectId: process.env.POSTHOG_PROJECT_ID!,
     apiKey: process.env.POSTHOG_PERSONAL_API_KEY!,
-  },
-  observe: async (module) => ({ latencyMs: await p95(module) }), // optional, your own numbers
+  }), // or your own function, for example async (module) => ({ latencyMs: await p95(module) })
   alert: process.env.SLACK_WEBHOOK_URL, // or a function
 });
 
@@ -51,11 +51,11 @@ const stop = monitor.start(['billing', 'sign-in'], 60_000);
 
 `monitor.check('billing')` runs once, which suits a cron job or a scheduled Worker.
 
-The numbers come from three places, and later ones win: PostHog, the URL check, then your `observe` function.
+The numbers come from two places, and the second wins: the URL check, then `observe`. The core imports nothing from PostHog. The adapter lives in `versimo/posthog`.
 
 ## PostHog error tracking
 
-When `posthog` is set and a module has `maxErrorRate`, the monitor asks PostHog how many events and how many `$exception` events there were for that module and version in the last `windowMinutes` (default 5).
+When `observe` is `postHogObserve(...)` and a module has `maxErrorRate`, the monitor asks PostHog how many events and how many `$exception` events there were for that module and version in the last `windowMinutes` (default 5).
 
 For this to work, tag your events with the module and the version the user got:
 

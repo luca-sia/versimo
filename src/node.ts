@@ -1,29 +1,49 @@
-export interface NodeProcess {
-  argv: string[];
-  env: Record<string, string | undefined>;
-  exitCode?: number;
-  stdin: AsyncIterable<string | Uint8Array>;
-  stdout: { write(s: string): void };
-  stderr: { write(s: string): void };
+import { createRuntime as createBaseRuntime, runtimeStorageName, type RuntimeOptions, type RuntimeStorage, type VersimoRuntime } from './runtime.js';
+
+export * from './index.js';
+
+interface Fs {
+  readFile(path: string, enc: 'utf8'): Promise<string>;
+  writeFile(path: string, data: string, opts: { encoding: 'utf8'; mode: number }): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  mkdir(path: string, opts: { recursive: true; mode: number }): Promise<unknown>;
 }
 
-export const proc = (globalThis as unknown as { process: NodeProcess }).process;
-
-export async function readFile(path: string | URL): Promise<string> {
-  const fs = (await import('node:' + 'fs/promises')) as { readFile(path: string | URL, enc: 'utf8'): Promise<string> };
-  return fs.readFile(path, 'utf8');
+interface Os {
+  homedir(): string;
 }
 
-export async function* lines(input: AsyncIterable<string | Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder();
-  let rest = '';
-  for await (const chunk of input) {
-    rest += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    let at: number;
-    while ((at = rest.indexOf('\n')) >= 0) {
-      yield rest.slice(0, at);
-      rest = rest.slice(at + 1);
-    }
-  }
-  if (rest) yield rest;
+const load = <T>(name: string): Promise<T> => import('node:' + name) as Promise<T>;
+
+export async function cacheFolder(): Promise<string> {
+  const xdg = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.XDG_CACHE_HOME;
+  return `${xdg || `${(await load<Os>('os')).homedir()}/.cache`}/versimo`;
+}
+
+export function fileStorage(path?: string, name = 'default'): RuntimeStorage {
+  const target = async () => path ?? `${await cacheFolder()}/rtc-${name}.json`;
+  return {
+    async read() {
+      const fs = await load<Fs>('fs/promises');
+      try {
+        return await fs.readFile(await target(), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    async write(value) {
+      const fs = await load<Fs>('fs/promises');
+      const file = await target();
+      const dir = file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')));
+      if (dir) await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${Date.now().toString(36)}${Math.random().toString(36).slice(2)}.tmp`;
+      await fs.writeFile(tmp, value, { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(tmp, file);
+    },
+  };
+}
+
+export function createRuntime(options: RuntimeOptions): VersimoRuntime {
+  const storage = options.storage === undefined ? fileStorage(undefined, runtimeStorageName(options)) : options.storage;
+  return createBaseRuntime({ ...options, storage });
 }

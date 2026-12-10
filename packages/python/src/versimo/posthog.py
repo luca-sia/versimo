@@ -14,9 +14,8 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from .errors import VersimoError
+from .types import RolloutSource
 
-# A rollout source returns the share on `next` for a module, or None to keep the record's rollout.
-RolloutSource = Callable[[str], Optional[int]]
 # Posts a JSON body to a URL and returns (status, body).
 Poster = Callable[[str, bytes], tuple[int, bytes]]
 

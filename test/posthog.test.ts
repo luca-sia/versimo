@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createClient, postHogRollout, rolloutFromFlag, POSTHOG_DISTINCT_ID } from '../src/index.js';
+import { createClient } from '../src/index.js';
+import { postHogRollout, rolloutFromFlag, POSTHOG_DISTINCT_ID } from '../src/posthog.js';
 import { makeRecord } from './helpers.js';
 
 type Call = { url: string; init?: RequestInit };

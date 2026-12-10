@@ -5,7 +5,7 @@
  * Only the share and the module slug are sent. No user data.
  */
 
-import { postHogFlagKey } from '../../src/index.js';
+import { postHogFlagKey } from '../../src/posthog.js';
 
 export type Region = 'eu' | 'us';
 

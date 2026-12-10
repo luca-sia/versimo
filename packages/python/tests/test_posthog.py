@@ -1,7 +1,8 @@
 import json
 import unittest
 
-from versimo import POSTHOG_DISTINCT_ID, Client, PostHogRollout, VersimoError
+from versimo import Client, VersimoError
+from versimo.posthog import POSTHOG_DISTINCT_ID, PostHogRollout
 
 
 def make_record(**o):

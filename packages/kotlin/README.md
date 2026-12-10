@@ -17,7 +17,7 @@ Then add it to your project:
 
 ```kotlin
 repositories { mavenLocal() }
-dependencies { implementation("dev.versimo:versimo:0.2.0") }
+dependencies { implementation("dev.versimo:versimo:0.3.0") }
 ```
 
 ## Quick start
@@ -42,6 +42,20 @@ val versimo = VersimoClient(source = { module -> store.find(module) }, ttlMs = 1
 Records are validated when fetched and cached for `ttlMs` (30 seconds by default). If the source fails after the cache expires, the stale record is served. Errors are thrown as `VersimoException` with a `code`.
 
 To use OkHttp or another HTTP stack, pass your own `HttpFetcher` to `VersimoClient.fromUrl`.
+
+## One runtime file per app
+
+`VersimoRuntime` loads every module of an app from one file, `/api/runtime/<key>.json`. It keeps the file in memory and checks for a new one every 30 seconds with `If-None-Match`, so most checks get a 304.
+
+```kotlin
+val defaults = javaClass.getResource("/versimo.defaults.json")?.readText()
+val runtime = VersimoRuntime(key = "vrk_...", defaults = defaults)
+val version = runtime.version("billing", "user-42")
+```
+
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo` as `rtc-<name>.json`, readable only by you. On Android pass `storage = FileStorage(File(context.cacheDir, "rtc-app.json"))`. `FileStorage` needs Android 8 (API 26) or later, below that pass your own `RuntimeStorage` or `noStorage = true`. Evaluations never throw. When nothing is known the answer is null.
+
+Refreshes run on a background thread. Set `background = false` to fetch on the caller, or call `refresh(force = true)` yourself. `refreshMs` and `jitterMs` set the interval. `versimo defaults` in the TypeScript CLI writes a defaults file.
 
 ## Working with records
 

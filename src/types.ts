@@ -62,3 +62,5 @@ export class VersimoError extends Error {
     this.code = code;
   }
 }
+
+export type RolloutFn = (module: string) => number | null | undefined | Promise<number | null | undefined>;

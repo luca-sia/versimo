@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createDeployClient } from './deploy.js';
 import { createMcpServer, rpcError } from './mcp-server.js';
-import { lines, proc, readFile } from './node.js';
+import { lines, proc, readFile } from './node-io.js';
 
 const bytes = crypto.getRandomValues(new Uint8Array(3));
 const server = createMcpServer({

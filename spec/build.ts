@@ -7,12 +7,17 @@ import {
   promote,
   resolve,
   rollback,
-  rolloutFromFlag,
   setRollout,
   validateRecord,
+  validateRuntimeFile,
+  buildRuntimeFile,
+  createRuntime,
   VersimoError,
   type ModuleRecord,
+  type RuntimeFetchResult,
+  type RuntimeFile,
 } from '../src/index.js';
+import { rolloutFromFlag } from '../src/posthog.js';
 
 const NOW = '2026-04-01T10:00:00.000Z';
 
@@ -410,7 +415,244 @@ function posthogFlags() {
   return cases.map(([name, f]) => ({ name, flag: f, rollout: rolloutFromFlag(f) }));
 }
 
-export function buildVectors() {
+const runtimeModule = (o: Record<string, unknown> = {}) => {
+  const { history: _h, $schema: _s, ...m } = record(o) as ModuleRecord & { $schema?: string };
+  return m;
+};
+
+const runtimeFile = (o: Record<string, unknown> = {}, modules = [runtimeModule()]): RuntimeFile =>
+  ({
+    format: 1,
+    app: 'shop',
+    revision: Date.parse('2026-03-12T09:30:00Z'),
+    updatedAt: '2026-03-12T09:30:00.000Z',
+    signature: null,
+    modules,
+    ...o,
+  }) as RuntimeFile;
+
+function runtimeValidations() {
+  const cases: { name: string; file: unknown; ok: boolean; errors: string[] }[] = [];
+  const add = (name: string, file: unknown) => {
+    const r = validateRuntimeFile(file);
+    cases.push({ name, file, ok: r.ok, errors: r.errors.map(field) });
+  };
+  const without = (key: string) => {
+    const f: Record<string, unknown> = { ...runtimeFile() };
+    delete f[key];
+    return f;
+  };
+  add('valid', runtimeFile());
+  add('valid with $schema and a signature', runtimeFile({ $schema: 'x', signature: 'sig' }));
+  add('valid with no signature key', without('signature'));
+  add('valid with no modules', runtimeFile({}, []));
+  add('not an object', [runtimeFile()]);
+  add('null', null);
+  add('unknown key', runtimeFile({ extra: 1 }));
+  add('format 2', runtimeFile({ format: 2 }));
+  add('format missing', without('format'));
+  add('app empty', runtimeFile({ app: '' }));
+  add('app too long', runtimeFile({ app: 'a'.repeat(201) }));
+  add('revision negative', runtimeFile({ revision: -1 }));
+  add('revision not whole', runtimeFile({ revision: 1.5 }));
+  add('revision a string', runtimeFile({ revision: '1' }));
+  add('updatedAt not a date', runtimeFile({ updatedAt: 'yesterday' }));
+  add('signature a number', runtimeFile({ signature: 1 }));
+  add('modules not an array', runtimeFile({ modules: {} }));
+  add('module with history', runtimeFile({}, [{ ...runtimeModule(), history: [] } as never]));
+  add('module with $schema', runtimeFile({}, [{ ...runtimeModule(), $schema: 'x' } as never]));
+  add('module invalid', runtimeFile({}, [runtimeModule({ rollout: 101 })]));
+  add('module not an object', runtimeFile({}, ['billing' as never]));
+  add('module repeated', runtimeFile({}, [runtimeModule(), runtimeModule()]));
+  return cases;
+}
+
+function runtimeBuilds() {
+  const cases: { name: string; app: string; modules: unknown[]; expected: RuntimeFile }[] = [];
+  const add = (name: string, modules: ModuleRecord[]) =>
+    cases.push({ name, app: 'shop', modules, expected: buildRuntimeFile('shop', modules) });
+  add('one module', [record()]);
+  add('sorted by module and history dropped', [
+    record({ module: 'search', updatedAt: '2026-03-14T00:00:00Z' }),
+    record({ module: 'billing', history: [{ at: '2026-03-12T09:30:00Z', action: 'promote', from: '2.3.1', to: '2.4.0' }] }),
+  ]);
+  add('sorted by code point', [record({ module: 'b-mod' }), record({ module: 'a-mod' })]);
+  add('no modules', []);
+  return cases;
+}
+
+type ScriptedResponse = { status: 'changed'; file: unknown; etag: string | null } | { status: 'unchanged' } | { status: 'error' };
+
+interface ScenarioStep {
+  at: number;
+  module: string;
+  userId: string | null;
+}
+
+interface Scenario {
+  name: string;
+  saved: string | null;
+  defaults: unknown;
+  refreshMs: number;
+  jitterMs: number;
+  random: number;
+  responses: ScriptedResponse[];
+  steps: ScenarioStep[];
+}
+
+async function runScenario(s: Scenario) {
+  let clock = 0;
+  let calls = 0;
+  const sent: (string | null)[] = [];
+  const source = async (etag: string | null): Promise<RuntimeFetchResult> => {
+    sent.push(etag);
+    const r = s.responses[Math.min(calls++, s.responses.length - 1)]!;
+    if (r.status === 'error') throw new Error('offline');
+    return r;
+  };
+  let saved = s.saved;
+  const rt = createRuntime({
+    source,
+    storage: { read: () => saved, write: (v) => void (saved = v) },
+    defaults: s.defaults as RuntimeFile | null,
+    refreshMs: s.refreshMs,
+    jitterMs: s.jitterMs,
+    random: () => s.random,
+    now: () => clock,
+  });
+  const steps = [];
+  for (const step of s.steps) {
+    clock = step.at;
+    const version = await rt.version(step.module, step.userId === null ? {} : { userId: step.userId });
+    await rt.refresh();
+    const st = rt.state();
+    steps.push({
+      ...step,
+      expected: {
+        version,
+        origin: st.origin,
+        revision: st.revision,
+        etag: st.etag,
+        fetches: st.fetches,
+        nextRefreshAt: st.nextRefreshAt,
+        sent: [...sent],
+        savedEtag: saved === null ? null : (JSON.parse(saved).etag as string | null),
+      },
+    });
+  }
+  return { ...s, steps };
+}
+
+async function runtimeScenarios() {
+  const a = runtimeFile({ revision: 1000 }, [runtimeModule({ current: '2.4.0', next: null, rollout: 0 })]);
+  const b = runtimeFile({ revision: 2000 }, [runtimeModule({ last: '2.4.0', current: '2.5.0', next: null, rollout: 0 })]);
+  const d = runtimeFile({ revision: 1 }, [runtimeModule({ last: null, current: '2.0.0', next: null, rollout: 0 })]);
+  const changed = (file: unknown, etag: string | null): ScriptedResponse => ({ status: 'changed', file, etag });
+  const unchanged: ScriptedResponse = { status: 'unchanged' };
+  const error: ScriptedResponse = { status: 'error' };
+  const step = (at: number, module = 'billing', userId: string | null = 'user-1'): ScenarioStep => ({ at, module, userId });
+  const base = { saved: null, defaults: null, refreshMs: 1000, jitterMs: 0, random: 0 };
+  const savedCopy = (file: RuntimeFile, etag: string | null) => JSON.stringify({ etag, body: file });
+  const scenarios: Scenario[] = [
+    { ...base, name: 'first install waits for the network', responses: [changed(a, '"a"')], steps: [step(0), step(10)] },
+    {
+      ...base,
+      name: 'bundled defaults when offline with no saved copy',
+      defaults: d,
+      responses: [error],
+      steps: [step(0), step(1000)],
+    },
+    { ...base, name: 'nothing at all gives null', responses: [error], steps: [step(0)] },
+    {
+      ...base,
+      name: 'saved copy first, then the network in the background',
+      saved: savedCopy(a, '"a"'),
+      responses: [changed(b, '"b"')],
+      steps: [step(0), step(10)],
+    },
+    {
+      ...base,
+      name: 'saved copy wins over defaults when offline',
+      saved: savedCopy(a, '"a"'),
+      defaults: d,
+      responses: [error],
+      steps: [step(0)],
+    },
+    {
+      ...base,
+      name: 'broken saved copy is ignored',
+      saved: '{not json',
+      defaults: d,
+      responses: [changed(a, '"a"')],
+      steps: [step(0)],
+    },
+    {
+      ...base,
+      name: 'saved copy that fails validation is ignored',
+      saved: JSON.stringify({ etag: '"x"', body: { format: 2 } }),
+      responses: [error],
+      steps: [step(0)],
+    },
+    {
+      ...base,
+      name: '304 keeps the copy in memory and sends the ETag',
+      responses: [changed(a, '"a"'), unchanged, changed(b, '"b"')],
+      steps: [step(0), step(500), step(1000), step(1500), step(2000), step(2001)],
+    },
+    {
+      ...base,
+      name: 'an invalid file from the network is ignored',
+      responses: [changed(a, '"a"'), changed({ format: 1 }, '"bad"')],
+      steps: [step(0), step(1000), step(1001)],
+    },
+    {
+      ...base,
+      name: 'an error after a good fetch keeps the copy',
+      responses: [changed(a, '"a"'), error, changed(b, '"b"')],
+      steps: [step(0), step(1000), step(2000), step(2001)],
+    },
+    {
+      ...base,
+      name: 'jitter delays the next fetch',
+      refreshMs: 1000,
+      jitterMs: 500,
+      random: 0.5,
+      responses: [changed(a, '"a"'), unchanged],
+      steps: [step(0), step(1249), step(1250)],
+    },
+    {
+      ...base,
+      name: 'unknown module gives null',
+      responses: [changed(a, '"a"')],
+      steps: [step(0, 'search'), step(1, 'billing', null)],
+    },
+    {
+      ...base,
+      name: 'defaults are replaced once the network answers',
+      defaults: d,
+      responses: [error, changed(a, '"a"')],
+      steps: [step(0), step(1000), step(1001)],
+    },
+    {
+      ...base,
+      name: 'an older file from the network is ignored',
+      responses: [changed(b, '"b"'), changed(a, '"a"')],
+      steps: [step(0), step(1000), step(1001)],
+    },
+    {
+      ...base,
+      name: 'the network replaces a newer saved copy',
+      saved: savedCopy(b, '"b"'),
+      responses: [changed(a, '"a"')],
+      steps: [step(0), step(1)],
+    },
+  ];
+  const out = [];
+  for (const s of scenarios) out.push(await runScenario(s));
+  return out;
+}
+
+export async function buildVectors() {
   return {
     description:
       'Language-neutral test vectors for every Versimo port. Generated from Versimo for TypeScript by spec/generate.ts. Do not edit by hand.',
@@ -424,6 +666,10 @@ export function buildVectors() {
       validation: 'errors lists the field named at the start of each error message, in order.',
       health:
         'Each case gives the record, checks, observation, a fixed now and an optional by. expected has the record after the check, the verdict and rolledBack, or error is the error code. A missing key in checks or observation means it is not set.',
+      runtimeValidation: 'file is a candidate runtime file. errors lists the field named at the start of each error message, in order.',
+      runtimeBuild: 'modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.',
+      runtime:
+        'Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage.',
     },
     bucket: buckets(),
     resolve: resolves(),
@@ -432,5 +678,8 @@ export function buildVectors() {
     semver: semvers(),
     posthog: posthogFlags(),
     health: healths(),
+    runtimeValidation: runtimeValidations(),
+    runtimeBuild: runtimeBuilds(),
+    runtime: await runtimeScenarios(),
   };
 }

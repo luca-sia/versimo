@@ -1,4 +1,5 @@
-package versimo
+// Package posthog reads the share on next from PostHog feature flags.
+package posthog
 
 import (
 	"bytes"
@@ -11,17 +12,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	versimo "github.com/luca-sia/versimo/packages/go"
 )
 
-// RolloutSource returns the share on next for a module, from 0 to 100.
-// ok false means no override: the record's own rollout is used.
-type RolloutSource func(ctx context.Context, module string) (share int, ok bool)
+// DistinctID is the fixed distinct id sent to PostHog. No user id ever leaves the app.
+const DistinctID = "versimo"
 
-// PostHogDistinctID is the fixed distinct id sent to PostHog. No user id ever leaves the app.
-const PostHogDistinctID = "versimo"
-
-// PostHogFlagKey is the PostHog flag that carries the share for a module.
-func PostHogFlagKey(module string) string { return "versimo-" + module }
+// FlagKey is the PostHog flag that carries the share for a module.
+func FlagKey(module string) string { return "versimo-" + module }
 
 // RolloutFromFlag reads the share on next from one flag in a PostHog /flags?v=2 answer,
 // decoded with encoding/json into any. No flag gives ok false. Flag off gives 0.
@@ -57,8 +56,8 @@ func RolloutFromFlag(flag any) (int, bool) {
 	return int(n), true
 }
 
-// PostHogOptions configure NewPostHogRollout.
-type PostHogOptions struct {
+// Options configure NewRollout.
+type Options struct {
 	// APIKey is the PostHog project API key (starts with phc_). It is a public key.
 	APIKey string
 	// Host is the PostHog ingestion host. Default https://eu.i.posthog.com.
@@ -71,13 +70,13 @@ type PostHogOptions struct {
 	HTTPClient *http.Client
 }
 
-// NewPostHogRollout returns a RolloutSource backed by PostHog flags, for ClientOptions.Rollout.
+// NewRollout returns a RolloutSource backed by PostHog flags, for versimo.ClientOptions.Rollout or versimo.RuntimeOptions.Rollout.
 // One request per TTL serves every module. It carries only the project key and the fixed
 // distinct id, so no user data is sent. When PostHog cannot be reached the last good answer
 // is kept, and with none the record's own rollout is used.
-func NewPostHogRollout(o PostHogOptions) (RolloutSource, error) {
+func NewRollout(o Options) (versimo.RolloutSource, error) {
 	if o.APIKey == "" {
-		return nil, newError(CodeInvalidInput, "PostHogOptions needs an APIKey")
+		return nil, &versimo.Error{Code: versimo.CodeInvalidInput, Message: "posthog.Options needs an APIKey"}
 	}
 	host := o.Host
 	if host == "" {
@@ -96,7 +95,7 @@ func NewPostHogRollout(o PostHogOptions) (RolloutSource, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Second}
 	}
-	body, _ := json.Marshal(map[string]string{"api_key": o.APIKey, "distinct_id": PostHogDistinctID})
+	body, _ := json.Marshal(map[string]string{"api_key": o.APIKey, "distinct_id": DistinctID})
 
 	var (
 		mu      sync.Mutex
@@ -147,6 +146,6 @@ func NewPostHogRollout(o PostHogOptions) (RolloutSource, error) {
 			// On error the last good answer is kept for another TTL.
 			expires = now().Add(ttl)
 		}
-		return RolloutFromFlag(flags[PostHogFlagKey(module)])
+		return RolloutFromFlag(flags[FlagKey(module)])
 	}, nil
 }

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://versimo.dev/schema/runtime-file.schema.json",
+  "format": 1,
+  "app": "shop",
+  "revision": 1773307800000,
+  "updatedAt": "2026-03-12T09:30:00.000Z",
+  "signature": null,
+  "modules": [
+    {
+      "module": "billing",
+      "last": "2.3.1",
+      "current": "2.4.0",
+      "next": "2.5.0",
+      "rollout": 10,
+      "healthy": true,
+      "updatedAt": "2026-03-12T09:30:00Z"
+    },
+    {
+      "module": "search",
+      "last": null,
+      "current": "1.0.0",
+      "next": null,
+      "rollout": 0,
+      "healthy": true,
+      "updatedAt": "2026-03-01T08:00:00Z"
+    }
+  ]
+}

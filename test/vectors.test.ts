@@ -10,19 +10,21 @@ import {
   promote,
   resolve,
   rollback,
-  rolloutFromFlag,
   setRollout,
   validateRecord,
+  validateRuntimeFile,
+  buildRuntimeFile,
   VersimoError,
   type ModuleRecord,
 } from '../src/index.js';
+import { rolloutFromFlag } from '../src/posthog.js';
 import { buildVectors } from '../spec/build.js';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const vectors = JSON.parse(read('../spec/vectors.json'));
 
-test('vectors.json is what Versimo for TypeScript generates', () => {
-  assert.deepEqual(vectors, JSON.parse(JSON.stringify(buildVectors())));
+test('vectors.json is what Versimo for TypeScript generates', async () => {
+  assert.deepEqual(vectors, JSON.parse(JSON.stringify(await buildVectors())));
 });
 
 test('the Swift copy of vectors.json matches spec/vectors.json', () => {
@@ -93,4 +95,20 @@ test('health vectors', () => {
       assert.deepEqual(run(), c.expected, c.name);
     }
   }
+});
+
+test('runtime validation vectors', () => {
+  for (const c of vectors.runtimeValidation) {
+    const r = validateRuntimeFile(c.file);
+    assert.equal(r.ok, c.ok, c.name);
+    assert.deepEqual(
+      r.errors.map((e) => e.split(' ')[0]),
+      c.errors,
+      c.name,
+    );
+  }
+});
+
+test('runtime build vectors', () => {
+  for (const c of vectors.runtimeBuild) assert.deepEqual(buildRuntimeFile(c.app, c.modules), c.expected, c.name);
 });

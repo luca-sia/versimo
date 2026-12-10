@@ -27,7 +27,6 @@ export {
   type HealthMonitor,
   type HealthReport,
   type MonitorOptions,
-  type PostHogOptions,
   type RecordStore,
 } from './monitor.js';
 export { compareSemver, isSemver, parseSemver, SEMVER_PATTERN, type ParsedSemver } from './semver.js';
@@ -44,13 +43,26 @@ export { COMMANDS, runCommand, type Command, type CommandContext, type CommandPa
 export { createMcpServer, type McpServer, type McpServerOptions } from './mcp-server.js';
 export { createClient, type ClientOptions, type SourceFn, type VersimoClient } from './client.js';
 export {
-  postHogFlagKey,
-  postHogRollout,
-  rolloutFromFlag,
-  POSTHOG_DISTINCT_ID,
-  type PostHogRolloutOptions,
-  type RolloutFn,
-} from './posthog.js';
+  browserStorage,
+  createRuntime,
+  httpRuntimeSource,
+  runtimeStorageName,
+  runtimeUrl,
+  type RuntimeFetchResult,
+  type RuntimeOptions,
+  type RuntimeOrigin,
+  type RuntimeSource,
+  type RuntimeState,
+  type RuntimeStorage,
+  type VersimoRuntime,
+} from './runtime.js';
+export {
+  buildRuntimeFile,
+  RUNTIME_FORMAT,
+  validateRuntimeFile,
+  type RuntimeFile,
+  type RuntimeModule,
+} from './runtime-file.js';
 export { VersimoProvider, type EvaluationContext, type ResolutionDetails } from './provider.js';
 export {
   VersimoError,
@@ -62,5 +74,6 @@ export {
   type ModuleRecord,
   type Resolution,
   type ResolutionReason,
+  type RolloutFn,
   type TransitionOptions,
 } from './types.js';
