@@ -72,11 +72,18 @@ interface Session {
   client?: string | null;
 }
 
+const DEPLOY_KEY = 'Deploy key';
+
+const historyLimit = (url: URL): number => {
+  const n = Math.trunc(Number(url.searchParams.get('limit')));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 500) : 50;
+};
+
 const GITHUB_ACTOR: Actor = { kind: 'github', userId: null, client: null };
 
 const actorOf = (s: Session): Actor => {
   const kind = s.actor ?? 'app';
-  return { kind, userId: kind === 'deploy' ? null : s.uid, client: s.client ?? null };
+  return { kind, userId: kind === 'app' ? s.uid : null, client: s.client ?? null };
 };
 
 interface SignIn {
@@ -461,7 +468,7 @@ export function createApp(deps: Deps) {
   /**
    * CI changes modules with the project's deploy key, sent as a bearer token.
    * Changes go through the same rules and history as the app, by "Deploy key",
-   * or by the project owner when the CLI or MCP names itself.
+   * with the CLI or MCP and its client label when the caller names itself.
    */
   async function deploy(request: Request, parts: string[]): Promise<Response> {
     const key = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -470,8 +477,7 @@ export function createApp(deps: Deps) {
     const actor = deployActor(request, owner);
     const [, , collection, moduleName, action, extra] = parts;
     if (collection === 'history' && !moduleName && request.method === 'GET') {
-      const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get('limit')) || 50, 1), 500);
-      return json({ history: await store.listHistory(owner.projectId, limit) });
+      return json({ history: await store.listHistory(owner.projectId, historyLimit(new URL(request.url))) });
     }
     if (collection === 'settings' && !moduleName && request.method === 'GET') {
       return json({ changeRequest: await changeSettings(owner.projectId) });
@@ -488,11 +494,12 @@ export function createApp(deps: Deps) {
   function deployActor(request: Request, owner: KeyOwner): Session {
     const kind = request.headers.get('x-versimo-actor');
     const client = request.headers.get('x-versimo-client');
-    if (!kind) return { uid: owner.ownerId, name: 'Deploy key', email: null, actor: 'deploy' };
+    if (!kind && client !== null) throw new HttpError(400, 'Send x-versimo-actor with x-versimo-client');
+    if (!kind) return { uid: owner.ownerId, name: DEPLOY_KEY, email: null, actor: 'deploy' };
     if (kind !== 'cli' && kind !== 'mcp') throw new HttpError(400, 'x-versimo-actor must be cli or mcp');
     if (client !== null && !isClientLabel(client)) throw new HttpError(400, 'x-versimo-client must be letters, digits, dots, dashes or underscores');
     if (kind === 'mcp' && client === null) throw new HttpError(400, 'Send the MCP client as x-versimo-client, for example Claude-CLI-ab12cd');
-    return { uid: owner.ownerId, name: owner.ownerName, email: null, actor: kind, client };
+    return { uid: owner.ownerId, name: DEPLOY_KEY, email: null, actor: kind, client };
   }
 
   /** One module's record for an app holding the project's read key. Every miss is the same 404. */
@@ -884,8 +891,7 @@ export function createApp(deps: Deps) {
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
     if (sub === 'history' && !moduleName && method === 'GET') {
-      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
-      return json({ history: await store.listHistory(p.id, limit) });
+      return json({ history: await store.listHistory(p.id, historyLimit(url)) });
     }
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {

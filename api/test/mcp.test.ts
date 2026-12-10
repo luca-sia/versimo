@@ -62,7 +62,7 @@ describe('MCP against the API', () => {
       history.map((h) => h.action),
       ['rollback', 'rollout', 'draft', 'create'],
     );
-    for (const h of history) assert.deepEqual([h.by, h.actor, h.client], ['Catalin Magirescu', 'mcp', 'Claude-CLI-ab12cd']);
+    for (const h of history) assert.deepEqual([h.by, h.actor, h.client], ['Deploy key', 'mcp', 'Claude-CLI-ab12cd']);
   });
 
   it('enforces the change request rules in the MCP and again in the API', async () => {

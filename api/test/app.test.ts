@@ -559,6 +559,9 @@ describe('deploy key for CI', () => {
       (await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-actor': 'mcp', 'x-versimo-client': 'bad label!' })).status,
       400,
     );
+    assert.equal((await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-client': 'Claude-CLI-ab12cd' })).status, 400);
+    const limited = (await (await ci('GET', '/api/deploy/history?limit=1.5', undefined, {})).json()) as { history: unknown[] };
+    assert.equal(limited.history.length, 1);
 
     const viaKey = (await (await ci('GET', '/api/deploy/history?limit=10', undefined, mcp)).json()) as {
       history: { action: string; by: string; byUser: string | null; actor: string; client: string | null }[];
@@ -567,8 +570,8 @@ describe('deploy key for CI', () => {
     assert.deepEqual(viaKey, viaApp);
     const rows = viaKey.history.map((h) => [h.action, h.by, h.actor, h.client, h.byUser !== null]);
     assert.deepEqual(rows.reverse(), [
-      ['create', 'Catalin Magirescu', 'cli', null, true],
-      ['draft', 'Catalin Magirescu', 'mcp', 'Claude-CLI-ab12cd', true],
+      ['create', 'Deploy key', 'cli', null, false],
+      ['draft', 'Deploy key', 'mcp', 'Claude-CLI-ab12cd', false],
       ['rollout', 'Deploy key', 'deploy', null, false],
       ['rollout', 'Catalin Magirescu', 'app', null, true],
     ]);

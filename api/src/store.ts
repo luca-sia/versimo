@@ -71,7 +71,6 @@ export type KeyKind = 'read' | 'deploy';
 export interface KeyOwner {
   projectId: string;
   ownerId: string;
-  ownerName: string | null;
 }
 
 /** A module as stored. The same shape as a Versimo record, without the history. */

@@ -186,9 +186,8 @@ export class PgStore implements Store {
 
   async projectForKey(kind: KeyKind, hash: string): Promise<KeyOwner | null> {
     const [row] = await this.sql`
-      select p.id, p.owner_id, u.name from projects p join users u on u.id = p.owner_id
-      where p.${this.sql(KEY_COLUMN[kind])} = ${hash}`;
-    return row ? { projectId: String(row.id), ownerId: String(row.owner_id), ownerName: row.name ?? null } : null;
+      select id, owner_id from projects where ${this.sql(KEY_COLUMN[kind])} = ${hash}`;
+    return row ? { projectId: String(row.id), ownerId: String(row.owner_id) } : null;
   }
 
   async listModules(projectId: string): Promise<StoredModule[]> {

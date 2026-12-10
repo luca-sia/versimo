@@ -158,8 +158,8 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.setKey(a.id, p.id, 'read', read), true);
       assert.equal(await store.setKey(a.id, p.id, 'deploy', deploy), true);
       assert.equal(await store.hasKey(a.id, p.id, 'read'), true);
-      assert.deepEqual(await store.projectForKey('read', read), { projectId: p.id, ownerId: a.id, ownerName: a.name });
-      assert.deepEqual(await store.projectForKey('deploy', deploy), { projectId: p.id, ownerId: a.id, ownerName: a.name });
+      assert.deepEqual(await store.projectForKey('read', read), { projectId: p.id, ownerId: a.id });
+      assert.deepEqual(await store.projectForKey('deploy', deploy), { projectId: p.id, ownerId: a.id });
       assert.equal(await store.projectForKey('deploy', read), null);
       assert.deepEqual(await store.getProject(a.id, p.id).then((x) => Object.keys(x!).sort()), ['createdAt', 'id', 'name', 'updatedAt']);
       assert.equal(await store.setKey(a.id, p.id, 'read', null), true);
@@ -187,14 +187,14 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => [h.by, h.byUser, h.actor]), [['GitHub', null, 'github']]);
     });
 
-    it('records the MCP client that made a change for the project owner', async () => {
+    it('records the MCP client that made a change with the deploy key', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mcp-mod'));
       const p = await store.createProject(u.id, 'Shop');
-      const mcp: Actor = { kind: 'mcp', userId: u.id, client: 'Claude-CLI-ab12cd' };
+      const mcp: Actor = { kind: 'mcp', userId: null, client: 'Claude-CLI-ab12cd' };
       assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), mcp), true);
       const [h] = await store.listHistory(p.id, 10);
-      assert.deepEqual([h!.byUser, h!.actor, h!.client], [u.id, 'mcp', 'Claude-CLI-ab12cd']);
+      assert.deepEqual([h!.byUser, h!.actor, h!.client], [null, 'mcp', 'Claude-CLI-ab12cd']);
     });
 
     it('deletes a project with its modules and history', async () => {

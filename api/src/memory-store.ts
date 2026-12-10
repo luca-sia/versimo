@@ -154,10 +154,7 @@ export class MemoryStore implements Store {
 
   async projectForKey(kind: KeyKind, hash: string): Promise<KeyOwner | null> {
     for (const row of this.projects.values()) {
-      if (row.keys?.[kind] === hash) {
-        const owner = [...this.users.values()].find((u) => u.id === row.ownerId);
-        return { projectId: row.id, ownerId: row.ownerId, ownerName: owner?.name ?? null };
-      }
+      if (row.keys?.[kind] === hash) return { projectId: row.id, ownerId: row.ownerId };
     }
     return null;
   }
