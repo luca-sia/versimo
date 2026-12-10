@@ -152,7 +152,7 @@ interface RuntimeOptions {
 }
 ```
 
-Loads every module of an app from one runtime file, `/api/runtime/<read key>.json`, and keeps it in memory. It reads in this order: memory, the saved copy, the network, then `defaults`. With a saved copy it answers at once and fetches in the background. Without one it waits for the first fetch, up to `timeoutMs`, then uses `defaults`. Each refresh sends `If-None-Match`, so an unchanged file costs a 304. A file older than the one in memory is ignored.
+Loads every module of an app from one runtime file, `/api/runtime/<read key>.json`, and keeps it in memory. It reads in this order: memory, the saved copy, the network, then `defaults`. With a saved copy it answers at once and fetches in the background. Without one it waits for the first fetch, up to `timeoutMs`, then uses `defaults`. Each refresh sends `If-None-Match`, so an unchanged file costs a 304. A file older than the one in memory is ignored. A custom `source` must return or fail in bounded time. The Python and Kotlin ports never start a second call while one is still running.
 
 In a browser the saved copy is in `localStorage` under `rtc.<name>`. In Node it is `rtc-<name>.json` in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo`, readable only by you, written to a temporary file and renamed into place. `fileStorage(path?, name?)` from `versimo/node` picks another file.
 
