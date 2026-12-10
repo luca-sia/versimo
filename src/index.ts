@@ -30,7 +30,17 @@ export {
   type RecordStore,
 } from './monitor.js';
 export { compareSemver, isSemver, parseSemver, SEMVER_PATTERN, type ParsedSemver } from './semver.js';
-export { createDeployClient, type DeployClient, type DeployClientOptions, type DeployModule } from './deploy.js';
+export {
+  createDeployClient,
+  type DeployActor,
+  type DeployClient,
+  type DeployClientOptions,
+  type DeployHistoryEntry,
+  type DeployModule,
+} from './deploy.js';
+export { type ChangeField, type ChangeFields, type ChangeSettings } from './change.js';
+export { COMMANDS, runCommand, type Command, type CommandContext, type CommandParam } from './commands.js';
+export { createMcpServer, type McpServer, type McpServerOptions } from './mcp-server.js';
 export { createClient, type ClientOptions, type SourceFn, type VersimoClient } from './client.js';
 export {
   browserStorage,

@@ -7,7 +7,7 @@ import postgres from 'postgres';
 import { buildRuntimeFile, validateRuntimeFile } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
-import type { AuditEntry, Store, StoredModule } from '../src/store.js';
+import type { Actor, AuditEntry, Store, StoredModule } from '../src/store.js';
 
 const identity = (subject: string) => ({ issuer: 'https://accounts.example', subject, email: null, name: subject });
 
@@ -29,6 +29,8 @@ const entry = (action: AuditEntry['action'], to: string): AuditEntry => ({
   to,
   by: 'Catalin',
 });
+
+const app = (userId: string): Actor => ({ kind: 'app', userId, client: null });
 
 /** The same contract for every Store, so the memory one in tests behaves like Postgres. */
 function contract(name: string, make: () => Promise<Store>) {
@@ -63,8 +65,8 @@ function contract(name: string, make: () => Promise<Store>) {
       const store = await make();
       const u = await store.upsertUser(identity('mods'));
       const p = await store.createProject(u.id, 'Shop');
-      assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), u.id), true);
-      assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), u.id), false);
+      assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), app(u.id)), true);
+      assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), app(u.id)), false);
 
       const updated = await store.updateModule(
         p.id,
@@ -73,19 +75,19 @@ function contract(name: string, make: () => Promise<Store>) {
           record: { ...m, next: '1.1.0', updatedAt: '2026-11-25T11:00:00.000Z' },
           entries: [{ ...entry('draft', '1.1.0'), at: '2026-11-25T11:00:00.000Z' }],
         }),
-        u.id,
+        app(u.id),
       );
       assert.equal(updated?.next, '1.1.0');
-      assert.equal(await store.updateModule(p.id, 'search', (m) => ({ record: m, entries: [] }), u.id), null);
+      assert.equal(await store.updateModule(p.id, 'search', (m) => ({ record: m, entries: [] }), app(u.id)), null);
 
       const [mod] = await store.listModules(p.id);
       assert.deepEqual(mod, { ...billing, next: '1.1.0', updatedAt: '2026-11-25T11:00:00.000Z' });
       const history = await store.listHistory(p.id, 10);
       assert.deepEqual(
-        history.map((h) => [h.action, h.to, h.by]),
+        history.map((h) => [h.action, h.to, h.by, h.byUser, h.actor, h.client]),
         [
-          ['draft', '1.1.0', 'Catalin'],
-          ['create', '1.0.0', 'Catalin'],
+          ['draft', '1.1.0', 'Catalin', u.id, 'app', null],
+          ['create', '1.0.0', 'Catalin', u.id, 'app', null],
         ],
       );
     });
@@ -182,8 +184,18 @@ function contract(name: string, make: () => Promise<Store>) {
       const store = await make();
       const u = await store.upsertUser(identity('gh-mod'));
       const p = await store.createProject(u.id, 'Shop');
-      assert.equal(await store.createModule(p.id, billing, { ...entry('create', '1.0.0'), by: 'GitHub' }, null), true);
-      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.by), ['GitHub']);
+      assert.equal(await store.createModule(p.id, billing, { ...entry('create', '1.0.0'), by: 'GitHub' }, { kind: 'github', userId: null, client: null }), true);
+      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => [h.by, h.byUser, h.actor]), [['GitHub', null, 'github']]);
+    });
+
+    it('records the MCP client that made a change with the deploy key', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('mcp-mod'));
+      const p = await store.createProject(u.id, 'Shop');
+      const mcp: Actor = { kind: 'mcp', userId: null, client: 'Claude-CLI-ab12cd' };
+      assert.equal(await store.createModule(p.id, billing, entry('create', '1.0.0'), mcp), true);
+      const [h] = await store.listHistory(p.id, 10);
+      assert.deepEqual([h!.byUser, h!.actor, h!.client], [null, 'mcp', 'Claude-CLI-ab12cd']);
     });
 
     it('lists modules that build the same valid runtime file every time', async () => {
@@ -192,7 +204,7 @@ function contract(name: string, make: () => Promise<Store>) {
       const p = await store.createProject(u.id, 'Shop');
       const at = (ago: number) => new Date(Date.now() - ago).toISOString();
       for (const [module, ago] of [['search', 3000], ['billing', 1000], ['a-b', 2000]] as const) {
-        await store.createModule(p.id, { ...billing, module, updatedAt: at(ago) }, { ...entry('create', '1.0.0'), module }, u.id);
+        await store.createModule(p.id, { ...billing, module, updatedAt: at(ago) }, { ...entry('create', '1.0.0'), module }, app(u.id));
       }
       const first = buildRuntimeFile(p.id, await store.listModules(p.id));
       const second = buildRuntimeFile(p.id, await store.listModules(p.id));
@@ -206,7 +218,7 @@ function contract(name: string, make: () => Promise<Store>) {
       const store = await make();
       const u = await store.upsertUser(identity('gone'));
       const p = await store.createProject(u.id, 'Shop');
-      await store.createModule(p.id, billing, entry('create', '1.0.0'), u.id);
+      await store.createModule(p.id, billing, entry('create', '1.0.0'), app(u.id));
       assert.equal(await store.deleteProject(u.id, p.id), true);
       assert.deepEqual(await store.listModules(p.id), []);
       assert.deepEqual(await store.listHistory(p.id, 10), []);
@@ -223,7 +235,7 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
@@ -240,8 +252,8 @@ if (url) {
       const store = new PgStore(sql);
       const u = await store.upsertUser(identity('schema'));
       const p = await store.createProject(u.id, 'Shop');
-      await assert.rejects(store.createModule(p.id, { ...billing, module: 'Bad Slug' }, entry('create', '1.0.0'), u.id));
-      await assert.rejects(store.createModule(p.id, { ...billing, rollout: 101 }, entry('create', '1.0.0'), u.id));
+      await assert.rejects(store.createModule(p.id, { ...billing, module: 'Bad Slug' }, entry('create', '1.0.0'), app(u.id)));
+      await assert.rejects(store.createModule(p.id, { ...billing, rollout: 101 }, entry('create', '1.0.0'), app(u.id)));
     });
 
     it('applies the migration twice without error', async () => {

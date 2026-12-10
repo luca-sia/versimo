@@ -8,6 +8,13 @@ import {
   VersimoError,
   type ModuleRecord,
 } from '../../src/index.js';
+import {
+  changeRefusal,
+  isClientLabel,
+  missingChangeFields,
+  NO_CHANGE_RULES,
+  type ChangeSettings,
+} from '../../src/change.js';
 import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../src/github/index.js';
 import {
   checkAnthropicKey,
@@ -29,7 +36,7 @@ export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal } from './seal.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
-import type { AuditEntry, KeyKind, Store, StoredModule } from './store.js';
+import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
 export interface Config {
   /** The OIDC issuer, https://lucasia.ai/api/auth. Its endpoints come from discovery. */
@@ -52,6 +59,8 @@ export interface Deps {
   oidc?: Oidc;
   /** Keeps work running after the answer is sent, such as an AI review. Without it the work is awaited. */
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** The change request fields a project needs on every change. Default: none. */
+  changeSettings?: (projectId: string) => Promise<ChangeSettings>;
   /** A project or release action. The name and the action only. */
   product?: (name: ProductEventName, action?: string) => void;
 }
@@ -60,9 +69,23 @@ interface Session {
   uid: string;
   name: string | null;
   email: string | null;
-  /** Set when CI acts with the deploy key. The history then names no user. */
-  deployKey?: true;
+  actor?: ActorKind;
+  client?: string | null;
 }
+
+const DEPLOY_KEY = 'Deploy key';
+
+const historyLimit = (url: URL): number => {
+  const n = Math.trunc(Number(url.searchParams.get('limit')));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 500) : 50;
+};
+
+const GITHUB_ACTOR: Actor = { kind: 'github', userId: null, client: null };
+
+const actorOf = (s: Session): Actor => {
+  const kind = s.actor ?? 'app';
+  return { kind, userId: kind === 'app' ? s.uid : null, client: s.client ?? null };
+};
 
 interface SignIn {
   state: string;
@@ -193,6 +216,12 @@ export function createApp(deps: Deps) {
   };
   const { store, config } = deps;
   const doFetch = deps.fetch ?? fetch;
+  const changeSettings = deps.changeSettings ?? (async () => NO_CHANGE_RULES);
+
+  async function checkChange(projectId: string, input: object): Promise<void> {
+    const missing = missingChangeFields(await changeSettings(projectId), input);
+    if (missing.length) throw new HttpError(400, changeRefusal(missing));
+  }
   const oidc = deps.oidc ?? createOidc(config.issuer, doFetch);
 
   function refused(error: unknown, headers: string[]): Response {
@@ -319,6 +348,7 @@ export function createApp(deps: Deps) {
 
   async function createModule(s: Session, projectId: string, request: Request) {
     const input = await body(request);
+    await checkChange(projectId, input);
     const now = new Date().toISOString();
     const record: ModuleRecord = {
       module: typeof input.module === 'string' ? input.module : '',
@@ -339,7 +369,7 @@ export function createApp(deps: Deps) {
       to: record.current,
       by: s.name ?? s.email,
     };
-    const ok = await store.createModule(projectId, fromRecord(record), entry, s.deployKey ? null : s.uid);
+    const ok = await store.createModule(projectId, fromRecord(record), entry, actorOf(s));
     if (!ok) throw new HttpError(409, `A module called ${record.module} already exists`);
     const synced = await syncShares(s.uid, projectId, [fromRecord(record)]);
     tell('module_created', 'create');
@@ -348,6 +378,7 @@ export function createApp(deps: Deps) {
 
   async function changeModule(s: Session, projectId: string, module: string, action: string, request: Request) {
     const input = await body(request);
+    await checkChange(projectId, input);
     const by = s.name ?? s.email ?? undefined;
     const apply = (r: ModuleRecord): ModuleRecord => {
       switch (action) {
@@ -378,7 +409,7 @@ export function createApp(deps: Deps) {
         }));
         return { record: fromRecord(next), entries };
       },
-      s.deployKey ? null : s.uid,
+      actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
     tell('module_released', action);
@@ -442,14 +473,21 @@ export function createApp(deps: Deps) {
 
   /**
    * CI changes modules with the project's deploy key, sent as a bearer token.
-   * Changes go through the same rules and history as the app, by "Deploy key".
+   * Changes go through the same rules and history as the app, by "Deploy key",
+   * with the CLI or MCP and its client label when the caller names itself.
    */
   async function deploy(request: Request, parts: string[]): Promise<Response> {
     const key = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
     const owner = isKey('deploy', key) ? await store.projectForKey('deploy', await sha256(key)) : null;
     if (!owner) throw new HttpError(401, 'Send a valid deploy key');
-    const actor: Session = { uid: owner.ownerId, name: 'Deploy key', email: null, deployKey: true };
+    const actor = deployActor(request, owner);
     const [, , collection, moduleName, action, extra] = parts;
+    if (collection === 'history' && !moduleName && request.method === 'GET') {
+      return json({ history: await store.listHistory(owner.projectId, historyLimit(new URL(request.url))) });
+    }
+    if (collection === 'settings' && !moduleName && request.method === 'GET') {
+      return json({ changeRequest: await changeSettings(owner.projectId) });
+    }
     if (collection !== 'modules' || extra) throw new HttpError(404, 'Not found');
     if (!moduleName && request.method === 'GET') return json({ modules: await store.listModules(owner.projectId) });
     if (!moduleName && request.method === 'POST') return createModule(actor, owner.projectId, request);
@@ -457,6 +495,17 @@ export function createApp(deps: Deps) {
       return changeModule(actor, owner.projectId, moduleName, action, request);
     }
     throw new HttpError(404, 'Not found');
+  }
+
+  function deployActor(request: Request, owner: KeyOwner): Session {
+    const kind = request.headers.get('x-versimo-actor');
+    const client = request.headers.get('x-versimo-client');
+    if (!kind && client !== null) throw new HttpError(400, 'Send x-versimo-actor with x-versimo-client');
+    if (!kind) return { uid: owner.ownerId, name: DEPLOY_KEY, email: null, actor: 'deploy' };
+    if (kind !== 'cli' && kind !== 'mcp') throw new HttpError(400, 'x-versimo-actor must be cli or mcp');
+    if (client !== null && !isClientLabel(client)) throw new HttpError(400, 'x-versimo-client must be letters, digits, dots, dashes or underscores');
+    if (kind === 'mcp' && client === null) throw new HttpError(400, 'Send the MCP client as x-versimo-client, for example Claude-CLI-ab12cd');
+    return { uid: owner.ownerId, name: DEPLOY_KEY, email: null, actor: kind, client };
   }
 
   /** One module's record for an app holding the project's read key. Every miss is the same 404. */
@@ -688,13 +737,13 @@ export function createApp(deps: Deps) {
   }
 
   /** Adds the modules a repository's tags name and the project does not have yet. */
-  async function importModules(projectId: string, modules: Record<string, string[]>, by: string, byUser: string | null) {
+  async function importModules(projectId: string, modules: Record<string, string[]>, by: string, actor: Actor) {
     const imported: string[] = [];
     for (const [name, versions] of Object.entries(modules)) {
       const record = recordFromTags(name, versions);
       if (!record) continue;
       const entry: AuditEntry = { module: name, at: record.updatedAt, action: 'create', from: null, to: record.current, by };
-      if (await store.createModule(projectId, fromRecord(record), entry, byUser)) imported.push(name);
+      if (await store.createModule(projectId, fromRecord(record), entry, actor)) imported.push(name);
     }
     return imported;
   }
@@ -722,7 +771,7 @@ export function createApp(deps: Deps) {
     const repo = repos.length === 1 ? repos[0]! : null;
     await store.setGithub(s.uid, state.project, { installationId, repo });
     if (!repo) return back('choose');
-    await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', s.uid);
+    await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
     return back('connected');
   }
 
@@ -746,7 +795,7 @@ export function createApp(deps: Deps) {
       if (!repo) throw new HttpError(400, `The GitHub app cannot see ${wanted}`);
       const next = { installationId: link.installationId, repo };
       await store.setGithub(s.uid, projectId, next);
-      const imported = await importModules(projectId, await app.moduleVersions(link.installationId, repo), s.name ?? s.email ?? 'GitHub', s.uid);
+      const imported = await importModules(projectId, await app.moduleVersions(link.installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }
     throw new HttpError(405, 'Method not allowed');
@@ -775,7 +824,7 @@ export function createApp(deps: Deps) {
       if (!tag || !isStable(tag.version) || !REPO.test(repo)) return json({ ignored: true }, 202);
       const created: string[] = [];
       for (const projectId of await store.projectsForRepo(installationId, repo)) {
-        const done = await importModules(projectId, { [tag.module]: [tag.version] }, 'GitHub', null);
+        const done = await importModules(projectId, { [tag.module]: [tag.version] }, 'GitHub', GITHUB_ACTOR);
         if (done.length) created.push(projectId);
       }
       return json({ module: tag.module, version: tag.version, projects: created.length }, 202);
@@ -875,8 +924,7 @@ export function createApp(deps: Deps) {
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
     if (sub === 'history' && !moduleName && method === 'GET') {
-      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
-      return json({ history: await store.listHistory(p.id, limit) });
+      return json({ history: await store.listHistory(p.id, historyLimit(url)) });
     }
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {

@@ -581,6 +581,55 @@ describe('deploy key for CI', () => {
     assert.ok(history.history.every((h) => h.by === 'Deploy key'));
   });
 
+  it('logs the owner and the client when the CLI or an MCP sends the deploy key', async () => {
+    const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp('user-catalin', 'Catalin Magirescu').fetch });
+    const { session } = await signIn(app);
+    const { project } = (await (await call(app, session, 'POST', '/api/projects', { name: 'Lucasia' })).json()) as {
+      project: { id: string };
+    };
+    const { deployKey } = (await (await call(app, session, 'POST', `/api/projects/${project.id}/deploy-key`)).json()) as {
+      deployKey: string;
+    };
+    const ci = (method: string, path: string, body: unknown, extra: Record<string, string>) =>
+      app(
+        new Request(ORIGIN + path, {
+          method,
+          headers: { authorization: `Bearer ${deployKey}`, 'content-type': 'application/json', ...extra },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+      );
+    const mcp = { 'x-versimo-actor': 'mcp', 'x-versimo-client': 'Claude-CLI-ab12cd' };
+    assert.equal((await ci('POST', '/api/deploy/modules', { module: 'app', current: '1.0.0' }, { 'x-versimo-actor': 'cli' })).status, 201);
+    assert.equal((await ci('POST', '/api/deploy/modules/app/draft', { version: '1.0.1' }, mcp)).status, 200);
+    assert.equal((await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 10 }, {})).status, 200);
+    await call(app, session, 'POST', `/api/projects/${project.id}/modules/app/rollout`, { rollout: 20 });
+
+    assert.equal((await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-actor': 'mcp' })).status, 400);
+    assert.equal((await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-actor': 'app' })).status, 400);
+    assert.equal(
+      (await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-actor': 'mcp', 'x-versimo-client': 'bad label!' })).status,
+      400,
+    );
+    assert.equal((await ci('POST', '/api/deploy/modules/app/rollout', { rollout: 30 }, { 'x-versimo-client': 'Claude-CLI-ab12cd' })).status, 400);
+    const limited = (await (await ci('GET', '/api/deploy/history?limit=1.5', undefined, {})).json()) as { history: unknown[] };
+    assert.equal(limited.history.length, 1);
+
+    const viaKey = (await (await ci('GET', '/api/deploy/history?limit=10', undefined, mcp)).json()) as {
+      history: { action: string; by: string; byUser: string | null; actor: string; client: string | null }[];
+    };
+    const viaApp = (await (await call(app, session, 'GET', `/api/projects/${project.id}/history`)).json()) as typeof viaKey;
+    assert.deepEqual(viaKey, viaApp);
+    const rows = viaKey.history.map((h) => [h.action, h.by, h.actor, h.client, h.byUser !== null]);
+    assert.deepEqual(rows.reverse(), [
+      ['create', 'Deploy key', 'cli', null, false],
+      ['draft', 'Deploy key', 'mcp', 'Claude-CLI-ab12cd', false],
+      ['rollout', 'Deploy key', 'deploy', null, false],
+      ['rollout', 'Catalin Magirescu', 'app', null, true],
+    ]);
+
+    assert.deepEqual(await (await ci('GET', '/api/deploy/settings', undefined, {})).json(), { changeRequest: { required: [] } });
+  });
+
   it('does not treat inherited object names as key routes', async () => {
     const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
     const { session } = await signIn(app);

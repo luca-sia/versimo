@@ -73,6 +73,7 @@
     "typescript": "^5.6.0"
   },
   "bin": {
-    "versimo": "./dist/cli.js"
+    "versimo": "./dist/cli.js",
+    "versimo-mcp": "./dist/mcp.js"
   }
 }

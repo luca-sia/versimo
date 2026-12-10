@@ -12,6 +12,9 @@ All notable changes are listed here. This project follows [semver](https://semve
 - PostHog moved out of the core. Import `postHogRollout`, `postHogFlagKey`, `rolloutFromFlag` and `POSTHOG_DISTINCT_ID` from `versimo/posthog`
 - Breaking: the health monitor `posthog` option is gone. Pass `observe: postHogObserve({ host, projectId, apiKey })` from `versimo/posthog` instead, or error rate checks stop
 - Python, Go, Kotlin and Swift get the runtime and the same vectors. Python moves PostHog to `versimo.posthog` and Go to its `posthog` package
+- `versimo-mcp`, an MCP server over stdio with the same commands as the `versimo` command and a read only `history`. The CLI and the MCP share one command layer, so they take the same input and apply the same rules
+- Changes take `reason`, `ticket` and `environment`. The command reads the project's rules from `GET /api/deploy/settings` and refuses a change that misses a required field. The API checks again
+- The history records who made each change: the app, the CLI, an MCP client such as `Claude-CLI-ab12cd`, the deploy key or GitHub. `createDeployClient` takes an `actor` and gains `history` and `settings`
 - Bucketing is unchanged
 
 ## 0.4.0

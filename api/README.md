@@ -50,7 +50,11 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
 | `POST /api/deploy/modules` `{ module, current, last? }` | CI: new module |
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
+| `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
+| `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/github/webhook` | GitHub events, checked by signature. A new stable `module/vX.Y.Z` tag adds that module to every project connected to the repo. Uninstalling the app disconnects its projects |
+
+Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
 Every write needs the session cookie and `Origin: https://versimo.dev`, except the webhook, which GitHub signs. The records and runtime routes need only the read key and the deploy routes only the deploy key. A project that belongs to someone else answers 404.
 
@@ -110,7 +114,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them.
 
 ## Tests
 
@@ -135,6 +139,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 - If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
 - The automatic return runs only during `promote`. A failure later needs `rollback`. Wrangler only lists the last 10 versions, so an older last needs a manual `npx wrangler rollback`.
 - Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
+- 0006 must run before the release that writes `actor_kind`. App changes made between the migration and that release read as the deploy key. Running 0006 again after the release relabels them.
 - Cloudflare picks the version per request, so during a rollout one person can hit both versions. Keep next compatible with current's sessions and data.
 - The version live before this flow has no tag. The first release finds it from the live split. Rolling back past it is a manual `npx wrangler rollback`.
 - Before the first release, create the module once: `npx versimo create api 1.0.0`.
@@ -151,6 +156,7 @@ These steps change credentials or spend, so they wait for Catalin.
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0003_read_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0004_deploy_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
 
    Put the connection string in the same 1Password item.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
