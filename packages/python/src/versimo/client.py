@@ -9,9 +9,8 @@ import urllib.request
 from typing import Any, Callable, Optional, Union
 
 from .errors import VersimoError
-from .posthog import RolloutSource
 from .resolve import resolve as _resolve
-from .types import ModuleRecord, Resolution
+from .types import ModuleRecord, Resolution, RolloutSource
 from .validate import validate_record
 
 # A source returns the record for a module, or None when there is none.
@@ -63,7 +62,7 @@ class Client:
     the client fetches `<base>/<module>.json`.
 
     `rollout` optionally overrides the record's share on next, for example
-    `PostHogRollout(api_key)`. When it gives None or fails, the record's own rollout is used.
+    from a flag service adapter. When it gives None or fails, the record's own rollout is used.
     """
 
     def __init__(

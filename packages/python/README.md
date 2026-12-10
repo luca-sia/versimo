@@ -29,6 +29,22 @@ versimo = Client(lambda module: db.find_record(module), ttl_ms=15_000)
 
 Records are plain dicts with the keys of the [record format](../../docs/record-format.md). They are validated when fetched and cached for `ttl_ms` (30 seconds by default). If the source fails after the cache expires, the stale record is served.
 
+## One runtime file per app
+
+`create_runtime` loads every module of an app from one file, `/api/runtime/<key>.json`. It keeps the file in memory and checks for a new one every 30 seconds with `If-None-Match`, so most checks get a 304.
+
+```python
+import json
+from versimo import create_runtime
+
+runtime = create_runtime(key="vrk_...", defaults=json.load(open("versimo.defaults.json")))
+runtime.version("billing", "user-42")
+```
+
+It reads in this order: memory, the saved copy on disk, the network, then the bundled defaults. The saved copy is written to a temporary file and renamed into place, in the system temp folder as `rtc-<name>.json` unless you pass `storage=FileStorage(path)`. Evaluations never raise. When nothing is known the answer is `None`.
+
+Refreshes run on a background thread. Pass `background=False` to fetch inline, or call `refresh(force=True)` and `settle()` yourself. `refresh_ms` and `jitter_ms` set the interval. `versimo defaults` in the TypeScript CLI writes a defaults file.
+
 ## Working with records
 
 ```python
@@ -55,9 +71,13 @@ These functions never change the dict you pass in. They return a new one with a 
 | `validate_record(value)` | `ValidationResult(ok, errors)`, never raises |
 | `compare_semver`, `is_semver`, `parse_semver` | Semver helpers |
 | `Client(source, ttl_ms=30000, now=None, fetch=None, timeout=10.0)` | `record`, `resolve`, `version`, `clear` |
+| `create_runtime(source=None, key=None, base=..., storage=None, defaults=None, refresh_ms=30000, jitter_ms=None, rollout=None, background=True)` | `ready`, `record`, `resolve`, `version`, `refresh`, `settle`, `state` |
+| `validate_runtime_file(value)`, `build_runtime_file(app, records)` | Runtime file helpers |
 | `VersimoError` | Has a `code`: `INVALID_INPUT`, `INVALID_RECORD`, `NOT_FOUND` or `SOURCE_ERROR` |
 
 The client is thread safe and blocking. Concurrent calls for one module share a single load.
+
+The PostHog rollout adapter lives in `versimo.posthog`. The core imports nothing from it.
 
 ## Tests
 

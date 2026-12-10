@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import versimo
+from versimo.posthog import rollout_from_flag
 
 VECTORS = json.loads((Path(__file__).resolve().parents[3] / "spec" / "vectors.json").read_text("utf-8"))
 
@@ -85,7 +86,72 @@ class VectorTests(unittest.TestCase):
     def test_posthog(self):
         for c in VECTORS["posthog"]:
             with self.subTest(c["name"]):
-                self.assertEqual(versimo.rollout_from_flag(c["flag"]), c["rollout"])
+                self.assertEqual(rollout_from_flag(c["flag"]), c["rollout"])
+
+    def test_runtime_validation(self):
+        for c in VECTORS["runtimeValidation"]:
+            with self.subTest(c["name"]):
+                r = versimo.validate_runtime_file(c["file"])
+                self.assertEqual(r.ok, c["ok"])
+                self.assertEqual([e.split(" ")[0] for e in r.errors], c["errors"])
+
+    def test_runtime_build(self):
+        for c in VECTORS["runtimeBuild"]:
+            with self.subTest(c["name"]):
+                built = versimo.build_runtime_file(c["app"], c["modules"])
+                self.assertEqual(built, c["expected"])
+                self.assertEqual(list(built), list(c["expected"]))
+
+    def test_runtime_scenarios(self):
+        for c in VECTORS["runtime"]:
+            with self.subTest(c["name"]):
+                clock = [0]
+                sent = []
+                saved = [c["saved"]]
+                responses = c["responses"]
+
+                def source(etag):
+                    sent.append(etag)
+                    r = responses[min(len(sent) - 1, len(responses) - 1)]
+                    if r["status"] == "error":
+                        raise OSError("offline")
+                    if r["status"] == "unchanged":
+                        return ("unchanged", None, None)
+                    return ("changed", r["file"], r["etag"])
+
+                class Store:
+                    def read(self):
+                        return saved[0]
+
+                    def write(self, value):
+                        saved[0] = value
+
+                rt = versimo.create_runtime(
+                    source,
+                    storage=Store(),
+                    defaults=c["defaults"],
+                    refresh_ms=c["refreshMs"],
+                    jitter_ms=c["jitterMs"],
+                    random=lambda: c["random"],
+                    now=lambda: clock[0],
+                    background=False,
+                )
+                for step in c["steps"]:
+                    clock[0] = step["at"]
+                    version = rt.version(step["module"], step["userId"])
+                    rt.refresh()
+                    st = rt.state()
+                    got = {
+                        "version": version,
+                        "origin": st.origin,
+                        "revision": st.revision,
+                        "etag": st.etag,
+                        "fetches": st.fetches,
+                        "nextRefreshAt": st.next_refresh_at,
+                        "sent": list(sent),
+                        "savedEtag": None if saved[0] is None else json.loads(saved[0]).get("etag"),
+                    }
+                    self.assertEqual(got, step["expected"], f"at {step['at']}")
 
 
 if __name__ == "__main__":
