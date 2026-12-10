@@ -13,7 +13,7 @@ private let actions = ["draft", "promote", "rollback", "rollout", "patch"]
 private let keys: Set<String> = ["$schema", "module", "last", "current", "next", "rollout", "healthy", "updatedAt", "history"]
 private let entryKeys: Set<String> = ["at", "action", "from", "to", "by", "reason"]
 
-private func isDateTime(_ v: JSONValue?) -> Bool {
+func isDateTime(_ v: JSONValue?) -> Bool {
     guard case .string(let s)? = v, let g = fullMatch(dateTimeRegex, s) else { return false }
     func n(_ i: Int) -> Int { Int(g[i] ?? "") ?? 0 }
     let month = n(2), day = n(3), hour = n(4), minute = n(5), second = n(6)
