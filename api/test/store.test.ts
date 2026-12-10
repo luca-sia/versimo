@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 
 import postgres from 'postgres';
 
+import { buildRuntimeFile, validateRuntimeFile } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
 import type { AuditEntry, Store, StoredModule } from '../src/store.js';
@@ -183,6 +184,22 @@ function contract(name: string, make: () => Promise<Store>) {
       const p = await store.createProject(u.id, 'Shop');
       assert.equal(await store.createModule(p.id, billing, { ...entry('create', '1.0.0'), by: 'GitHub' }, null), true);
       assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.by), ['GitHub']);
+    });
+
+    it('lists modules that build the same valid runtime file every time', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('runtime'));
+      const p = await store.createProject(u.id, 'Shop');
+      const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+      for (const [module, ago] of [['search', 3000], ['billing', 1000], ['a-b', 2000]] as const) {
+        await store.createModule(p.id, { ...billing, module, updatedAt: at(ago) }, { ...entry('create', '1.0.0'), module }, u.id);
+      }
+      const first = buildRuntimeFile(p.id, await store.listModules(p.id));
+      const second = buildRuntimeFile(p.id, await store.listModules(p.id));
+      assert.equal(JSON.stringify(first), JSON.stringify(second));
+      assert.deepEqual(first.modules.map((m) => m.module), ['a-b', 'billing', 'search']);
+      assert.equal(first.revision, Math.max(...first.modules.map((m) => Date.parse(m.updatedAt))));
+      assert.deepEqual(validateRuntimeFile(first), { ok: true, errors: [] });
     });
 
     it('deletes a project with its modules and history', async () => {
