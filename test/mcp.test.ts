@@ -110,6 +110,8 @@ test('answers pings, ignores notifications and refuses unknown methods and tools
     result: { protocolVersion: string };
   };
   assert.equal(init.result.protocolVersion, '2025-06-18');
+  assert.equal(await server.handle({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'list', arguments: {} } }), null);
+  assert.equal(await server.handle({ jsonrpc: '2.0', method: 'ping' }), null);
   await server.handle({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'affected', arguments: { all: 'yes' } } });
   assert.deepEqual(labels, ['MCP-ab12cd']);
 });

@@ -181,7 +181,8 @@ export function parseArgs(command: Command, args: string[]): CommandInput {
     const param = command.params.find((p) => p.name === flag && p.type !== 'lines');
     if (!param) throw refuse(`${command.name} does not take --${flag}`);
     if (param.type === 'boolean') {
-      input[flag] = true;
+      if (inline !== undefined && inline !== 'true' && inline !== 'false') throw refuse(`--${flag} takes true or false`);
+      input[flag] = inline !== 'false';
       continue;
     }
     const raw = inline ?? args[++i];

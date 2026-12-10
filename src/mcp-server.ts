@@ -53,7 +53,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       if (typeof req !== 'object' || req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
         return rpcError(req.id, -32600, 'Invalid request');
       }
-      const notification = req.id === undefined;
+      if (req.id === undefined) return null;
       const params = req.params ?? {};
       switch (req.method) {
         case 'initialize': {
@@ -68,7 +68,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           });
         }
         case 'ping':
-          return notification ? null : reply(req.id, {});
+          return reply(req.id, {});
         case 'tools/list':
           return reply(req.id, {
             tools: COMMANDS.map((c) => ({
@@ -82,7 +82,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           if (!findCommand(String(params.name ?? ''))) return rpcError(req.id, -32602, `Unknown tool ${String(params.name)}`);
           return reply(req.id, await call(params));
         default:
-          return notification ? null : rpcError(req.id, -32601, `Unknown method ${req.method}`);
+          return rpcError(req.id, -32601, `Unknown method ${req.method}`);
       }
     },
   };

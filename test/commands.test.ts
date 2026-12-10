@@ -116,6 +116,9 @@ test('reads positional arguments and flags for a command', () => {
   assert.throws(() => parseArgs(findCommand('promote')!, ['app', '--force']), { message: 'promote does not take --force' });
   assert.throws(() => parseArgs(findCommand('promote')!, ['app', '--reason']), { message: '--reason needs a value' });
   assert.throws(() => parseArgs(findCommand('affected')!, ['--files', 'a']), { message: 'affected does not take --files' });
+  assert.deepEqual(parseArgs(draft, ['app', '1.1.0', '--patch=false']), { module: 'app', version: '1.1.0', patch: false });
+  assert.deepEqual(parseArgs(draft, ['app', '1.1.0', '--patch=true']), { module: 'app', version: '1.1.0', patch: true });
+  assert.throws(() => parseArgs(draft, ['app', '1.1.0', '--patch=no']), { message: '--patch takes true or false' });
 });
 
 test('describes every command the same way for the CLI and the MCP', () => {

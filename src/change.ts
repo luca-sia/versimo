@@ -44,5 +44,5 @@ export function isClientLabel(value: unknown): value is string {
 
 export function clientLabel(name: string | undefined, id: string): string {
   const clean = (name ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+|-+$/g, '').slice(0, 40);
-  return `${clean || 'MCP'}-${id}`;
+  return `${clean || 'MCP'}-${id.replace(/[^A-Za-z0-9]+/g, '').slice(0, 7)}`;
 }

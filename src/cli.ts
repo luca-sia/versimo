@@ -4,11 +4,13 @@ import { COMMANDS, findCommand, parseArgs, runCommand, usageLine } from './comma
 import { createDeployClient } from './deploy.js';
 import { lines, proc, readFile } from './node.js';
 
+const NO_KEY = 'Set VERSIMO_DEPLOY_KEY to the project deploy key.';
+
 const USAGE = `Usage: versimo <command> [args]
 
 ${COMMANDS.map((c) => `  ${usageLine(c)}`).join('\n')}
 
-Changes also take --reason, --ticket and --environment. A project can make them required.
+Changes also take --reason, --ticket and --environment. The API says which ones the project requires.
 The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
 affected reads changed files from stdin, one per line, and prints <module>=true|false
 for each module in the map (default versimo.ci.json). --all turns every module on.
@@ -35,7 +37,7 @@ async function main(args: string[]): Promise<number> {
     {
       client: () => {
         const key = proc.env.VERSIMO_DEPLOY_KEY;
-        if (!key) throw new Error('Set VERSIMO_DEPLOY_KEY to the project deploy key.');
+        if (!key) throw new Error(NO_KEY);
         return createDeployClient({ key, base: proc.env.VERSIMO_BASE, actor: { kind: 'cli' } });
       },
       readFile,
@@ -62,6 +64,6 @@ main(proc.argv.slice(2)).then(
   (code) => (proc.exitCode = code),
   (error: Error) => {
     proc.stderr.write(`${error.message}\n`);
-    proc.exitCode = 1;
+    proc.exitCode = error.message === NO_KEY ? 2 : 1;
   },
 );
