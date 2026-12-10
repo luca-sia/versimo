@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://versimo.dev/schema/runtime-file.schema.json",
+  "title": "Versimo runtime file",
+  "description": "Every module of one app in one file. SDKs fetch it, keep a saved copy and serve evaluations from memory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "app", "revision", "updatedAt", "modules"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "description": "Version of this file shape.", "const": 1 },
+    "app": { "description": "The app the file belongs to.", "type": "string", "minLength": 1, "maxLength": 200 },
+    "revision": {
+      "description": "Newest module updatedAt in epoch milliseconds. Higher means newer.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "updatedAt": { "description": "The same moment as revision.", "type": "string", "format": "date-time" },
+    "signature": { "description": "Reserved for a signed file. Null until signing ships.", "type": ["string", "null"] },
+    "modules": {
+      "description": "Module records without history, sorted by module.",
+      "type": "array",
+      "items": {
+        "allOf": [{ "$ref": "module-record.schema.json" }],
+        "not": { "anyOf": [{ "required": ["history"] }, { "required": ["$schema"] }] }
+      }
+    }
+  }
+}

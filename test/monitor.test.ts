@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHealthMonitor, VersimoError, type HealthAlert, type ModuleRecord } from '../src/index.js';
+import { postHogObserve } from '../src/posthog.js';
 import { makeRecord } from './helpers.js';
 
 const NOW = new Date('2026-04-01T10:00:00.000Z');
@@ -131,7 +132,7 @@ test('reads error counts from PostHog for the current version', async () => {
   const monitor = createHealthMonitor({
     store,
     checks: { billing: { maxErrorRate: 0.05 } },
-    posthog: { host: 'https://eu.posthog.com/', projectId: 42, apiKey: 'phx_test', windowMinutes: 10 },
+    observe: postHogObserve({ host: 'https://eu.posthog.com/', projectId: 42, apiKey: 'phx_test', windowMinutes: 10, fetch: f }),
     fetch: f,
   });
   const report = await monitor.check('billing');
@@ -154,7 +155,7 @@ test('PostHog is not asked when the module has no error rate check', async () =>
   const monitor = createHealthMonitor({
     store,
     checks: { billing: { maxLatencyMs: 500 } },
-    posthog: { projectId: 1, apiKey: 'k' },
+    observe: postHogObserve({ projectId: 1, apiKey: 'k', fetch: f }),
     fetch: f,
   });
   await monitor.check('billing');
@@ -167,7 +168,7 @@ test('a PostHog failure throws SOURCE_ERROR and does not roll back', async () =>
   const monitor = createHealthMonitor({
     store,
     checks: { billing: { maxErrorRate: 0.05 } },
-    posthog: { projectId: 1, apiKey: 'bad' },
+    observe: postHogObserve({ projectId: 1, apiKey: 'bad', fetch: f }),
     fetch: f,
   });
   await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'SOURCE_ERROR');
@@ -180,7 +181,7 @@ test('unsafe PostHog property names are refused', async () => {
   const monitor = createHealthMonitor({
     store,
     checks: { billing: { maxErrorRate: 0.05 } },
-    posthog: { projectId: 1, apiKey: 'k', moduleProperty: "x = 1 OR '1'" },
+    observe: postHogObserve({ projectId: 1, apiKey: 'k', moduleProperty: "x = 1 OR '1'", fetch: f }),
     fetch: f,
   });
   await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT');
@@ -192,8 +193,7 @@ test('your own observation wins over PostHog', async () => {
   const monitor = createHealthMonitor({
     store,
     checks: { billing: { maxErrorRate: 0.05 } },
-    posthog: { projectId: 1, apiKey: 'k' },
-    observe: () => ({ requests: 100, errors: 0 }),
+    observe: async (m, r, c) => ({ ...(await postHogObserve({ projectId: 1, apiKey: 'k', fetch: f })(m, r, c)), requests: 100, errors: 0 }),
     fetch: f,
   });
   assert.equal((await monitor.check('billing')).verdict.healthy, true);

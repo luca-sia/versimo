@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { affectedModules, allModules, type AffectedMap } from './affected.js';
 import { createDeployClient } from './deploy.js';
+import { httpRuntimeSource, runtimeUrl } from './runtime.js';
+import { validateRuntimeFile } from './runtime-file.js';
 
 declare const process: {
   argv: string[];
@@ -20,10 +22,13 @@ const USAGE = `Usage: versimo <command> [args]
   promote <module>
   rollback <module>
   affected [map] [--all]
+  defaults [file]
 
 The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
 affected reads changed files from stdin, one per line, and prints <module>=true|false
 for each module in the map (default versimo.ci.json). --all turns every module on.
+defaults needs VERSIMO_READ_KEY and writes the runtime file to bundle with your app
+(default versimo.defaults.json).
 `;
 
 async function main(args: string[]): Promise<number> {
@@ -34,6 +39,7 @@ async function main(args: string[]): Promise<number> {
     return command ? 0 : 2;
   }
   if (command === 'affected') return affected(args.slice(1));
+  if (command === 'defaults') return defaults(module ?? 'versimo.defaults.json');
   if (!key) {
     process.stderr.write('Set VERSIMO_DEPLOY_KEY to the project deploy key.\n');
     return 2;
@@ -67,6 +73,22 @@ async function main(args: string[]): Promise<number> {
       process.stderr.write(USAGE);
       return 2;
   }
+}
+
+async function defaults(path: string): Promise<number> {
+  const readKey = process.env.VERSIMO_READ_KEY;
+  if (!readKey) {
+    process.stderr.write('Set VERSIMO_READ_KEY to the project read key.\n');
+    return 2;
+  }
+  const result = await httpRuntimeSource(runtimeUrl(readKey, process.env.VERSIMO_BASE))(null);
+  if (result.status !== 'changed') throw new Error('No runtime file returned.');
+  const check = validateRuntimeFile(result.file);
+  if (!check.ok) throw new Error(`Runtime file is not valid: ${check.errors.join(', ')}`);
+  const fs = (await import('node:' + 'fs/promises')) as { writeFile(path: string, data: string): Promise<void> };
+  await fs.writeFile(path, `${JSON.stringify(result.file, null, 2)}\n`);
+  process.stderr.write(`Wrote ${path}\n`);
+  return 0;
 }
 
 async function affected(args: string[]): Promise<number> {

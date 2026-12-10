@@ -1,10 +1,7 @@
-import { VersimoError } from './types.js';
+import type { HealthChecks, HealthObservation } from './health.js';
+import { VersimoError, type ModuleRecord, type RolloutFn } from './types.js';
 
-/**
- * A function returning the share of users on `next` for a module, from 0 to 100.
- * Null or undefined means "no override": the record's own `rollout` is used.
- */
-export type RolloutFn = (module: string) => number | null | undefined | Promise<number | null | undefined>;
+export type { RolloutFn };
 
 export interface PostHogRolloutOptions {
   /** The PostHog project API key (starts with `phc_`). It is a public key. */
@@ -108,5 +105,78 @@ export function postHogRollout(options: PostHogRolloutOptions): RolloutFn {
   return async (module) => {
     const all = await flags();
     return all ? rolloutFromFlag(all[postHogFlagKey(module)]) : null;
+  };
+}
+
+/**
+ * PostHog error tracking. Tag your events with the module and the version the
+ * user got. The error rate is `$exception` events over all events for that
+ * module and version in the window.
+ */
+export interface PostHogOptions {
+  /** Default `https://us.posthog.com`. Use `https://eu.posthog.com` for the EU cloud. */
+  host?: string;
+  projectId: string | number;
+  /** A personal API key with query read access. Keep it in your secret store. */
+  apiKey: string;
+  /** How far back to look, in minutes. Default 5. */
+  windowMinutes?: number;
+  /** Event property with the module slug. Default `versimo_module`. */
+  moduleProperty?: string;
+  /** Event property with the version. Default `versimo_version`. */
+  versionProperty?: string;
+}
+
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+async function posthogCounts(
+  f: typeof fetch,
+  o: PostHogOptions,
+  module: string,
+  version: string,
+): Promise<HealthObservation> {
+  const moduleProp = o.moduleProperty ?? 'versimo_module';
+  const versionProp = o.versionProperty ?? 'versimo_version';
+  if (!IDENT.test(moduleProp) || !IDENT.test(versionProp)) {
+    throw new VersimoError('INVALID_INPUT', 'PostHog property names must be plain identifiers');
+  }
+  const minutes = o.windowMinutes ?? 5;
+  if (!Number.isInteger(minutes) || minutes < 1) {
+    throw new VersimoError('INVALID_INPUT', 'windowMinutes must be a whole number of 1 or more');
+  }
+  const host = (o.host ?? 'https://us.posthog.com').replace(/\/+$/, '');
+  const query =
+    `SELECT countIf(event = '$exception'), count() FROM events ` +
+    `WHERE properties.${moduleProp} = {module} AND properties.${versionProp} = {version} ` +
+    `AND timestamp > now() - toIntervalMinute(${minutes})`;
+  let res: Response;
+  try {
+    res = await f(`${host}/api/projects/${encodeURIComponent(String(o.projectId))}/query/`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${o.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: { kind: 'HogQLQuery', query, values: { module, version } } }),
+    });
+  } catch (err) {
+    throw new VersimoError('SOURCE_ERROR', `PostHog query failed: ${(err as Error).message}`);
+  }
+  if (!res.ok) throw new VersimoError('SOURCE_ERROR', `PostHog query returned ${res.status}`);
+  const body = (await res.json()) as { results?: unknown[][] };
+  const row = body.results?.[0];
+  const errors = Number(row?.[0] ?? 0);
+  const requests = Number(row?.[1] ?? 0);
+  if (!Number.isInteger(errors) || !Number.isInteger(requests)) {
+    throw new VersimoError('SOURCE_ERROR', 'PostHog query returned an unexpected shape');
+  }
+  return { requests, errors };
+}
+
+export function postHogObserve(
+  options: PostHogOptions & { fetch?: typeof fetch },
+): (module: string, record: ModuleRecord, checks?: HealthChecks) => Promise<HealthObservation> {
+  return async (module, record, checks) => {
+    if (checks && checks.maxErrorRate === undefined) return {};
+    const f = options.fetch ?? globalThis.fetch;
+    if (!f) throw new VersimoError('SOURCE_ERROR', 'No fetch available. Pass the `fetch` option.');
+    return posthogCounts(f, options, module, record.current);
   };
 }
