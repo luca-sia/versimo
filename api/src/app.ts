@@ -76,6 +76,8 @@ interface Session {
   email: string | null;
   actor?: ActorKind;
   client?: string | null;
+  /** The account session at the issuer this session came from. */
+  sid?: string;
 }
 
 const DEPLOY_KEY = 'Deploy key';
@@ -101,6 +103,9 @@ interface SignIn {
 
 const SESSION = 'versimo_session';
 const SIGN_IN = 'versimo_signin';
+const ID_TOKEN = 'versimo_id_token';
+const LOGOUT = '/api/auth/logout';
+const LOGOUT_BODY_MAX = 16 * 1024;
 const SESSION_TTL = 7 * 24 * 3600;
 const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
@@ -221,7 +226,9 @@ export function createApp(deps: Deps) {
   }
 
   async function session(request: Request): Promise<Session | null> {
-    return verify<Session>(readCookie(request, SESSION), config.sessionSecret);
+    const s = await verify<Session>(readCookie(request, SESSION), config.sessionSecret);
+    if (s?.sid && (await store.sessionEnded(s.sid))) return null;
+    return s;
   }
 
   async function requireSession(request: Request): Promise<Session> {
@@ -281,7 +288,7 @@ export function createApp(deps: Deps) {
     });
     if (!tokenResponse.ok) throw new Error(`token-${tokenResponse.status}`);
     const tokens = (await tokenResponse.json()) as { access_token?: unknown; id_token?: unknown };
-    const subject = await oidc.subject(tokens.id_token, { clientId: config.clientId, nonce: signIn.nonce });
+    const { subject, sid } = await oidc.identity(tokens.id_token, { clientId: config.clientId, nonce: signIn.nonce });
     if (typeof tokens.access_token !== 'string') throw new Error('access-token-missing');
 
     // The issuer keeps name and email out of the ID token, so they come from userinfo.
@@ -302,6 +309,8 @@ export function createApp(deps: Deps) {
       subject,
       email: info.email_verified === true && typeof info.email === 'string' ? info.email : null,
       name: typeof info.name === 'string' ? info.name : null,
+      sid,
+      idToken: tokens.id_token as string,
     };
   }
 
@@ -321,13 +330,65 @@ export function createApp(deps: Deps) {
       return refused(error, [clear]);
     }
 
-    const user = await store.upsertUser(identity);
+    const { sid, idToken, ...profile } = identity;
+    const user = await store.upsertUser(profile);
     const token = await sign(
-      { uid: user.id, name: user.name, email: user.email } satisfies Session,
+      { uid: user.id, name: user.name, email: user.email, ...(sid ? { sid } : {}) } satisfies Session,
       config.sessionSecret,
       SESSION_TTL,
     );
-    return redirect(signIn.back, [clear, cookie(SESSION, token, '/', SESSION_TTL)]);
+    return redirect(signIn.back, [
+      clear,
+      cookie(SESSION, token, '/', SESSION_TTL),
+      // Sent back only on sign-out, where the issuer needs it as the hint.
+      cookie(ID_TOKEN, idToken, LOGOUT, SESSION_TTL),
+    ]);
+  }
+
+  /** Clears the Versimo cookies and names the issuer address that ends the account session, when there is one. */
+  async function logout(request: Request): Promise<Response> {
+    const hint = readCookie(request, ID_TOKEN);
+    let next: string | null = null;
+    if (hint) {
+      try {
+        const { endSession } = await oidc.endpoints();
+        if (endSession) {
+          const target = new URL(endSession);
+          target.searchParams.set('id_token_hint', hint);
+          target.searchParams.set('client_id', config.clientId);
+          target.searchParams.set('post_logout_redirect_uri', `${config.appOrigin}/app`);
+          next = target.toString();
+        }
+      } catch (error) {
+        logFailure('sign_out', error);
+      }
+    }
+    const res = json({ ok: true, next });
+    res.headers.append('set-cookie', cookie(SESSION, '', '/', 0));
+    res.headers.append('set-cookie', cookie(ID_TOKEN, '', LOGOUT, 0));
+    return res;
+  }
+
+  /** OIDC Back-Channel Logout 1.0: the issuer posts a signed token when an account session ends. */
+  async function backChannelLogout(request: Request): Promise<Response> {
+    const invalid = () => json({ error: 'invalid_request' }, 400);
+    const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+    if (type !== 'application/x-www-form-urlencoded') return invalid();
+    if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
+    const body = await request.text();
+    if (body.length > LOGOUT_BODY_MAX) return invalid();
+    const tokens = new URLSearchParams(body).getAll('logout_token');
+    if (tokens.length !== 1) return invalid();
+    let ended: { sid: string; jti: string };
+    try {
+      ended = await oidc.logoutToken(tokens[0], { clientId: config.clientId });
+    } catch (error) {
+      logFailure('back_channel_logout', error);
+      return invalid();
+    }
+    // The record outlives every session it could refuse.
+    if (!(await store.endSession(ended.sid, ended.jti, SESSION_TTL))) return invalid();
+    return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -885,9 +946,9 @@ export function createApp(deps: Deps) {
     // GitHub signs its webhooks, so this sits before the session and Origin checks.
     if (url.pathname === '/api/github/webhook' && method === 'POST') return githubWebhook(request);
     if (url.pathname === '/api/auth/login' && method === 'GET') return login(url);
-    if (url.pathname === '/api/auth/logout' && method === 'POST') {
-      return json({ ok: true }, 200, { 'set-cookie': cookie(SESSION, '', '/', 0) });
-    }
+    // The issuer signs its logout tokens, so this sits before the session and Origin checks.
+    if (url.pathname === '/api/auth/back-channel-logout' && method === 'POST') return backChannelLogout(request);
+    if (url.pathname === LOGOUT && method === 'POST') return logout(request);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.
       const s = await session(request);

@@ -31,6 +31,7 @@ export class MemoryStore implements Store {
   private modules = new Map<string, Map<string, StoredModule>>();
   private history: (HistoryEntry & { projectId: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
+  private ended = new Map<string, { sid: string; at: number }>();
   private ids = 0;
 
   private id(): string {
@@ -216,6 +217,18 @@ export class MemoryStore implements Store {
       .reverse()
       .slice(0, limit)
       .map(({ projectId: _, ...row }) => row);
+  }
+
+  async endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean> {
+    const cutoff = Date.now() - keepSeconds * 1000;
+    for (const [id, row] of this.ended) if (row.at <= cutoff) this.ended.delete(id);
+    if (this.ended.has(jti)) return false;
+    this.ended.set(jti, { sid, at: Date.now() });
+    return true;
+  }
+
+  async sessionEnded(sid: string): Promise<boolean> {
+    return [...this.ended.values()].some((row) => row.sid === sid);
   }
 }
 
