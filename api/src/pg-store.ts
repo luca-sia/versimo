@@ -253,6 +253,14 @@ export class PgStore implements Store {
     return rows.map(toEntry);
   }
 
+  async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
+    const [row] = await this.sql`
+      select at from history
+      where project_id = ${projectId} and module = ${module} and to_version = ${version} and action <> 'rollout'
+      order by id desc limit 1`;
+    return row ? iso(row.at) : null;
+  }
+
   async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {
     const [row] = await this.sql`
       insert into archive_requests (project_id, requested_by, from_day, to_day, due_at)

@@ -8,6 +8,7 @@ import {
   keyPair,
   MemoryCache,
   ORIGIN,
+  SlowBucket,
   parseMultipart,
   READ_KEY,
   updatesApp,
@@ -70,6 +71,31 @@ describe('update deploy routes', () => {
     assert.equal(full.status, 413);
     assert.match((await full.json()).error, /already stores 8 of its 12/);
     assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('/assets/')).length, 1);
+  });
+
+  it('keeps parallel uploads inside the project quota', async () => {
+    const bucket = new SlowBucket();
+    const { deploy } = await updatesApp({ bucket, maxProjectBytes: 20 });
+    const bodies = ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd', 'eeeeeeeeee', 'ffffffffff'].map(enc);
+    const statuses = await Promise.all(bodies.map(async (b) => (await deploy('PUT', `/assets/${hashOf(b)}`, b)).status));
+    const stored = [...bucket.objects].filter(([k]) => k.includes('/assets/')).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
+    assert.ok(stored <= 20, `stored ${stored}`);
+    assert.equal(statuses.filter((s) => s === 201).length * 10, stored);
+    assert.ok(statuses.every((s) => s === 201 || s === 413));
+    for (const b of bodies) await deploy('PUT', `/assets/${hashOf(b)}`, b);
+    const settled = [...bucket.objects].filter(([k]) => k.includes('/assets/')).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
+    assert.equal(settled, 20);
+  });
+
+  it('counts what is stored, so an upload fits again once assets are gone', async () => {
+    const { deploy, bucket } = await updatesApp({ maxProjectBytes: 20 });
+    const [a, b, c] = ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc'].map(enc);
+    for (const body of [a!, b!]) assert.equal((await deploy('PUT', `/assets/${hashOf(body)}`, body)).status, 201);
+    assert.equal((await deploy('PUT', `/assets/${hashOf(c!)}`, c)).status, 413);
+    const first = [...bucket!.objects.keys()].find((k) => k.endsWith(hashOf(a as Uint8Array)))!;
+    await bucket!.delete(first);
+    assert.equal((await deploy('PUT', `/assets/${hashOf(c!)}`, c)).status, 201);
+    assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('usage')).length, 0);
   });
 
   it('publishes a bundle with the deploy key attribution and answers the same bundle again with 200', async () => {
