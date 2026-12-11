@@ -80,7 +80,7 @@ This is done once, by the owner of the `luca-sia` organisation. The manifest is 
 1. Open `https://github.com/organizations/luca-sia/settings/apps/new` and register the app from the manifest (GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)), or fill in the same values by hand.
 2. Generate a private key and a webhook secret.
    Keep "Request user authorization (OAuth) during installation" on, as the manifest sets it. The API checks with the installer's own token that they can see the installation before it connects a repo.
-3. Generate a client secret too. Save the app id, client id, client secret, private key and webhook secret in 1Password, never in the repository.
+3. Generate a client secret too. Save the app id, client id, client secret, private key and webhook secret in a secret store, never in the repository.
 4. Give them to the API Worker (`api/`): `GITHUB_APP_ID` and `GITHUB_CLIENT_ID` as vars, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET` as secrets. See [api/README.md](../api/README.md).
 
 The webhook and callback URLs in the manifest point at the API Worker on `versimo.dev`: `/api/github/webhook` and `/app/github/callback`.

@@ -27,6 +27,7 @@ import {
   reviewPullRequest,
   type Quality,
 } from './ai.js';
+import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
@@ -591,7 +592,7 @@ export function createApp(deps: Deps) {
       if (!Number.isSafeInteger(phProject) || phProject <= 0) throw new HttpError(400, 'projectId must be the PostHog project number');
       if (apiKey.length < 10 || apiKey.length > 200 || /\s/.test(apiKey)) throw new HttpError(400, 'apiKey must be a PostHog personal API key');
       const link: PosthogLink = { region, projectId: phProject, apiKey };
-      let accepted = false;
+      let accepted: boolean;
       try {
         accepted = await posthog(link, doFetch).check();
       } catch {
@@ -640,7 +641,7 @@ export function createApp(deps: Deps) {
         apiKey = saved;
       } else {
         if (!/^sk-ant-[A-Za-z0-9_-]{20,200}$/.test(given)) throw new HttpError(400, 'apiKey must be an Anthropic API key (sk-ant-...)');
-        let accepted = false;
+        let accepted: boolean;
         try {
           accepted = await checkAnthropicKey(given, doFetch);
         } catch {
@@ -650,6 +651,19 @@ export function createApp(deps: Deps) {
       }
       await store.setAi(s.uid, projectId, { quality, sealedKey: await seal(apiKey, config.sessionSecret, AI_PURPOSE) });
       return json({ ai: { quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  /** Requests for history older than the plan keeps online. Everyone is on the free plan until plans are stored. */
+  async function archiveRequests(s: Session, projectId: string, request: Request): Promise<Response> {
+    const plan: Plan = 'free';
+    const responseHours = RESPONSE_HOURS[plan];
+    if (request.method === 'GET') return json({ requests: await store.listArchiveRequests(projectId), plan, responseHours });
+    if (request.method === 'POST') {
+      const checked = archiveRequest(await body(request), s.uid, plan, new Date());
+      if (typeof checked === 'string') throw new HttpError(400, checked);
+      return json({ request: await store.createArchiveRequest(projectId, checked), plan, responseHours }, 201);
     }
     throw new HttpError(405, 'Method not allowed');
   }
@@ -939,6 +953,7 @@ export function createApp(deps: Deps) {
     if (sub === 'history' && !moduleName && method === 'GET') {
       return json({ history: await store.listHistory(p.id, historyLimit(url)) });
     }
+    if (sub === 'archive-requests' && !moduleName) return archiveRequests(s, p.id, request);
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {
       return aiPatch(s, p.id, moduleName, request);

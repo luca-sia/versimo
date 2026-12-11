@@ -25,6 +25,7 @@ For anything bigger than a small fix, open an issue first so we can agree on the
 5. Run the checks.
 
    ```sh
+   npm run lint
    npm run typecheck
    npm test
    npm run build
