@@ -6645,6 +6645,118 @@
       ]
     },
     {
+      "name": "route path empty",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          },
+          {
+            "path": "",
+            "holder": "home"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "ok": false,
+      "errors": [
+        "routes[4].path"
+      ]
+    },
+    {
+      "name": "route path with a combining mark after the slash",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          },
+          {
+            "path": "/́",
+            "holder": "home"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "ok": false,
+      "errors": [
+        "routes[4].path"
+      ]
+    },
+    {
       "name": "route path not a string",
       "registry": {
         "format": 1,
@@ -8790,6 +8902,154 @@
       },
       "path": "/",
       "expected": null
+    },
+    {
+      "name": "Kelvin sign is not K",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/Kiosk",
+            "holder": "home"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "path": "/Kiosk",
+      "expected": null
+    },
+    {
+      "name": "combining mark after a slash is a segment",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "path": "/orders/́",
+      "expected": {
+        "holder": "order",
+        "params": {
+          "id": "́"
+        }
+      }
+    },
+    {
+      "name": "combining mark after a trailing slash",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "path": "/orders/́/",
+      "expected": {
+        "holder": "order",
+        "params": {
+          "id": "́"
+        }
+      }
     }
   ],
   "registryResolve": [
@@ -10391,7 +10651,7 @@
       ]
     },
     {
-      "name": "unhealthy last not in the app falls back to current",
+      "name": "unhealthy last not in the app never falls back to current",
       "registry": {
         "format": 1,
         "registry": "shop-app",
@@ -10490,17 +10750,143 @@
         {
           "holder": "orders",
           "module": "billing",
-          "version": "2.4.0",
-          "channel": "current",
-          "reason": "FALLBACK",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
           "props": {}
         },
         {
           "holder": "order",
           "module": "billing",
-          "version": "2.4.0",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": "1.0.0",
+          "channel": null,
+          "reason": "PINNED",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "name": "unhealthy last in the app with current also there",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 10,
+          "healthy": false,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": "user-1",
+      "available": {
+        "billing": [
+          "2.3.1",
+          "2.4.0"
+        ],
+        "home-feed": [
+          "1.2.0"
+        ],
+        "help-pages": [
+          "1.0.0"
+        ]
+      },
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": "1.2.0",
           "channel": "current",
-          "reason": "FALLBACK",
+          "reason": "DEFAULT",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": "2.3.1",
+          "channel": "last",
+          "reason": "UNHEALTHY",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": "2.3.1",
+          "channel": "last",
+          "reason": "UNHEALTHY",
           "props": {
             "layout": "detail"
           }

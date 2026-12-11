@@ -194,7 +194,7 @@ function fill(h: RegistryHolder, record: RecordLike | undefined, ctx: RegistryCo
   const r = resolve(record as ModuleRecord, ctx);
   if (inApp(r.version)) return { version: r.version, channel: r.channel, reason: r.reason };
   const fallbacks: [Channel, string | null][] = [
-    ['current', record.current],
+    ...(r.reason === 'UNHEALTHY' ? [] : [['current', record.current] as [Channel, string | null]]),
     ['last', record.last],
   ];
   for (const [channel, version] of fallbacks) {

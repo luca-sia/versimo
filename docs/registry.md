@@ -54,7 +54,7 @@ Swift has `RegistryRecord(json:)`, `matchRoute`, `resolveRegistry` and `validate
 
 A React Native app downloads module bundles through the update server, so it leaves out `available` and gets whatever version the record resolves to.
 
-Swift and Kotlin apps cannot download native code. They ship every version they may need and pass `available`, the versions of each module inside the installed app. When the resolved version is not there, the holder falls back to current, then last, with reason `FALLBACK`. When no version is there, the holder is empty with reason `NOT_IN_APP`, and the app shows its built in screen. A holder whose module has no record is empty with reason `NO_RECORD`.
+Swift and Kotlin apps cannot download native code. They ship every version they may need and pass `available`, the versions of each module inside the installed app. When the resolved version is not there, the holder falls back to current, then last, with reason `FALLBACK`. A record marked unhealthy never falls back to current: only last, else `NOT_IN_APP`. When no version is there, the holder is empty with reason `NOT_IN_APP`, and the app shows its built in screen. A holder whose module has no record is empty with reason `NO_RECORD`.
 
 | Reason | Version comes from |
 | --- | --- |

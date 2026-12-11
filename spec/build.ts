@@ -488,6 +488,8 @@ function registryValidations() {
   add('route not an object', withRoute('/x'));
   add('route unknown key', withRoute({ path: '/x', holder: 'home', title: 'X' }));
   add('route path without a slash', withRoute({ path: 'x', holder: 'home' }));
+  add('route path empty', withRoute({ path: '', holder: 'home' }));
+  add('route path with a combining mark after the slash', withRoute({ path: '/\u0301', holder: 'home' }));
   add('route path not a string', withRoute({ path: 1, holder: 'home' }));
   add('route path with an empty segment', withRoute({ path: '/a//b', holder: 'home' }));
   add('route path with a trailing slash', withRoute({ path: '/a/', holder: 'home' }));
@@ -536,6 +538,9 @@ function registryRoutes() {
   add('two params', '/a/1/b/2', registry({ routes: [{ path: '/a/:x/b/:y', holder: 'home' }] }));
   add('root wildcard', '/any/thing', registry({ routes: [{ path: '/*', holder: 'home' }] }));
   add('no routes', '/', registry({ routes: [] }));
+  add('Kelvin sign is not K', '/\u212Aiosk', registry({ routes: [{ path: '/Kiosk', holder: 'home' }] }));
+  add('combining mark after a slash is a segment', '/orders/\u0301');
+  add('combining mark after a trailing slash', '/orders/\u0301/');
   return cases;
 }
 
@@ -564,7 +569,8 @@ function registryResolves() {
   add('every version in the app', 'user-1', { billing: ['2.3.1', '2.4.0', '2.5.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
   add('next not in the app falls back to current', 'user-1', { billing: ['2.3.1', '2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', rollout: 100 }), ...modules.slice(1)]);
   add('current not in the app falls back to last', null, { billing: ['2.3.1'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
-  add('unhealthy last not in the app falls back to current', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
+  add('unhealthy last not in the app never falls back to current', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
+  add('unhealthy last in the app with current also there', 'user-1', { billing: ['2.3.1', '2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
   add('nothing of the module in the app', 'user-1', { 'home-feed': ['1.2.0'] });
   add('pinned version not in the app', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['0.9.0'] });
   add('empty list for a module', 'user-1', { billing: [], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });

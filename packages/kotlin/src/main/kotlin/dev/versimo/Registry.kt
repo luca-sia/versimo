@@ -197,7 +197,11 @@ private fun fill(h: RegistryHolder, record: ModuleRecord?, userId: String?, avai
     if (record == null) return filled(null, null, FilledReason.NO_RECORD)
     val r = resolve(record, userId)
     if (inApp(r.version)) return filled(r.version, r.channel, FilledReason.valueOf(r.reason.name))
-    for ((channel, version) in listOf(Channel.CURRENT to record.current, Channel.LAST to record.last)) {
+    val fallbacks = listOfNotNull(
+        (Channel.CURRENT to record.current).takeIf { r.reason != Reason.UNHEALTHY },
+        Channel.LAST to record.last,
+    )
+    for ((channel, version) in fallbacks) {
         if (version != null && version != r.version && inApp(version)) return filled(version, channel, FilledReason.FALLBACK)
     }
     return filled(null, null, FilledReason.NOT_IN_APP)

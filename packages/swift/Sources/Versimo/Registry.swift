@@ -121,11 +121,17 @@ private func matches(_ regex: NSRegularExpression, _ v: JSONValue?) -> Bool {
 }
 
 private func segments(_ path: String) -> [String] {
-    path == "/" ? [] : path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    path == "/"
+        ? []
+        : path.unicodeScalars.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map { String(Substring($0)) }
+}
+
+private func scalarsEqual(_ a: String, _ b: String) -> Bool {
+    a.unicodeScalars.elementsEqual(b.unicodeScalars)
 }
 
 private func pathError(_ value: JSONValue?) -> String? {
-    guard case .string(let path)? = value, path.hasPrefix("/") else { return "must start with /" }
+    guard case .string(let path)? = value, path.unicodeScalars.first == "/" else { return "must start with /" }
     if path == "/" { return nil }
     let parts = segments(path)
     var names = Set<String>()
@@ -216,11 +222,10 @@ public func validateRegistry(_ value: JSONValue) -> ValidationResult {
 }
 
 public func matchRoute(_ registry: RegistryRecord, path: String) -> RouteMatch? {
-    var clean = path
-    if let cut = clean.firstIndex(where: { $0 == "?" || $0 == "#" }) { clean = String(clean[..<cut]) }
-    if clean.count > 1 && clean.hasSuffix("/") { clean = String(clean.dropLast()) }
-    guard clean.hasPrefix("/") else { return nil }
-    let parts = segments(clean)
+    var clean = path.unicodeScalars.prefix { $0 != "?" && $0 != "#" }
+    if clean.count > 1 && clean.last == "/" { clean = clean.dropLast() }
+    guard clean.first == "/" else { return nil }
+    let parts = segments(String(Substring(clean)))
     routes: for route in registry.routes {
         let pattern = segments(route.path)
         var params: [String: String] = [:]
@@ -232,7 +237,7 @@ public func matchRoute(_ registry: RegistryRecord, path: String) -> RouteMatch? 
             guard i < parts.count, !parts[i].isEmpty else { continue routes }
             if p.hasPrefix(":") {
                 params[String(p.dropFirst())] = parts[i]
-            } else if p != parts[i] {
+            } else if !scalarsEqual(p, parts[i]) {
                 continue routes
             }
         }
@@ -252,7 +257,9 @@ private func fill(
     guard let record else { return (nil, nil, .noRecord) }
     let r = resolve(record, userId: userId)
     if inApp(r.version) { return (r.version, r.channel, FilledReason(rawValue: r.reason.rawValue) ?? .default) }
-    let fallbacks: [(Channel, String?)] = [(.current, record.current), (.last, record.last)]
+    let fallbacks: [(Channel, String?)] = r.reason == .unhealthy
+        ? [(.last, record.last)]
+        : [(.current, record.current), (.last, record.last)]
     for (channel, version) in fallbacks {
         if let version, version != r.version, inApp(version) { return (version, channel, .fallback) }
     }
