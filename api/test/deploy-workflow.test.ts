@@ -17,7 +17,7 @@ function decideStep(): { cwd: string; paths: string[] } {
   const cwd = /^\s*working-directory:\s*(\S+)/m.exec(step)?.[1] ?? jobDefault;
   const diff = /git diff --quiet HEAD~1 HEAD -- ([^;]+);/.exec(step);
   assert.ok(diff, 'the Decide step compares HEAD~1 with HEAD');
-  return { cwd, paths: diff[1].trim().split(/\s+/) };
+  return { cwd, paths: (diff[1] ?? '').trim().split(/\s+/) };
 }
 
 const repo = mkdtempSync(join(tmpdir(), 'versimo-decide-'));
