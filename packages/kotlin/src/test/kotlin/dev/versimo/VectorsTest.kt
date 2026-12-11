@@ -158,4 +158,67 @@ class VectorsTest {
         assertFailsWith<Json.ParseException> { Json.parse("1 2") }
         assertEquals("\"a\\\"b\\n\"", Json.stringify("a\"b\n"))
     }
+
+    @Test
+    fun registryValidation() {
+        val cases = list("registryValidation")
+        assertEquals(true, cases.size >= 30)
+        for (c in cases) {
+            val name = c["name"] as String
+            val r = validateRegistry(c["registry"])
+            assertEquals(c["ok"], r.ok, name)
+            assertEquals(c["errors"], r.errors.map { it.substringBefore(' ') }, name)
+        }
+    }
+
+    @Test
+    fun registryRoute() {
+        for (c in list("registryRoute")) {
+            val name = c["name"] as String
+            val got = matchRoute(RegistryRecord.fromMap(c["registry"]), c["path"] as String)
+            val e = c["expected"] as Map<String, Any?>?
+            if (e == null) {
+                assertEquals(null, got, name)
+                continue
+            }
+            assertEquals(e["holder"], got?.holder, name)
+            assertEquals(e["params"], got?.params, name)
+        }
+    }
+
+    @Test
+    fun registryResolve() {
+        for (c in list("registryResolve")) {
+            val name = c["name"] as String
+            val got = resolveRegistry(
+                RegistryRecord.fromMap(c["registry"]),
+                (c["modules"] as List<Any?>).map { ModuleRecord.fromMap(it) },
+                c["userId"] as String?,
+                c["available"] as Map<String, List<String>>?,
+            )
+            val want = c["expected"] as List<Map<String, Any?>>
+            assertEquals(want.size, got.size, name)
+            for ((g, e) in got.zip(want)) {
+                assertEquals(e["holder"], g.holder, name)
+                assertEquals(e["module"], g.module, name)
+                assertEquals(e["version"], g.version, name)
+                assertEquals(e["channel"], g.channel?.id, name)
+                assertEquals(e["reason"], g.reason.name, name)
+                assertEquals(e["props"], g.props, name)
+            }
+        }
+    }
+
+    @Test
+    fun registryExampleLoads() {
+        val registry = RegistryRecord.fromJson(File("../../schema/examples/registry.json").readText())
+        assertEquals(listOf("home", "orders", "order", "help"), registry.holders.map { it.holder })
+        assertEquals(mapOf("id" to "7"), matchRoute(registry, "/orders/7")?.params)
+    }
+
+    @Test
+    fun registryRefusesAnInvalidRecord() {
+        val ex = assertFailsWith<VersimoException> { RegistryRecord.fromJson("{\"format\":2}") }
+        assertEquals(ErrorCode.INVALID_RECORD, ex.code)
+    }
 }

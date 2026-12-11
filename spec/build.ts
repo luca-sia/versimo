@@ -12,7 +12,11 @@ import {
   validateRuntimeFile,
   buildRuntimeFile,
   createRuntime,
+  matchRoute,
+  resolveRegistry,
+  validateRegistry,
   VersimoError,
+  type RegistryRecord,
   type ModuleRecord,
   type RuntimeFetchResult,
   type RuntimeFile,
@@ -431,6 +435,149 @@ const runtimeFile = (o: Record<string, unknown> = {}, modules = [runtimeModule()
     ...o,
   }) as RuntimeFile;
 
+const registry = (o: Record<string, unknown> = {}): RegistryRecord =>
+  ({
+    format: 1,
+    registry: 'shop-app',
+    updatedAt: '2026-03-12T09:30:00Z',
+    routes: [
+      { path: '/', holder: 'home' },
+      { path: '/orders', holder: 'orders' },
+      { path: '/orders/:id', holder: 'order' },
+      { path: '/help/*', holder: 'help' },
+    ],
+    holders: [
+      { holder: 'home', module: 'home-feed' },
+      { holder: 'orders', module: 'billing' },
+      { holder: 'order', module: 'billing', props: { layout: 'detail' } },
+      { holder: 'help', module: 'help-pages', version: '1.0.0' },
+    ],
+    ...o,
+  }) as RegistryRecord;
+
+function registryValidations() {
+  const cases: { name: string; registry: unknown; ok: boolean; errors: string[] }[] = [];
+  const add = (name: string, r: unknown) => {
+    const v = validateRegistry(r);
+    cases.push({ name, registry: r, ok: v.ok, errors: v.errors.map(field) });
+  };
+  const without = (key: string) => {
+    const r: Record<string, unknown> = { ...registry() };
+    delete r[key];
+    return r;
+  };
+  const withRoute = (route: unknown) => registry({ routes: [...registry().routes, route] });
+  const withHolder = (holder: unknown) => registry({ holders: [...registry().holders, holder] });
+  add('valid', registry());
+  add('valid with $schema', registry({ $schema: 'x' }));
+  add('valid with no routes', registry({ routes: [] }));
+  add('valid with no holders or routes', registry({ routes: [], holders: [] }));
+  add('not an object', [registry()]);
+  add('null', null);
+  add('unknown key', registry({ extra: 1 }));
+  add('$schema not a string', registry({ $schema: 1 }));
+  add('format 2', registry({ format: 2 }));
+  add('format missing', without('format'));
+  add('registry not a slug', registry({ registry: 'Shop App' }));
+  add('registry missing', without('registry'));
+  add('updatedAt not a date', registry({ updatedAt: 'yesterday' }));
+  add('updatedAt missing a zone', registry({ updatedAt: '2026-03-12T09:30:00' }));
+  add('routes not an array', registry({ routes: {} }));
+  add('holders not an array', registry({ holders: {} }));
+  add('holders not an array and a route', registry({ holders: null, routes: [{ path: '/', holder: 'home' }] }));
+  add('route not an object', withRoute('/x'));
+  add('route unknown key', withRoute({ path: '/x', holder: 'home', title: 'X' }));
+  add('route path without a slash', withRoute({ path: 'x', holder: 'home' }));
+  add('route path empty', withRoute({ path: '', holder: 'home' }));
+  add('route path with a combining mark after the slash', withRoute({ path: '/\u0301', holder: 'home' }));
+  add('route path not a string', withRoute({ path: 1, holder: 'home' }));
+  add('route path with an empty segment', withRoute({ path: '/a//b', holder: 'home' }));
+  add('route path with a trailing slash', withRoute({ path: '/a/', holder: 'home' }));
+  add('route path with a space', withRoute({ path: '/a b', holder: 'home' }));
+  add('route path with a query', withRoute({ path: '/a?b=1', holder: 'home' }));
+  add('route path * not last', withRoute({ path: '/*/a', holder: 'home' }));
+  add('route path same param twice', withRoute({ path: '/a/:id/:id', holder: 'home' }));
+  add('route param starting with a digit', withRoute({ path: '/a/:1d', holder: 'home' }));
+  add('route path repeated', withRoute({ path: '/orders', holder: 'home' }));
+  add('route path the same shape', withRoute({ path: '/orders/:ref', holder: 'home' }));
+  add('route holder unknown', withRoute({ path: '/x', holder: 'cart' }));
+  add('route holder not a slug', withRoute({ path: '/x', holder: 'Cart' }));
+  add('holder not an object', withHolder('cart'));
+  add('holder unknown key', withHolder({ holder: 'cart', module: 'cart', title: 'Cart' }));
+  add('holder name not a slug', withHolder({ holder: 'Cart', module: 'cart' }));
+  add('holder repeated', withHolder({ holder: 'home', module: 'cart' }));
+  add('holder module missing', withHolder({ holder: 'cart' }));
+  add('holder version not semver', withHolder({ holder: 'cart', module: 'cart', version: 'v1' }));
+  add('holder props not an object', withHolder({ holder: 'cart', module: 'cart', props: [1] }));
+  add('many errors in order', { format: 1, registry: 'X', updatedAt: 1, routes: [{ path: 'x', holder: 'y' }], holders: [{ holder: 'y' }] });
+  return cases;
+}
+
+function registryRoutes() {
+  const base = registry();
+  const cases: { name: string; registry: RegistryRecord; path: string; expected: unknown }[] = [];
+  const add = (name: string, path: string, r = base) => cases.push({ name, registry: r, path, expected: matchRoute(r, path) });
+  add('root', '/');
+  add('literal', '/orders');
+  add('literal with a trailing slash', '/orders/');
+  add('param', '/orders/42');
+  add('param is the raw segment', '/orders/a%20b');
+  add('query is ignored', '/orders/42?tab=items');
+  add('fragment is ignored', '/orders#top');
+  add('too many segments', '/orders/42/items');
+  add('empty param segment', '/orders//');
+  add('wildcard with one segment', '/help/billing');
+  add('wildcard with many segments', '/help/billing/refunds');
+  add('wildcard with nothing after it', '/help');
+  add('no route', '/cart');
+  add('case matters', '/Orders');
+  add('no leading slash', 'orders');
+  add('empty path', '');
+  add('first match wins', '/orders/new', registry({ routes: [{ path: '/orders/:id', holder: 'order' }, { path: '/orders/new', holder: 'orders' }] }));
+  add('literal listed first wins', '/orders/new', registry({ routes: [{ path: '/orders/new', holder: 'orders' }, { path: '/orders/:id', holder: 'order' }] }));
+  add('two params', '/a/1/b/2', registry({ routes: [{ path: '/a/:x/b/:y', holder: 'home' }] }));
+  add('root wildcard', '/any/thing', registry({ routes: [{ path: '/*', holder: 'home' }] }));
+  add('no routes', '/', registry({ routes: [] }));
+  add('Kelvin sign is not K', '/\u212Aiosk', registry({ routes: [{ path: '/Kiosk', holder: 'home' }] }));
+  add('combining mark after a slash is a segment', '/orders/\u0301');
+  add('combining mark after a trailing slash', '/orders/\u0301/');
+  return cases;
+}
+
+function registryResolves() {
+  const modules = [
+    record({ module: 'billing' }),
+    record({ module: 'home-feed', last: null, current: '1.2.0', next: null, rollout: 0 }),
+    record({ module: 'help-pages', last: null, current: '1.1.0', next: null, rollout: 0 }),
+  ];
+  const cases: { name: string; registry: RegistryRecord; modules: unknown[]; userId: string | null; available: Record<string, string[]> | null; expected: unknown }[] = [];
+  const add = (name: string, userId: string | null, available: Record<string, string[]> | null = null, mods: ModuleRecord[] = modules, r = registry()) =>
+    cases.push({
+      name,
+      registry: r,
+      modules: mods,
+      userId,
+      available,
+      expected: resolveRegistry(r, mods, { ...(userId === null ? {} : { userId }), ...(available === null ? {} : { available }) }),
+    });
+  for (let i = 0; i < 6; i++) add(`downloaded modules, user-${i}`, `user-${i}`);
+  add('no user', null);
+  add('next reached for everyone', 'user-1', null, [record({ module: 'billing', rollout: 100 }), ...modules.slice(1)]);
+  add('unhealthy falls back to last', 'user-1', null, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
+  add('no record for a module', 'user-1', null, modules.slice(0, 1));
+  add('no records at all', 'user-1', null, []);
+  add('every version in the app', 'user-1', { billing: ['2.3.1', '2.4.0', '2.5.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
+  add('next not in the app falls back to current', 'user-1', { billing: ['2.3.1', '2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', rollout: 100 }), ...modules.slice(1)]);
+  add('current not in the app falls back to last', null, { billing: ['2.3.1'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
+  add('unhealthy last not in the app never falls back to current', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
+  add('unhealthy last in the app with current also there', 'user-1', { billing: ['2.3.1', '2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] }, [record({ module: 'billing', healthy: false }), ...modules.slice(1)]);
+  add('nothing of the module in the app', 'user-1', { 'home-feed': ['1.2.0'] });
+  add('pinned version not in the app', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['0.9.0'] });
+  add('empty list for a module', 'user-1', { billing: [], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
+  add('no holders', 'user-1', null, modules, registry({ holders: [], routes: [] }));
+  return cases;
+}
+
 function runtimeValidations() {
   const cases: { name: string; file: unknown; ok: boolean; errors: string[] }[] = [];
   const add = (name: string, file: unknown) => {
@@ -667,6 +814,10 @@ export async function buildVectors() {
       health:
         'Each case gives the record, checks, observation, a fixed now and an optional by. expected has the record after the check, the verdict and rolledBack, or error is the error code. A missing key in checks or observation means it is not set.',
       runtimeValidation: 'file is a candidate runtime file. errors lists the field named at the start of each error message, in order.',
+      registryValidation: 'registry is a candidate registry record. errors lists the field named at the start of each error message, in order.',
+      registryRoute: 'expected is the holder and params of the first route matching path, or null. A query, a fragment and one trailing slash are ignored. * matches the rest of the path, which may be empty. Params are raw segments, not decoded.',
+      registryResolve:
+        'modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.',
       runtimeBuild: 'modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.',
       runtime:
         'Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage.',
@@ -680,6 +831,9 @@ export async function buildVectors() {
     health: healths(),
     runtimeValidation: runtimeValidations(),
     runtimeBuild: runtimeBuilds(),
+    registryValidation: registryValidations(),
+    registryRoute: registryRoutes(),
+    registryResolve: registryResolves(),
     runtime: await runtimeScenarios(),
   };
 }

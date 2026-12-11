@@ -186,3 +186,70 @@ final class VectorsTests: XCTestCase {
         }
     }
 }
+
+extension VectorsTests {
+    func testRegistryValidation() throws {
+        let cases = try XCTUnwrap(loadVectors()["registryValidation"]).items
+        XCTAssertGreaterThanOrEqual(cases.count, 30)
+        for c in cases {
+            let name = c["name"]?.text ?? ""
+            let r = validateRegistry(try XCTUnwrap(c["registry"]))
+            XCTAssertEqual(r.ok, c["ok"]?.bool, name)
+            let fields = r.errors.map { String($0.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)[0]) }
+            XCTAssertEqual(fields, c["errors"]?.items.compactMap { $0.text }, name)
+        }
+    }
+
+    func testRegistryRoute() throws {
+        for c in try XCTUnwrap(loadVectors()["registryRoute"]).items {
+            let name = c["name"]?.text ?? ""
+            let registry = try RegistryRecord(json: try XCTUnwrap(c["registry"]))
+            let got = matchRoute(registry, path: try XCTUnwrap(c["path"]?.text))
+            guard let e = c["expected"], e != .null else {
+                XCTAssertNil(got, name)
+                continue
+            }
+            var params: [String: String] = [:]
+            if case .object(let p)? = e["params"] { for (k, v) in p { params[k] = v.text } }
+            XCTAssertEqual(got?.holder, e["holder"]?.text, name)
+            XCTAssertEqual(got?.params, params, name)
+        }
+    }
+
+    func testRegistryResolve() throws {
+        for c in try XCTUnwrap(loadVectors()["registryResolve"]).items {
+            let name = c["name"]?.text ?? ""
+            let registry = try RegistryRecord(json: try XCTUnwrap(c["registry"]))
+            let modules = try XCTUnwrap(c["modules"]).items.map { try ModuleRecord(json: $0) }
+            var available: [String: [String]]?
+            if case .object(let a)? = c["available"] { available = a.mapValues { $0.items.compactMap { $0.text } } }
+            let got = resolveRegistry(registry, modules: modules, userId: c["userId"]?.text, available: available)
+            let want = try XCTUnwrap(c["expected"]).items
+            XCTAssertEqual(got.count, want.count, name)
+            for (g, e) in zip(got, want) {
+                XCTAssertEqual(g.holder, e["holder"]?.text, name)
+                XCTAssertEqual(g.module, e["module"]?.text, name)
+                XCTAssertEqual(g.version, e["version"]?.text, name)
+                XCTAssertEqual(g.channel?.rawValue, e["channel"]?.text, name)
+                XCTAssertEqual(g.reason.rawValue, e["reason"]?.text, name)
+                var props: [String: JSONValue] = [:]
+                if case .object(let p)? = e["props"] { props = p }
+                XCTAssertEqual(g.props, props, name)
+            }
+        }
+    }
+
+    func testRegistryExampleLoads() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("../../../../schema/examples/registry.json")
+        let registry = try RegistryRecord(data: try Data(contentsOf: url))
+        XCTAssertEqual(registry.holders.map(\.holder), ["home", "orders", "order", "help"])
+        XCTAssertEqual(matchRoute(registry, path: "/orders/7")?.params, ["id": "7"])
+    }
+
+    func testRegistryRefusesAnInvalidRecord() {
+        XCTAssertThrowsError(try RegistryRecord(json: .object(["format": .number(2)]))) { error in
+            XCTAssertEqual((error as? VersimoError)?.code, .invalidRecord)
+        }
+    }
+}

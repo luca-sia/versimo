@@ -13,6 +13,9 @@ import {
   setRollout,
   validateRecord,
   validateRuntimeFile,
+  matchRoute,
+  resolveRegistry,
+  validateRegistry,
   buildRuntimeFile,
   VersimoError,
   type ModuleRecord,
@@ -111,4 +114,23 @@ test('runtime validation vectors', () => {
 
 test('runtime build vectors', () => {
   for (const c of vectors.runtimeBuild) assert.deepEqual(buildRuntimeFile(c.app, c.modules), c.expected, c.name);
+});
+
+test('registry validation vectors', () => {
+  for (const c of vectors.registryValidation) {
+    const r = validateRegistry(c.registry);
+    assert.equal(r.ok, c.ok, c.name);
+    assert.deepEqual(r.errors.map((e) => e.split(' ')[0]), c.errors, c.name);
+  }
+});
+
+test('registry route vectors', () => {
+  for (const c of vectors.registryRoute) assert.deepEqual(matchRoute(c.registry, c.path), c.expected, c.name);
+});
+
+test('registry resolve vectors', () => {
+  for (const c of vectors.registryResolve) {
+    const ctx = { ...(c.userId === null ? {} : { userId: c.userId }), ...(c.available === null ? {} : { available: c.available }) };
+    assert.deepEqual(resolveRegistry(c.registry, c.modules, ctx), c.expected, c.name);
+  }
 });
