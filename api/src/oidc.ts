@@ -5,6 +5,7 @@ import { fromB64url } from './session.js';
 const TTL = 3600 * 1000;
 const SKEW = 60;
 const LOGOUT_MAX_AGE = 300;
+const KEYS_COOLDOWN = 30 * 1000;
 const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 
 export interface Endpoints {
@@ -58,7 +59,8 @@ function decode(part: string, kind: Kind): Record<string, unknown> {
 /** Keeps what it fetched for an hour, so make one per process and reuse it. */
 export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
   let discovered: { value: Endpoints; until: number } | null = null;
-  let published: { value: Jwk[]; until: number } | null = null;
+  let published: { value: Jwk[]; at: number } | null = null;
+  let keysAskedAt = -Infinity;
 
   async function get(url: string, what: string): Promise<Record<string, unknown>> {
     const res = await doFetch(url, { headers: { accept: 'application/json' } });
@@ -86,7 +88,10 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
     return value;
   }
 
-  /** A key id that is not in the cached set fetches the set again, so a rotated key works at once. */
+  /**
+   * A key id that is not in the cached set fetches the set again, so a rotated key works at once.
+   * Logout tokens come from anyone, so for them that happens at most once per cooldown.
+   */
   async function signingKey(kid: unknown, kind: Kind): Promise<Jwk> {
     const find = (keys: Jwk[]) =>
       keys.find(
@@ -97,10 +102,13 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
           (k.use ?? 'sig') === 'sig' &&
           (k.key_ops?.includes('verify') ?? true),
       );
-    const cached = published && published.until > Date.now() ? find(published.value) : undefined;
+    const age = published ? Date.now() - published.at : Infinity;
+    const cached = published && age < TTL ? find(published.value) : undefined;
     if (cached) return cached;
+    if (kind === 'logout-token' && Date.now() - keysAskedAt < KEYS_COOLDOWN) throw new Error(`${kind}-key`);
+    keysAskedAt = Date.now();
     const body = await get((await endpoints()).jwks, 'jwks');
-    published = { value: Array.isArray(body.keys) ? (body.keys as Jwk[]) : [], until: Date.now() + TTL };
+    published = { value: Array.isArray(body.keys) ? (body.keys as Jwk[]) : [], at: Date.now() };
     const key = find(published.value);
     if (!key) throw new Error(`${kind}-key`);
     return key;

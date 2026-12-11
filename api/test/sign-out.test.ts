@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
@@ -172,6 +172,42 @@ describe('POST /api/auth/back-channel-logout', () => {
       assert.deepEqual(await res.json(), { error: 'invalid_request' });
     }
     assert.equal((await post(app, token)).status, 200);
+  });
+
+  it('fetches the keys at most once in 30 seconds for key ids it does not know', async () => {
+    mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+      const { idp, app } = setUp();
+      const fetches = () => idp.calls.filter((c) => c.url.endsWith('/jwks')).length;
+      for (let i = 0; i < 20; i++) {
+        const res = await post(app, await idp.logoutToken('sid-1', { header: { kid: `unknown-${i}` } }));
+        assert.equal(res.status, 400);
+      }
+      assert.equal(fetches(), 1);
+
+      await idp.rotate();
+      const rotated = await idp.logoutToken();
+      assert.equal((await post(app, rotated)).status, 400);
+      assert.equal(fetches(), 1);
+      mock.timers.tick(31_000);
+      assert.equal((await post(app, await idp.logoutToken())).status, 200);
+      assert.equal(fetches(), 2);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it('waits the same 30 seconds after a key fetch that failed', async () => {
+    const idp = fakeIdp('test-user', 'Test User');
+    let asked = 0;
+    const down: typeof fetch = async (input, init) => {
+      if (!String(input).endsWith('/jwks')) return idp.fetch(input, init);
+      asked++;
+      return new Response('', { status: 503 });
+    };
+    const app = createApp({ store: new MemoryStore(), config, fetch: down });
+    for (let i = 0; i < 5; i++) assert.equal((await post(app, await idp.logoutToken())).status, 400);
+    assert.equal(asked, 1);
   });
 
   it('is a POST only', async () => {
