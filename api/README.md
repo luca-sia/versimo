@@ -29,8 +29,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
 | `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
-| `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first |
-| `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
+| `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first. `?limit=` up to 500, default 50 |
+| `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
 | `GET /api/projects/:id/github/install` | Starts installing the GitHub app for this project. Redirects to GitHub |
 | `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `cancelled`, `denied`, `expired`) |
 | `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see |

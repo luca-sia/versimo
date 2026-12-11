@@ -688,6 +688,10 @@ describe('archive requests', () => {
 
     const list = (await (await call(a, sa, 'GET', path)).json()) as { requests: { id: string }[] };
     assert.deepEqual(list.requests.map((r) => r.id), [made.request.id]);
+    assert.equal((await call(a, sa, 'POST', path, { from: '0000-01-01', to: '2000-01-01' })).status, 400);
+    await call(a, sa, 'POST', path, { from: day(-300), to: day(-250) });
+    const one = (await (await call(a, sa, 'GET', `${path}?limit=1`)).json()) as { requests: { fromDay: string }[] };
+    assert.deepEqual(one.requests.map((r) => r.fromDay), [day(-300)]);
     assert.equal((await call(b, sb, 'GET', path)).status, 404);
     assert.equal((await call(b, sb, 'POST', path, { from: day(-3), to: day(-2) })).status, 404);
     assert.equal((await call(a, sa, 'DELETE', path)).status, 405);

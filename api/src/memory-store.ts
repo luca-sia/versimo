@@ -205,10 +205,11 @@ export class MemoryStore implements Store {
     return row;
   }
 
-  async listArchiveRequests(projectId: string): Promise<ArchiveRequest[]> {
+  async listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]> {
     return this.archive
       .filter((a) => a.projectId === projectId)
       .reverse()
+      .slice(0, limit)
       .map(({ projectId: _, ...row }) => row);
   }
 }
