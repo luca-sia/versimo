@@ -262,11 +262,11 @@ export class PgStore implements Store {
     return toArchiveRequest(row!);
   }
 
-  async listArchiveRequests(projectId: string): Promise<ArchiveRequest[]> {
+  async listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]> {
     const rows = await this.sql`
       select id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day, to_char(to_day, 'YYYY-MM-DD') as to_day,
         created_at, due_at, status from archive_requests
-      where project_id = ${projectId} order by created_at desc, id`;
+      where project_id = ${projectId} order by created_at desc, id limit ${limit}`;
     return rows.map(toArchiveRequest);
   }
 }

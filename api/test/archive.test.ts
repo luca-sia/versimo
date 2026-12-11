@@ -25,4 +25,10 @@ describe('archive requests', () => {
     assert.equal(archiveRequest({ from: day(-1), to: day(1) }, null, 'free', now), 'to cannot be in the future');
     assert.ok(typeof archiveRequest({ from: day(0), to: day(0) }, null, 'free', now) !== 'string');
   });
+
+  it('refuses a range that starts before 2000, which Postgres cannot store as year 0', () => {
+    assert.equal(archiveRequest({ from: '0000-01-01', to: '2000-01-01' }, null, 'free', now), 'from cannot be before 2000-01-01');
+    assert.equal(archiveRequest({ from: '1999-12-31', to: '2000-01-01' }, null, 'free', now), 'from cannot be before 2000-01-01');
+    assert.ok(typeof archiveRequest({ from: '2000-01-01', to: '2000-01-01' }, null, 'free', now) !== 'string');
+  });
 });

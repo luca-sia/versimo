@@ -9,6 +9,9 @@ export const RESPONSE_HOURS: Record<Plan, number> = { free: 30 * 24, pro: 7 * 24
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** The earliest day a request can start on. */
+export const EARLIEST_DAY = '2000-01-01';
+
 const isDay = (value: unknown): value is string =>
   typeof value === 'string' && DAY.test(value) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
 
@@ -22,6 +25,7 @@ export function archiveRequest(
   const { from, to } = input;
   if (!isDay(from) || !isDay(to)) return 'from and to must be days as YYYY-MM-DD';
   if (from > to) return 'from must be on or before to';
+  if (from < EARLIEST_DAY) return `from cannot be before ${EARLIEST_DAY}`;
   if (to > now.toISOString().slice(0, 10)) return 'to cannot be in the future';
   return { requestedBy, fromDay: from, toDay: to, dueAt: new Date(now.getTime() + RESPONSE_HOURS[plan] * HOUR).toISOString() };
 }

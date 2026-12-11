@@ -141,5 +141,5 @@ export interface Store {
   ): Promise<StoredModule | null>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
-  listArchiveRequests(projectId: string): Promise<ArchiveRequest[]>;
+  listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
 }
