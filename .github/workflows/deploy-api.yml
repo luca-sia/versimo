@@ -55,6 +55,7 @@ jobs:
 
       - name: Decide
         id: plan
+        working-directory: .
         run: |
           run=true
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] && git diff --quiet HEAD~1 HEAD -- api src package.json package-lock.json; then
