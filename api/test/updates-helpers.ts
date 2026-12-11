@@ -7,10 +7,10 @@ import { join } from 'node:path';
 
 import { createApp } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
-import type { StoredObject, UpdatesBucket } from '../src/updates.js';
+import type { ListedObject, StoredObject, UpdatesBucket } from '../src/updates.js';
 
 export class MemoryBucket implements UpdatesBucket {
-  readonly objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; contentType?: string }>();
+  readonly objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; contentType?: string; uploaded: Date }>();
   puts = 0;
   gets = 0;
 
@@ -32,8 +32,41 @@ export class MemoryBucket implements UpdatesBucket {
   async put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }) {
     this.puts++;
     const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
-    this.objects.set(key, { bytes, contentType: options?.httpMetadata?.contentType });
+    this.objects.set(key, { bytes, contentType: options?.httpMetadata?.contentType, uploaded: new Date() });
     return {};
+  }
+
+  async delete(key: string) {
+    this.objects.delete(key);
+  }
+
+  async list({ prefix, cursor }: { prefix: string; cursor?: string }) {
+    const all: ListedObject[] = [...this.objects]
+      .filter(([k]) => k.startsWith(prefix))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, o]) => ({ key, size: o.bytes.byteLength, uploaded: o.uploaded }));
+    const rest = cursor ? all.filter((o) => o.key > cursor) : all;
+    const objects = rest.slice(0, 2);
+    return rest.length > 2 ? { objects, truncated: true, cursor: objects[1]!.key } : { objects, truncated: false };
+  }
+}
+
+export class SlowBucket extends MemoryBucket {
+  private readonly wait = () => new Promise((r) => setTimeout(r, 1 + Math.random() * 5));
+
+  override async get(key: string) {
+    await this.wait();
+    return super.get(key);
+  }
+
+  override async put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }) {
+    await this.wait();
+    return super.put(key, value, options);
+  }
+
+  override async list(options: { prefix: string; cursor?: string }) {
+    await this.wait();
+    return super.list(options);
   }
 }
 

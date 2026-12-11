@@ -14,6 +14,14 @@ export interface UpdatesBucket {
   get(key: string): Promise<StoredObject | null>;
   head(key: string): Promise<unknown>;
   put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(key: string): Promise<unknown>;
+  list(options: { prefix: string; cursor?: string }): Promise<{ objects: ListedObject[]; truncated: boolean; cursor?: string }>;
+}
+
+export interface ListedObject {
+  key: string;
+  size: number;
+  uploaded: Date;
 }
 
 /** The part of the Workers cache the asset route uses. */
@@ -102,8 +110,8 @@ export async function stableUuid(...parts: string[]): Promise<string> {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-const assetKey = (projectId: string, hash: string) => `updates/${projectId}/assets/${hash}`;
-const usageKey = (projectId: string) => `updates/${projectId}/usage.json`;
+const assetKey = (projectId: string, hash: string) => `${assetPrefix(projectId)}${hash}`;
+const assetPrefix = (projectId: string) => `updates/${projectId}/assets/`;
 const bundleKey = (projectId: string, module: string, version: string, platform: Platform, runtime: string) =>
   `updates/${projectId}/bundles/${module}/${version}/${platform}/${encodeURIComponent(runtime)}.json`;
 
@@ -253,6 +261,10 @@ const publicBundle = (b: StoredBundle) => ({
   createdAt: b.createdAt,
 });
 
+const sum = (objects: ListedObject[]) => objects.reduce((n, o) => n + o.size, 0);
+
+const notAfter = (a: ListedObject, b: ListedObject) => a.uploaded.getTime() <= b.uploaded.getTime();
+
 export function createUpdates(deps: UpdatesDeps = {}) {
   function bucket(): UpdatesBucket {
     if (!deps.bucket) throw new HttpError(503, 'Updates are not set up');
@@ -276,6 +288,17 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     return json({ missing: unique.filter((_, i) => !found[i]) });
   }
 
+  async function listAssets(projectId: string): Promise<ListedObject[]> {
+    const out: ListedObject[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await bucket().list({ prefix: assetPrefix(projectId), cursor });
+      out.push(...page.objects);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return out;
+  }
+
   /** Stores one asset under its own hash, once. */
   async function putAsset(projectId: string, hash: string, request: Request): Promise<Response> {
     if (!HASH.test(hash)) throw new HttpError(400, 'The asset address is its base64url SHA-256 hash');
@@ -284,12 +307,18 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     if (await b.head(key)) return json({ asset: { hash } });
     const bytes = await readCapped(request, deps.maxAssetBytes ?? MAX_ASSET_BYTES);
     if (base64url(await crypto.subtle.digest('SHA-256', bytes)) !== hash) throw new HttpError(400, 'The bytes do not match the hash');
-    const usage = await b.get(usageKey(projectId));
-    const used = usage ? Number((JSON.parse(await usage.text()) as { bytes?: unknown }).bytes) || 0 : 0;
     const quota = deps.maxProjectBytes ?? MAX_PROJECT_BYTES;
-    if (used + bytes.byteLength > quota) throw new HttpError(413, `This project already stores ${used} of its ${quota} update bytes`);
+    const full = (used: number) => new HttpError(413, `This project already stores ${used} of its ${quota} update bytes`);
+    const before = sum(await listAssets(projectId));
+    if (before + bytes.byteLength > quota) throw full(before);
     await b.put(key, bytes.buffer, { httpMetadata: { contentType: 'application/octet-stream' } });
-    await b.put(usageKey(projectId), JSON.stringify({ bytes: used + bytes.byteLength }), { httpMetadata: { contentType: 'application/json' } });
+    const after = await listAssets(projectId);
+    const mine = after.find((o) => o.key === key);
+    const ahead = mine ? after.filter((o) => notAfter(o, mine)) : after;
+    if (sum(ahead) > quota) {
+      await b.delete(key);
+      throw full(sum(after.filter((o) => o !== mine)));
+    }
     return json({ asset: { hash } }, 201);
   }
 

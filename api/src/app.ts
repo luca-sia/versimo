@@ -548,8 +548,7 @@ export function createApp(deps: Deps) {
     if (kind === 'update-assets') return updates.asset(request, owner.projectId, name);
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === name);
     if (!found) return json({ error: 'Not found' }, 404);
-    const servedSince = async (version: string) =>
-      (await store.listHistory(owner.projectId, 500)).find((h) => h.module === name && h.to === version && h.action !== 'rollout')?.at ?? null;
+    const servedSince = (version: string) => store.servedSince(owner.projectId, name, version);
     return updates.manifest(request, key!, toRecord(found), owner.projectId, servedSince);
   }
 
