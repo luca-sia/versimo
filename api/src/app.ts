@@ -30,12 +30,14 @@ import {
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
+import { HttpError, json, sentEtags } from './http.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { logFailure, type ProductEventName } from './obs.js';
 
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal } from './seal.js';
+import { createUpdates, type UpdatesDeps } from './updates.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -64,6 +66,8 @@ export interface Deps {
   changeSettings?: (projectId: string) => Promise<ChangeSettings>;
   /** A project or release action. The name and the action only. */
   product?: (name: ProductEventName, action?: string) => void;
+  /** The update server bucket, signing key and edge cache. Without a bucket the update routes answer 503. */
+  updates?: UpdatesDeps;
 }
 
 interface Session {
@@ -130,21 +134,6 @@ interface GithubState {
   uid: string;
   project: string;
 }
-
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
-  });
 
 const redirect = (location: string, cookies: string[] = []) => {
   const headers = new Headers({ location, 'cache-control': 'no-store' });
@@ -218,6 +207,7 @@ export function createApp(deps: Deps) {
   const { store, config } = deps;
   const doFetch = deps.fetch ?? fetch;
   const changeSettings = deps.changeSettings ?? (async () => NO_CHANGE_RULES);
+  const updates = createUpdates(deps.updates);
 
   async function checkChange(projectId: string, input: object): Promise<void> {
     const missing = missingChangeFields(await changeSettings(projectId), input);
@@ -489,6 +479,15 @@ export function createApp(deps: Deps) {
     if (collection === 'settings' && !moduleName && request.method === 'GET') {
       return json({ changeRequest: await changeSettings(owner.projectId) });
     }
+    if (collection === 'assets' && moduleName && !action) {
+      if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
+      if (request.method === 'PUT') return updates.putAsset(owner.projectId, moduleName, request);
+    }
+    if (collection === 'bundles' && moduleName && !action && request.method === 'POST') {
+      const input = await body(request);
+      await checkChange(owner.projectId, input);
+      return updates.publishBundle(owner.projectId, await store.listModules(owner.projectId), moduleName, input, actorOf(actor));
+    }
     if (collection !== 'modules' || extra) throw new HttpError(404, 'Not found');
     if (!moduleName && request.method === 'GET') return json({ modules: await store.listModules(owner.projectId) });
     if (!moduleName && request.method === 'POST') return createModule(actor, owner.projectId, request);
@@ -537,9 +536,20 @@ export function createApp(deps: Deps) {
     const appId = (await sha256(owner.projectId)).slice(0, 16);
     const body = JSON.stringify(buildRuntimeFile(appId, await store.listModules(owner.projectId)));
     const headers = { ...RUNTIME_CORS, etag: `"${await sha256(body)}"`, 'cache-control': 'public, max-age=15' };
-    const sent = (request.headers.get('if-none-match') ?? '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+    const sent = sentEtags(request);
     if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
     return new Response(body, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
+  }
+
+  /** The expo-updates manifest of one module, or one of its assets, for an app holding the read key. */
+  async function publicUpdate(request: Request, kind: string, key: string | undefined, name: string): Promise<Response> {
+    const owner = isKey('read', key) ? await store.projectForKey('read', await sha256(key)) : null;
+    if (!owner) return json({ error: 'Not found' }, 404);
+    if (kind === 'update-assets') return updates.asset(request, owner.projectId, name);
+    const found = (await store.listModules(owner.projectId)).find((m) => m.module === name);
+    if (!found) return json({ error: 'Not found' }, 404);
+    const servedSince = (version: string) => store.servedSince(owner.projectId, name, version);
+    return updates.manifest(request, key!, toRecord(found), owner.projectId, servedSince);
   }
 
   /** A status badge for a README. Same read key as the records. Unknown keys and modules get a grey badge, not an error. */
@@ -901,6 +911,10 @@ export function createApp(deps: Deps) {
         logFailure('runtime', error);
         return json({ error: 'Something went wrong' }, 500, RUNTIME_CORS);
       }
+    }
+
+    if (parts[0] === 'api' && (parts[1] === 'updates' || parts[1] === 'update-assets') && parts.length === 4 && method === 'GET') {
+      return publicUpdate(request, parts[1], parts[2], parts[3]!);
     }
 
     if (parts[0] === 'api' && parts[1] === 'deploy') return deploy(request, parts);

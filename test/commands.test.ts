@@ -131,6 +131,7 @@ test('describes every command the same way for the CLI and the MCP', () => {
       'rollout <module> <share>',
       'promote <module>',
       'rollback <module>',
+      'publish-bundle <module> <version> --platform <platform> --runtime-version <runtime-version> [--dir <dir>]',
       'history [--limit n]',
       'affected [map] [--all]',
     ],

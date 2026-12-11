@@ -7,6 +7,15 @@ export {
   type AffectedResult,
 } from './affected.js';
 export { bucketFor } from './bucket.js';
+export {
+  contentTypeFor,
+  hashBytes,
+  readExport,
+  type BundleFile,
+  type BundlePlatform,
+  type ExportBundle,
+  type ExportFile,
+} from './bundle.js';
 export { resolve, resolveVersion } from './resolve.js';
 export { draftNext, promote, rollback, setRollout } from './transitions.js';
 export { validateRecord, type ValidationResult } from './validate.js';
@@ -36,7 +45,9 @@ export {
   type DeployClient,
   type DeployClientOptions,
   type DeployHistoryEntry,
+  type BundleInput,
   type DeployModule,
+  type PublishedBundle,
 } from './deploy.js';
 export { type ChangeField, type ChangeFields, type ChangeSettings } from './change.js';
 export { COMMANDS, runCommand, type Command, type CommandContext, type CommandParam } from './commands.js';

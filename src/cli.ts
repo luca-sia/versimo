@@ -2,7 +2,7 @@
 import type { AffectedResult } from './affected.js';
 import { COMMANDS, findCommand, parseArgs, runCommand, usageLine } from './commands.js';
 import { createDeployClient } from './deploy.js';
-import { lines, proc, readFile } from './node-io.js';
+import { lines, proc, readBytes, readFile } from './node-io.js';
 import { validateRuntimeFile } from './runtime-file.js';
 import { httpRuntimeSource, runtimeUrl } from './runtime.js';
 
@@ -47,6 +47,7 @@ async function main(args: string[]): Promise<number> {
         return createDeployClient({ key, base: proc.env.VERSIMO_BASE, actor: { kind: 'cli' } });
       },
       readFile,
+      readBytes,
     },
     name,
     input,

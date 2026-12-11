@@ -57,7 +57,7 @@ test('serves the tools over stdio and runs a rollout and a rollback as the MCP c
   const tools = await ask('tools/list');
   assert.deepEqual(
     tools.result.tools.map((x: { name: string }) => x.name),
-    ['list', 'create', 'draft', 'rollout', 'promote', 'rollback', 'history', 'affected'],
+    ['list', 'create', 'draft', 'rollout', 'promote', 'rollback', 'publish-bundle', 'history', 'affected'],
   );
 
   const refused = await ask('tools/call', { name: 'rollout', arguments: { module: 'app', share: 10 } });

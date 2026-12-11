@@ -199,6 +199,11 @@ export class MemoryStore implements Store {
       .map(({ projectId: _, ...entry }) => entry);
   }
 
+  async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
+    const found = this.history.filter((h) => h.projectId === projectId && h.module === module && h.to === version && h.action !== 'rollout');
+    return found.at(-1)?.at ?? null;
+  }
+
   async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {
     const row = { ...request, id: this.id(), createdAt: new Date().toISOString(), status: 'open' as const };
     this.archive.push({ ...row, projectId });

@@ -1,3 +1,4 @@
+import type { BundleFile, BundlePlatform } from './bundle.js';
 import { changeFields, NO_CHANGE_RULES, type ChangeFields, type ChangeSettings } from './change.js';
 import { VersimoError } from './types.js';
 
@@ -21,6 +22,24 @@ export interface DeployHistoryEntry {
   byUser: string | null;
   actor: 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
   client: string | null;
+}
+
+export interface PublishedBundle {
+  id: string;
+  module: string;
+  version: string;
+  platform: BundlePlatform;
+  runtimeVersion: string;
+  createdAt: string;
+}
+
+export interface BundleInput {
+  version: string;
+  platform: BundlePlatform;
+  runtimeVersion: string;
+  launchAsset: BundleFile;
+  assets: BundleFile[];
+  metadata?: Record<string, string>;
 }
 
 export interface DeployActor {
@@ -51,6 +70,11 @@ export interface DeployClient {
   history(limit?: number): Promise<DeployHistoryEntry[]>;
   /** The change request fields the project needs on every change. */
   settings(): Promise<ChangeSettings>;
+  /** The asset hashes the project has not uploaded yet, at most 2000 per call. */
+  missingAssets(hashes: string[]): Promise<string[]>;
+  uploadAsset(hash: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): Promise<void>;
+  /** Records a module version's update bundle once its assets are uploaded. */
+  publishBundle(module: string, bundle: BundleInput, change?: ChangeFields): Promise<PublishedBundle>;
 }
 
 /** Changes a versimo.dev project's modules from CI, with its deploy key. */
@@ -60,12 +84,18 @@ export function createDeployClient(options: DeployClientOptions): DeployClient {
   if (options.actor) headers['x-versimo-actor'] = options.actor.kind;
   if (options.actor?.client) headers['x-versimo-client'] = options.actor.client;
 
-  async function call(method: 'GET' | 'POST', path: string, body?: object, missing?: object): Promise<Record<string, unknown>> {
+  async function call(
+    method: 'GET' | 'POST' | 'PUT',
+    path: string,
+    body?: object,
+    missing?: object,
+    raw?: { bytes: Uint8Array<ArrayBuffer>; contentType: string },
+  ): Promise<Record<string, unknown>> {
     const f = options.fetch ?? globalThis.fetch;
     const res = await f(base + path, {
       method,
-      headers,
-      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      headers: raw ? { ...headers, 'content-type': raw.contentType } : headers,
+      body: raw ? raw.bytes : method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
     });
     if (res.status === 404 && missing) return missing as Record<string, unknown>;
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -90,5 +120,11 @@ export function createDeployClient(options: DeployClientOptions): DeployClient {
     history: async (limit = 50) => (await call('GET', `/history?limit=${limit}`)).history as DeployHistoryEntry[],
     settings: async () =>
       (await call('GET', '/settings', undefined, { changeRequest: NO_CHANGE_RULES })).changeRequest as ChangeSettings,
+    missingAssets: async (hashes) => (await call('POST', '/assets/missing', { hashes })).missing as string[],
+    uploadAsset: async (hash, bytes, contentType) => {
+      await call('PUT', `/assets/${encodeURIComponent(hash)}`, undefined, undefined, { bytes, contentType });
+    },
+    publishBundle: async (module, bundle, change = {}) =>
+      (await call('POST', `/bundles/${encodeURIComponent(module)}`, { ...bundle, ...changeFields(change) })).bundle as PublishedBundle,
   };
 }

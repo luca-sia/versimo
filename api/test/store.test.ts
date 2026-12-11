@@ -188,6 +188,24 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => [h.by, h.byUser, h.actor]), [['GitHub', null, 'github']]);
     });
 
+    it('finds when a version last became a channel, ignoring rollout steps', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('served'));
+      const p = await store.createProject(u.id, 'Shop');
+      const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+      await store.createModule(p.id, billing, { ...entry('create', '1.0.0'), at: at(4000) }, app(u.id));
+      const step = (action: AuditEntry['action'], to: string, ago: number) =>
+        store.updateModule(p.id, 'billing', (m) => ({ record: m, entries: [{ ...entry(action, to), at: at(ago) }] }), app(u.id));
+      await step('draft', '1.1.0', 3000);
+      await step('rollout', '1.1.0', 2000);
+      await step('promote', '1.0.0', 1000);
+      const history = await store.listHistory(p.id, 10);
+      assert.equal(await store.servedSince(p.id, 'billing', '1.1.0'), history.find((h) => h.action === 'draft')!.at);
+      assert.equal(await store.servedSince(p.id, 'billing', '1.0.0'), history.find((h) => h.action === 'promote')!.at);
+      assert.equal(await store.servedSince(p.id, 'billing', '9.9.9'), null);
+      assert.equal(await store.servedSince(p.id, 'search', '1.0.0'), null);
+    });
+
     it('records the MCP client that made a change with the deploy key', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mcp-mod'));
