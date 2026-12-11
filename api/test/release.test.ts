@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
-import { next, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
+import { next, nextPatch, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
 function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean } = {}) {
@@ -173,5 +173,15 @@ describe('API release through Versimo', () => {
     await status(t.deps);
     assert.match(t.lines[0]!, /current 1\.0\.0, next - at 0%/);
     assert.match(t.lines[1]!, /cf-untagged at 100%/);
+  });
+
+  it('picks one patch above current, or above a draft next, for next patch', async () => {
+    assert.equal(nextPatch({ current: '1.0.0', next: null }), '1.0.1');
+    assert.equal(nextPatch({ current: '1.0.0', next: '1.0.4' }), '1.0.5');
+    assert.equal(nextPatch({ current: '1.2.0', next: '1.0.4' }), '1.2.1');
+    assert.equal(nextPatch({ current: '2.0.0-rc.1', next: null }), '2.0.0');
+    const t = setup();
+    await next(t.deps, 'patch');
+    assert.equal(t.rec().next, '1.0.1');
   });
 });

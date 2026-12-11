@@ -146,6 +146,23 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 - The version live before this flow has no tag. The first release finds it from the live split. Rolling back past it is a manual `npx wrangler rollback`.
 - Before the first release, create the module once: `npx versimo create api 1.0.0`.
 
+## Deploying from CI
+
+`.github/workflows/deploy-api.yml` runs after CI passes on a push to main, when the merge touched the API. It runs `npm run migrate`, then `npm run release -- next patch` and `npm run release -- promote`, so a failed promote returns traffic to current. It only runs:
+
+- in `luca-sia/versimo` on main, never for a fork or a pull request
+- on the private runners labelled `versimo-deploy` (one per CI box, in their own runner group), never on GitHub's runners
+- in the protected environment `production`, which only main can use
+- while the repository variable `VERSIMO_AUTO_DEPLOY` is `on`. A manual run (Actions, Deploy API) works either way and does `status`, `deploy` or `rollback`, and is a dry run unless you untick it.
+
+Secrets are read at run time from the 1Password item named by the environment variable `VERSIMO_OP_ITEM` (vault/item), through a service account that sees only that vault. The repo holds only the service account token, as an environment secret. The Cloudflare token can only edit Workers scripts. Migrations log in as `versimo_migrate`, which can only connect to the `versimo` database from the server itself and acts as `versimo_app`. The runner reaches it through an SSH tunnel to a login that can only forward that one port, from the CI boxes' address.
+
+    npm run migrate -- --dry-run                           # what would run
+    npm run migrate                                        # each new file once, recorded in versimo_migrations
+    npm run migrate -- --baseline 0006_history_actor.sql   # record a hand-migrated database, run nothing
+
+A migration file is never edited once applied: the run stops if a recorded file has changed. Add a new one instead.
+
 ## First deploy
 
 1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
