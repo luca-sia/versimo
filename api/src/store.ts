@@ -143,4 +143,10 @@ export interface Store {
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
+  /**
+   * Records that the account session ended, once per logout token id, and drops records older than
+   * keepSeconds. False when that token id was already recorded.
+   */
+  endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean>;
+  sessionEnded(sid: string): Promise<boolean>;
 }

@@ -277,6 +277,18 @@ export class PgStore implements Store {
       where project_id = ${projectId} order by created_at desc, id limit ${limit}`;
     return rows.map(toArchiveRequest);
   }
+
+  async endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean> {
+    await this.sql`delete from ended_sessions where ended_at <= now() - make_interval(secs => ${keepSeconds})`;
+    const rows = await this.sql`
+      insert into ended_sessions (jti, sid) values (${jti}, ${sid}) on conflict (jti) do nothing returning jti`;
+    return rows.length === 1;
+  }
+
+  async sessionEnded(sid: string): Promise<boolean> {
+    const rows = await this.sql`select 1 from ended_sessions where sid = ${sid} limit 1`;
+    return rows.length === 1;
+  }
 }
 
 async function insertEntries(tx: postgres.TransactionSql, projectId: string, entries: AuditEntry[], actor: Actor) {
