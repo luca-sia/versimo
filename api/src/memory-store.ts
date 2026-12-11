@@ -1,12 +1,14 @@
 import type {
   Actor,
   AiStored,
+  ArchiveRequest,
   AuditEntry,
   GithubLink,
   HistoryEntry,
   Identity,
   KeyKind,
   KeyOwner,
+  NewArchiveRequest,
   PosthogStored,
   Project,
   Store,
@@ -28,6 +30,7 @@ export class MemoryStore implements Store {
   private projects = new Map<string, ProjectRow>();
   private modules = new Map<string, Map<string, StoredModule>>();
   private history: (HistoryEntry & { projectId: string })[] = [];
+  private archive: (ArchiveRequest & { projectId: string })[] = [];
   private ids = 0;
 
   private id(): string {
@@ -74,6 +77,7 @@ export class MemoryStore implements Store {
     this.projects.delete(projectId);
     this.modules.delete(projectId);
     this.history = this.history.filter((h) => h.projectId !== projectId);
+    this.archive = this.archive.filter((a) => a.projectId !== projectId);
     return true;
   }
 
@@ -193,6 +197,19 @@ export class MemoryStore implements Store {
       .slice(-limit)
       .reverse()
       .map(({ projectId: _, ...entry }) => entry);
+  }
+
+  async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {
+    const row = { ...request, id: this.id(), createdAt: new Date().toISOString(), status: 'open' as const };
+    this.archive.push({ ...row, projectId });
+    return row;
+  }
+
+  async listArchiveRequests(projectId: string): Promise<ArchiveRequest[]> {
+    return this.archive
+      .filter((a) => a.projectId === projectId)
+      .reverse()
+      .map(({ projectId: _, ...row }) => row);
   }
 }
 

@@ -45,6 +45,20 @@ export interface HistoryEntry extends AuditEntry {
   client: string | null;
 }
 
+/** A request for history older than the plan keeps online. Days are YYYY-MM-DD. */
+export interface NewArchiveRequest {
+  requestedBy: string | null;
+  fromDay: string;
+  toDay: string;
+  dueAt: string;
+}
+
+export interface ArchiveRequest extends NewArchiveRequest {
+  id: string;
+  createdAt: string;
+  status: 'open' | 'done';
+}
+
 /** The repository a project is connected to through the GitHub app. */
 export interface GithubLink {
   installationId: number;
@@ -126,4 +140,6 @@ export interface Store {
     actor: Actor,
   ): Promise<StoredModule | null>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
+  createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
+  listArchiveRequests(projectId: string): Promise<ArchiveRequest[]>;
 }

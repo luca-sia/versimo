@@ -223,6 +223,28 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.listModules(p.id), []);
       assert.deepEqual(await store.listHistory(p.id, 10), []);
     });
+
+    it('keeps archive requests per project, newest first, and drops them with the project', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('archive'));
+      const p = await store.createProject(u.id, 'Shop');
+      const other = await store.createProject(u.id, 'Other');
+      const first = await store.createArchiveRequest(p.id, {
+        requestedBy: u.id,
+        fromDay: '2025-01-01',
+        toDay: '2025-03-31',
+        dueAt: '2026-11-25T10:00:00.000Z',
+      });
+      assert.deepEqual(
+        [first.requestedBy, first.fromDay, first.toDay, first.dueAt, first.status],
+        [u.id, '2025-01-01', '2025-03-31', '2026-11-25T10:00:00.000Z', 'open'],
+      );
+      const second = await store.createArchiveRequest(p.id, { ...first, fromDay: '2025-04-01', toDay: '2025-04-01' });
+      assert.deepEqual((await store.listArchiveRequests(p.id)).map((r) => r.id), [second.id, first.id]);
+      assert.deepEqual(await store.listArchiveRequests(other.id), []);
+      await store.deleteProject(u.id, p.id);
+      assert.deepEqual(await store.listArchiveRequests(p.id), []);
+    });
   });
 }
 
@@ -235,7 +257,7 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();

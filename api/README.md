@@ -29,6 +29,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
 | `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
+| `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first |
+| `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
 | `GET /api/projects/:id/github/install` | Starts installing the GitHub app for this project. Redirects to GitHub |
 | `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `cancelled`, `denied`, `expired`) |
 | `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see |
@@ -114,7 +116,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done.
 
 ## Tests
 
@@ -155,6 +157,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0004_deploy_key.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
