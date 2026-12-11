@@ -1,0 +1,137 @@
+name: Deploy API
+
+# After CI passes on a push to main: migrations, then next, then promote, on the private
+# deploy runners only. Secrets come from 1Password at run time through a service account
+# that sees one vault. Setup and rollback: api/README.md, Deploying from CI.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to run
+        type: choice
+        options: [status, deploy, rollback]
+        default: status
+      dry_run:
+        description: Show pending migrations and the release state, change nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: versimo-api-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.repository == 'luca-sia/versimo' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.VERSIMO_AUTO_DEPLOY == 'on' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == 'luca-sia/versimo'))
+    runs-on: [self-hosted, linux, versimo-deploy]
+    environment: production
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: api
+    env:
+      ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'deploy' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide
+        id: plan
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && git diff --quiet HEAD~1 HEAD -- api src package.json package-lock.json; then
+            run=false
+            echo "No change to the API in this merge, nothing to deploy."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.plan.outputs.run == 'true'
+        with:
+          node-version: 22
+
+      - if: steps.plan.outputs.run == 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Read secrets
+        id: op
+        if: steps.plan.outputs.run == 'true'
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CLOUDFLARE_API_TOKEN: op://versimo-ci/versimo-ci-deploy/cloudflare_api_token
+          VERSIMO_DEPLOY_KEY: op://versimo-ci/versimo-ci-deploy/versimo_deploy_key
+          MIGRATE_PASSWORD: op://versimo-ci/versimo-ci-deploy/migrate_password
+          TUNNEL_KEY: op://versimo-ci/versimo-ci-deploy/tunnel_ssh_key
+
+      - name: Open the database tunnel
+        if: steps.plan.outputs.run == 'true' && env.ACTION == 'deploy'
+        env:
+          TUNNEL_KEY: ${{ steps.op.outputs.TUNNEL_KEY }}
+          DB_SSH_HOST: ${{ vars.VERSIMO_DB_SSH_HOST }}
+          DB_SSH_USER: ${{ vars.VERSIMO_DB_SSH_USER }}
+          DB_KNOWN_HOSTS: ${{ vars.VERSIMO_DB_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          dir="$RUNNER_TEMP/tunnel"
+          mkdir -p "$dir"
+          printf '%s' "$TUNNEL_KEY" | base64 -d > "$dir/key"
+          printf '%s\n' "$DB_KNOWN_HOSTS" > "$dir/known_hosts"
+          ssh -f -N -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ControlMaster=yes \
+            -o ControlPath="$dir/ctl" -i "$dir/key" \
+            -L 127.0.0.1:15432:127.0.0.1:5432 "$DB_SSH_USER@$DB_SSH_HOST"
+          rm -f "$dir/key"
+
+      - name: Migrate
+        if: steps.plan.outputs.run == 'true' && env.ACTION == 'deploy'
+        env:
+          MIGRATE_PASSWORD: ${{ steps.op.outputs.MIGRATE_PASSWORD }}
+          MIGRATE_SET_ROLE: versimo_app
+        run: |
+          export DATABASE_URL="postgres://versimo_migrate:${MIGRATE_PASSWORD}@127.0.0.1:15432/versimo"
+          if [ "$DRY_RUN" = true ]; then npm run migrate -- --dry-run; else npm run migrate; fi
+
+      - name: Close the database tunnel
+        if: always() && steps.plan.outputs.run == 'true' && env.ACTION == 'deploy'
+        run: |
+          dir="$RUNNER_TEMP/tunnel"
+          [ -S "$dir/ctl" ] && ssh -o ControlPath="$dir/ctl" -O exit tunnel 2>/dev/null || true
+          rm -rf "$dir"
+
+      - name: Release
+        if: steps.plan.outputs.run == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.op.outputs.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          VERSIMO_DEPLOY_KEY: ${{ steps.op.outputs.VERSIMO_DEPLOY_KEY }}
+        run: |
+          npm run release -- status
+          [ "$DRY_RUN" = true ] && exit 0
+          case "$ACTION" in
+            deploy)
+              npm run release -- next patch
+              npm run release -- promote
+              ;;
+            rollback) npm run release -- rollback ;;
+          esac
+          npm run release -- status
