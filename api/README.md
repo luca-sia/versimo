@@ -153,7 +153,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 - in the protected environment `production`, which only main can use
 - while the repository variable `VERSIMO_AUTO_DEPLOY` is `on`. A manual run (Actions, Deploy API) works either way and does `status`, `deploy` or `rollback`, and is a dry run unless you untick it.
 
-Secrets are read at run time from the 1Password vault `versimo-ci`, item `versimo-ci-deploy`, through a service account that sees only that vault. The repo holds only the service account token, as an environment secret. The Cloudflare token can only edit Workers scripts. Migrations log in as `versimo_migrate`, which can only connect to the `versimo` database from the server itself and acts as `versimo_app`. The runner reaches it through an SSH tunnel to a login that can only forward that one port, from the CI boxes' address.
+Secrets are read at run time from the 1Password item named by the environment variable `VERSIMO_OP_ITEM` (vault/item), through a service account that sees only that vault. The repo holds only the service account token, as an environment secret. The Cloudflare token can only edit Workers scripts. Migrations log in as `versimo_migrate`, which can only connect to the `versimo` database from the server itself and acts as `versimo_app`. The runner reaches it through an SSH tunnel to a login that can only forward that one port, from the CI boxes' address.
 
     npm run migrate -- --dry-run                           # what would run
     npm run migrate                                        # each new file once, recorded in versimo_migrations

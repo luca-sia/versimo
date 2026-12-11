@@ -77,10 +77,10 @@ jobs:
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CLOUDFLARE_API_TOKEN: op://versimo-ci/versimo-ci-deploy/cloudflare_api_token
-          VERSIMO_DEPLOY_KEY: op://versimo-ci/versimo-ci-deploy/versimo_deploy_key
-          MIGRATE_PASSWORD: op://versimo-ci/versimo-ci-deploy/migrate_password
-          TUNNEL_KEY: op://versimo-ci/versimo-ci-deploy/tunnel_ssh_key
+          CLOUDFLARE_API_TOKEN: op://${{ vars.VERSIMO_OP_ITEM }}/cloudflare_api_token
+          VERSIMO_DEPLOY_KEY: op://${{ vars.VERSIMO_OP_ITEM }}/versimo_deploy_key
+          MIGRATE_PASSWORD: op://${{ vars.VERSIMO_OP_ITEM }}/migrate_password
+          TUNNEL_KEY: op://${{ vars.VERSIMO_OP_ITEM }}/tunnel_ssh_key
 
       - name: Open the database tunnel
         if: steps.plan.outputs.run == 'true' && env.ACTION == 'deploy'
