@@ -60,3 +60,5 @@ Versions follow [semver 2.0](https://semver.org). A leading `v` is not allowed.
 ## Where records live
 
 Anywhere you can read JSON. A file on a CDN, a row in a database, a config service or a feature flag payload. See [usage](usage.md) for examples.
+
+A registry record, which maps the holders and routes of an app to modules, is described in [registry](registry.md).

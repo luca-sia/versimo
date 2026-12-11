@@ -1,0 +1,18 @@
+{
+  "$schema": "https://versimo.dev/schema/registry-record.schema.json",
+  "format": 1,
+  "registry": "shop-app",
+  "updatedAt": "2026-03-12T09:30:00Z",
+  "routes": [
+    { "path": "/", "holder": "home" },
+    { "path": "/orders", "holder": "orders" },
+    { "path": "/orders/:id", "holder": "order" },
+    { "path": "/help/*", "holder": "help" }
+  ],
+  "holders": [
+    { "holder": "home", "module": "home-feed" },
+    { "holder": "orders", "module": "billing" },
+    { "holder": "order", "module": "billing", "props": { "layout": "detail" } },
+    { "holder": "help", "module": "help-pages", "version": "1.0.0" }
+  ]
+}

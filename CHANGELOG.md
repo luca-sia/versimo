@@ -2,6 +2,10 @@
 
 All notable changes are listed here. This project follows [semver](https://semver.org).
 
+## Unreleased
+
+- Registry records: one record per app names its routes and the holders (screens and slots) behind them, and which module fills each holder. `matchRoute` finds the holder for a path and `resolveRegistry` says which module and version fills each holder for a user. Native apps pass `available` and fall back to a version they ship. TypeScript, Swift and Kotlin pass the same vectors. See [docs/registry.md](docs/registry.md)
+
 ## 0.5.0
 
 - One runtime file per app. `createRuntime({ key })` loads every module from `/api/runtime/<read key>.json` and serves evaluations from memory

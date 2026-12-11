@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://versimo.dev/schema/registry-record.schema.json",
+  "title": "Versimo registry record",
+  "description": "Which module fills each holder of an app, and which route opens which holder. Module versions come from the module records unless a holder fixes one.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "registry", "updatedAt", "routes", "holders"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "description": "Version of this record shape.", "const": 1 },
+    "registry": {
+      "description": "Lower-case slug naming the registry, usually the app.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "updatedAt": { "description": "Time of the last change.", "type": "string", "format": "date-time" },
+    "routes": {
+      "description": "Checked in order. The first route matching a path opens its holder. Route paths must differ in shape, so /a/:x and /a/:y clash.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "holder"],
+        "properties": {
+          "path": {
+            "description": "/ alone, or literal segments, :name segments and an optional final * that matches the rest.",
+            "type": "string",
+            "pattern": "^/$|^(?:/(?:[A-Za-z0-9._~-]+|:[A-Za-z][A-Za-z0-9_]*))*(?:/\\*)?$"
+          },
+          "holder": { "description": "One of holders.", "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+        }
+      }
+    },
+    "holders": {
+      "description": "The places in the app a module can fill, such as a screen or a slot on a screen. Holder names are unique.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["holder", "module"],
+        "properties": {
+          "holder": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+          "module": { "description": "The module record that gives the version.", "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+          "version": {
+            "description": "Fixes the version for every user instead of reading the module record.",
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+          },
+          "props": { "description": "Settings handed to the module as is.", "type": "object" }
+        }
+      }
+    }
+  }
+}

@@ -17,6 +17,19 @@ export {
   type ExportFile,
 } from './bundle.js';
 export { resolve, resolveVersion } from './resolve.js';
+export {
+  matchRoute,
+  REGISTRY_FORMAT,
+  resolveRegistry,
+  validateRegistry,
+  type FilledHolder,
+  type FilledReason,
+  type RegistryContext,
+  type RegistryHolder,
+  type RegistryRecord,
+  type RegistryRoute,
+  type RouteMatch,
+} from './registry.js';
 export { draftNext, promote, rollback, setRollout } from './transitions.js';
 export { validateRecord, type ValidationResult } from './validate.js';
 export {
