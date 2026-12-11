@@ -30,6 +30,11 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     rollback: async () => out((rec = rollbackRecord(rec))),
     history: async () => [],
     settings: async () => ({ required: [] }),
+    missingAssets: async () => [],
+    uploadAsset: async () => undefined,
+    publishBundle: async () => {
+      throw new Error('not used');
+    },
   };
   const run = (cmd: string, args: string[]) => {
     assert.equal(cmd, 'npx');

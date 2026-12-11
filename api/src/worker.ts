@@ -13,6 +13,7 @@ import {
   traceIdFrom,
 } from './obs.js';
 import { PgStore } from './pg-store.js';
+import type { EdgeCache, UpdatesBucket } from './updates.js';
 
 export interface Env {
   HYPERDRIVE: { connectionString: string };
@@ -30,7 +31,14 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_WEBHOOK_SECRET?: string;
+  /** The R2 bucket of update bundles and assets. Unset means the update routes answer 503. */
+  UPDATES?: UpdatesBucket;
+  /** PKCS#8 PEM that signs update manifests. Unset means signed requests answer 503. */
+  UPDATES_SIGNING_KEY?: string;
 }
+
+const edgeCache = (): EdgeCache | undefined =>
+  (globalThis as { caches?: { default?: EdgeCache } }).caches?.default;
 
 function githubConfig(env: Env) {
   const { GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET } = env;
@@ -101,6 +109,7 @@ export function createWorker(connect: Connect = postgres) {
             waitUntil: (promise) => ctx.waitUntil(promise),
             store: new PgStore(sql),
             product: (name, action) => events.push(action ? { name, action } : { name }),
+            updates: { bucket: env.UPDATES, signingKey: env.UPDATES_SIGNING_KEY, cache: edgeCache() },
             config: {
               issuer: env.ISSUER,
               clientId: env.CLIENT_ID,

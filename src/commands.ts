@@ -1,3 +1,4 @@
+import { readExport, type BundlePlatform } from './bundle.js';
 import { affectedModules, allModules, type AffectedMap, type AffectedResult } from './affected.js';
 import { CHANGE_FIELDS, changeFields, changeRefusal, missingChangeFields } from './change.js';
 import type { DeployClient } from './deploy.js';
@@ -18,6 +19,8 @@ export interface CommandContext {
   /** The deploy client, made only for commands that call the API. */
   client(): DeployClient;
   readFile(path: string): Promise<string>;
+  /** Raw file bytes. Without it, commands that upload files are refused. */
+  readBytes?(path: string): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 export type CommandInput = Record<string, unknown>;
@@ -96,6 +99,21 @@ export const COMMANDS: readonly Command[] = [
     client.rollback(text(input, 'module'), changeFields(input)),
   ),
   {
+    name: 'publish-bundle',
+    description:
+      'Publish the update bundle of a module version for one platform and runtime version from an expo export folder. Uploads only new assets.',
+    params: [
+      MODULE,
+      { name: 'version', type: 'string', description: 'The module version this bundle is.', required: true, positional: true },
+      { name: 'platform', type: 'string', description: 'ios or android.', required: true },
+      { name: 'runtime-version', type: 'string', description: 'The runtime version the bundle was built for.', required: true },
+      { name: 'dir', type: 'string', description: 'The expo export folder. Default dist.' },
+      ...CHANGE_PARAMS,
+    ],
+    write: true,
+    run: (context, input) => publishBundle(context, input),
+  },
+  {
     name: 'history',
     description: 'Show the project history, newest first, with who made each change and from which client.',
     params: [{ name: 'limit', type: 'number', description: 'How many entries, 1 to 500. Default 50.' }],
@@ -117,6 +135,41 @@ export const COMMANDS: readonly Command[] = [
     },
   },
 ];
+
+const MISSING_BATCH = 2000;
+
+async function publishBundle(context: CommandContext, input: CommandInput) {
+  const platform = text(input, 'platform');
+  if (platform !== 'ios' && platform !== 'android') throw refuse('platform must be ios or android');
+  if (!context.readBytes) throw refuse('publish-bundle needs file access');
+  const found = await readExport(context.readBytes, (input.dir as string | undefined) ?? 'dist', platform as BundlePlatform);
+  const client = context.client();
+  const files = [found.launchAsset, ...found.assets];
+  const hashes = [...new Set(files.map((f) => f.hash))];
+  const missing = new Set<string>();
+  for (let i = 0; i < hashes.length; i += MISSING_BATCH) {
+    for (const h of await client.missingAssets(hashes.slice(i, i + MISSING_BATCH))) missing.add(h);
+  }
+  const uploaded = new Set<string>();
+  for (const f of files) {
+    if (!missing.has(f.hash) || uploaded.has(f.hash)) continue;
+    await client.uploadAsset(f.hash, f.bytes, f.contentType);
+    uploaded.add(f.hash);
+  }
+  const strip = ({ bytes: _bytes, ...rest }: (typeof files)[number]) => rest;
+  const bundle = await client.publishBundle(
+    text(input, 'module'),
+    {
+      version: text(input, 'version'),
+      platform: platform as BundlePlatform,
+      runtimeVersion: text(input, 'runtime-version'),
+      launchAsset: strip(found.launchAsset),
+      assets: found.assets.map(strip),
+    },
+    changeFields(input),
+  );
+  return { bundle, uploaded: uploaded.size, reused: hashes.length - uploaded.size };
+}
 
 export function findCommand(name: string): Command | undefined {
   return COMMANDS.find((c) => c.name === name);
@@ -196,7 +249,11 @@ export function parseArgs(command: Command, args: string[]): CommandInput {
 export function usageLine(command: Command): string {
   const parts = command.params
     .filter((p) => !CHANGE_FIELDS.includes(p.name as never) && p.type !== 'lines')
-    .map((p) => (p.positional ? (p.required ? `<${p.name}>` : `[${p.name}]`) : p.type === 'boolean' ? `[--${p.name}]` : `[--${p.name} n]`));
+    .map((p) => {
+      if (p.positional) return p.required ? `<${p.name}>` : `[${p.name}]`;
+      const flag = p.type === 'boolean' ? `--${p.name}` : `--${p.name} ${p.type === 'number' ? 'n' : `<${p.name}>`}`;
+      return p.required ? flag : `[${flag}]`;
+    });
   return [command.name, ...parts].join(' ');
 }
 

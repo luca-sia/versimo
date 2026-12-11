@@ -14,6 +14,11 @@ export async function readFile(path: string | URL): Promise<string> {
   return fs.readFile(path, 'utf8');
 }
 
+export async function readBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const fs = (await import('node:' + 'fs/promises')) as { readFile(path: string): Promise<Uint8Array> };
+  return new Uint8Array(await fs.readFile(path));
+}
+
 export async function* lines(input: AsyncIterable<string | Uint8Array>): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let rest = '';
