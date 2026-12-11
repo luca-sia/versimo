@@ -55,7 +55,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/deploy/assets/missing` `{ hashes }` | CI: the bundle asset hashes this project has not uploaded yet, at most 2000 |
-| `PUT /api/deploy/assets/:hash` | CI: one asset, raw bytes, stored once under its base64url SHA-256. 201 stored, 200 already there, 400 when the bytes do not match |
+| `PUT /api/deploy/assets/:hash` | CI: one asset, raw bytes, stored once under its base64url SHA-256. 201 stored, 200 already there, 400 when the bytes do not match, 413 past 50 MB or past the project's 2 GB of update storage |
 | `POST /api/deploy/bundles/:module` | CI: a bundle `{ version, platform, runtimeVersion, launchAsset, assets }` with the change fields. 400 without a runtime version or with assets not uploaded, 409 when other files are already published for that version, platform and runtime |
 | `GET /api/updates/:readKey/:module` | The expo-updates protocol manifest for the app's platform and runtime version |
 | `GET /api/update-assets/:readKey/:hash` | One bundle asset, immutable, cached at the edge |
@@ -104,13 +104,13 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
     npx expo export --platform ios
     npx versimo publish-bundle checkout 1.2.0 --platform ios --runtime-version 1.0.0
 
-`publish-bundle` reads `dist/metadata.json` (or `--dir`), uploads only the assets the project does not have, then publishes the bundle. It is a write like any other, attributed to the CLI or MCP client, with the change fields when the project asks for them.
+`publish-bundle` reads `dist/metadata.json` (or `--dir`), uploads only the assets the project does not have, then publishes the bundle. The bundle keeps who published it (`publishedBy`, the CLI or MCP client) and the change fields when the project asks for them. A publish is not a history row: history shows only record changes.
 
 - The app points `updates.url` at `https://versimo.dev/api/updates/<readKey>/<module>` and sends its user id in `versimo-user-id` (or `eas-client-id`). The version follows the module record: next for users in the next share, with the same bucketing as the runtime, otherwise current. A version with no bundle for that platform and runtime falls back to current, then last.
 - Every bundle names its runtime version. A publish or a check without one is refused, and an app on another runtime version is told there is nothing new.
-- A rollback or promote only switches the record. The update id changes with it, so apps on the newer bundle go back on their next check with nothing uploaded.
-- Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache.
-- With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503.
+- A rollback or promote only switches the record. The update date is the newer of the bundle date and the history row that last moved a channel to that version, so apps on the newer bundle go back on their next check with nothing uploaded. A rollout step or a draft of next leaves the update of users on current as it was.
+- Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache, always as `application/octet-stream` with `nosniff` and a `sandbox` content security policy, since they share the versimo.dev origin. The manifest carries each asset's real type.
+- With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
 - Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Without the bucket the update routes answer 503.
 
 ## AI review on your own key

@@ -548,7 +548,9 @@ export function createApp(deps: Deps) {
     if (kind === 'update-assets') return updates.asset(request, owner.projectId, name);
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === name);
     if (!found) return json({ error: 'Not found' }, 404);
-    return updates.manifest(request, key!, toRecord(found), owner.projectId);
+    const servedSince = async (version: string) =>
+      (await store.listHistory(owner.projectId, 500)).find((h) => h.module === name && h.to === version && h.action !== 'rollout')?.at ?? null;
+    return updates.manifest(request, key!, toRecord(found), owner.projectId, servedSince);
   }
 
   /** A status badge for a README. Same read key as the records. Unknown keys and modules get a grey badge, not an error. */

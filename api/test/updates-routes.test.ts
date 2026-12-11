@@ -49,12 +49,27 @@ describe('update deploy routes', () => {
     });
     assert.equal((await deploy('PUT', `/assets/${hashOf(bytes)}`, bytes)).status, 201);
     assert.equal((await deploy('PUT', `/assets/${hashOf(bytes)}`, bytes)).status, 200);
-    assert.equal(bucket!.puts, 1);
+    assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('/assets/')).length, 1);
     assert.deepEqual(await (await deploy('POST', '/assets/missing', { hashes: [hashOf(bytes), other] })).json(), { missing: [other] });
     const wrong = await deploy('PUT', `/assets/${other}`, bytes);
     assert.equal(wrong.status, 400);
     assert.match((await wrong.json()).error, /do not match/);
     assert.equal((await deploy('POST', '/assets/missing', { hashes: ['not a hash'] })).status, 400);
+  });
+
+  it('refuses an asset past the size limit and a project past its storage quota', async () => {
+    const { deploy, bucket } = await updatesApp({ maxAssetBytes: 8, maxProjectBytes: 12 });
+    const big = enc('123456789');
+    const large = await deploy('PUT', `/assets/${hashOf(big)}`, big);
+    assert.equal(large.status, 413);
+    assert.match((await large.json()).error, /at most 8 bytes/);
+    const first = enc('abcdefgh');
+    assert.equal((await deploy('PUT', `/assets/${hashOf(first)}`, first)).status, 201);
+    const second = enc('ijklmn');
+    const full = await deploy('PUT', `/assets/${hashOf(second)}`, second);
+    assert.equal(full.status, 413);
+    assert.match((await full.json()).error, /already stores 8 of its 12/);
+    assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('/assets/')).length, 1);
   });
 
   it('publishes a bundle with the deploy key attribution and answers the same bundle again with 200', async () => {
@@ -148,6 +163,27 @@ describe('update manifest and asset routes', () => {
     assert.ok(verifySignature(publicKey, parts[0]!.headers['expo-signature'], parts[0]!.body));
   });
 
+  it('refuses a signature asked for a keyid other than main', async () => {
+    const { privateKey } = keyPair();
+    const { manifest } = await published({ signingKey: privateKey });
+    const res = await manifest({ 'expo-expect-signature': 'sig, keyid="root", alg="rsa-v1_5-sha256"' });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /keyid main, not root/);
+    assert.equal((await manifest({ 'expo-expect-signature': 'sig, alg="rsa-v1_5-sha256"' })).status, 200);
+  });
+
+  it('keeps the update id of users on current through a draft and rollout steps of next', async () => {
+    const { manifest, deploy } = await published();
+    const idOf = async () => {
+      const res = await manifest();
+      return JSON.parse(parseMultipart(res.headers.get('content-type'), await res.text())[0]!.body).id as string;
+    };
+    const before = await idOf();
+    assert.equal((await deploy('POST', '/modules/checkout/draft', { version: '1.1.0' })).status, 200);
+    assert.equal((await deploy('POST', '/modules/checkout/rollout', { rollout: 20 })).status, 200);
+    assert.equal(await idOf(), before);
+  });
+
   it('answers 204 for protocol 0 with nothing to send, and 503 when a signature is asked with no key', async () => {
     const { manifest } = await published();
     const empty = await manifest({ 'expo-protocol-version': '0', 'expo-runtime-version': '2.0.0' });
@@ -164,6 +200,9 @@ describe('update manifest and asset routes', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('etag'), `"${hashOf(image)}"`);
     assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal(res.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     assert.deepEqual(new Uint8Array(await res.arrayBuffer()), image);
     const gets = bucket!.gets;
     const cached = await app(new Request(url));
@@ -171,6 +210,21 @@ describe('update manifest and asset routes', () => {
     assert.equal(bucket!.gets, gets);
     assert.equal((await app(new Request(url, { headers: { 'if-none-match': `"${hashOf(image)}"` } }))).status, 304);
     assert.equal((await app(new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${hashOf(enc('none'))}`))).status, 404);
+  });
+
+  it('serves an uploaded html or svg asset sandboxed, never as a page', async () => {
+    const { app, deploy } = await updatesApp();
+    for (const [type, text] of [
+      ['text/html', '<script>fetch("/api/me")</script>'],
+      ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+    ] as const) {
+      const bytes = enc(`${text} ${type}`);
+      assert.equal((await deploy('PUT', `/assets/${hashOf(bytes)}`, bytes, { 'content-type': type })).status, 201);
+      const res = await app(new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${hashOf(bytes)}`));
+      assert.equal(res.headers.get('content-type'), 'application/octet-stream', type);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.match(res.headers.get('content-security-policy') ?? '', /sandbox/);
+    }
   });
 
   it('keeps each project to its own assets', async () => {

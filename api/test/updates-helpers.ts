@@ -131,7 +131,9 @@ export const ORIGIN = 'https://versimo.test';
 const hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** An app on a memory store and bucket, with a project, its read and deploy keys and the given signing key. */
-export async function updatesApp(opts: { signingKey?: string; bucket?: MemoryBucket | null; cache?: MemoryCache } = {}) {
+export async function updatesApp(
+  opts: { signingKey?: string; bucket?: MemoryBucket | null; cache?: MemoryCache; maxAssetBytes?: number; maxProjectBytes?: number } = {},
+) {
   const store = new MemoryStore();
   const project = await store.createProject('owner-1', 'Mobile');
   await store.setKey('owner-1', project.id, 'read', hex(READ_KEY));
@@ -140,7 +142,7 @@ export async function updatesApp(opts: { signingKey?: string; bucket?: MemoryBuc
   const app = createApp({
     store,
     config: { issuer: 'https://idp.test', clientId: 'versimo', clientSecret: 'x', sessionSecret: 's'.repeat(40), appOrigin: ORIGIN },
-    updates: { bucket, signingKey: opts.signingKey, cache: opts.cache },
+    updates: { bucket, signingKey: opts.signingKey, cache: opts.cache, maxAssetBytes: opts.maxAssetBytes, maxProjectBytes: opts.maxProjectBytes },
   });
   const deploy = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
     app(

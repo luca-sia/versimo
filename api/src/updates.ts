@@ -27,6 +27,10 @@ export interface UpdatesDeps {
   /** PKCS#8 PEM of the RSA key that signs manifests and directives. */
   signingKey?: string;
   cache?: EdgeCache;
+  /** Largest single asset in bytes. */
+  maxAssetBytes?: number;
+  /** Most asset bytes one project may store. */
+  maxProjectBytes?: number;
 }
 
 export const PLATFORMS = ['ios', 'android'] as const;
@@ -59,6 +63,14 @@ const HASH = /^[A-Za-z0-9_-]{43}$/;
 const MAX_MISSING = 2000;
 const MAX_ASSETS = 2000;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+const MAX_ASSET_BYTES = 50 * 1024 * 1024;
+const MAX_PROJECT_BYTES = 2 * 1024 * 1024 * 1024;
+const ASSET_HEADERS = {
+  'cache-control': IMMUTABLE,
+  'content-type': 'application/octet-stream',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'none'; sandbox",
+};
 const MANIFEST_HEADERS = {
   'expo-protocol-version': '1',
   'expo-sfv-version': '0',
@@ -91,6 +103,7 @@ export async function stableUuid(...parts: string[]): Promise<string> {
 }
 
 const assetKey = (projectId: string, hash: string) => `updates/${projectId}/assets/${hash}`;
+const usageKey = (projectId: string) => `updates/${projectId}/usage.json`;
 const bundleKey = (projectId: string, module: string, version: string, platform: Platform, runtime: string) =>
   `updates/${projectId}/bundles/${module}/${version}/${platform}/${encodeURIComponent(runtime)}.json`;
 
@@ -132,6 +145,11 @@ function signingKeyFor(pem: string): Promise<CryptoKey> {
     keyCache = { pem, key: crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']) };
   }
   return keyCache.key;
+}
+
+/** The keyid an expo-expect-signature header asks for, or null when it names none. */
+export function expectedKeyId(header: string): string | null {
+  return /(?:^|[,;\s])keyid="([^"]*)"/.exec(header)?.[1] ?? null;
 }
 
 /** The expo-signature value for one signed body: an RSA SHA-256 signature, base64, keyid main. */
@@ -192,6 +210,40 @@ function metadataOf(value: unknown): Record<string, string> {
 const sameBundle = (a: StoredBundle, b: StoredBundle) =>
   JSON.stringify([a.launchAsset, a.assets, a.metadata]) === JSON.stringify([b.launchAsset, b.assets, b.metadata]);
 
+/** The request body, refused with 413 once it passes the limit. */
+async function readCapped(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () => new HttpError(413, `An asset is at most ${limit} bytes`);
+  if (Number(request.headers.get('content-length') ?? 0) > limit) throw tooLarge();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
+}
+
+/**
+ * The date the served version last took its place in the record, from the newest history entry that moved
+ * a channel to it. A rollout step or a draft of another version leaves it as it was.
+ */
+export type ServedSince = (version: string) => Promise<string | null>;
+
 const publicBundle = (b: StoredBundle) => ({
   id: b.id,
   module: b.module,
@@ -230,10 +282,14 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     const b = bucket();
     const key = assetKey(projectId, hash);
     if (await b.head(key)) return json({ asset: { hash } });
-    const bytes = await request.arrayBuffer();
+    const bytes = await readCapped(request, deps.maxAssetBytes ?? MAX_ASSET_BYTES);
     if (base64url(await crypto.subtle.digest('SHA-256', bytes)) !== hash) throw new HttpError(400, 'The bytes do not match the hash');
-    const contentType = request.headers.get('content-type') ?? 'application/octet-stream';
-    await b.put(key, bytes, { httpMetadata: { contentType } });
+    const usage = await b.get(usageKey(projectId));
+    const used = usage ? Number((JSON.parse(await usage.text()) as { bytes?: unknown }).bytes) || 0 : 0;
+    const quota = deps.maxProjectBytes ?? MAX_PROJECT_BYTES;
+    if (used + bytes.byteLength > quota) throw new HttpError(413, `This project already stores ${used} of its ${quota} update bytes`);
+    await b.put(key, bytes.buffer, { httpMetadata: { contentType: 'application/octet-stream' } });
+    await b.put(usageKey(projectId), JSON.stringify({ bytes: used + bytes.byteLength }), { httpMetadata: { contentType: 'application/json' } });
     return json({ asset: { hash } }, 201);
   }
 
@@ -281,9 +337,16 @@ export function createUpdates(deps: UpdatesDeps = {}) {
 
   /**
    * The expo-updates manifest for one module. The record picks the version per user, and the newest
-   * of the bundle and record dates is the update date, so a rollback reaches apps as a new update.
+   * of the bundle date and the date that version took its place is the update date, so a rollback
+   * reaches apps as a new update and other record changes leave the update as it was.
    */
-  async function manifest(request: Request, readKey: string, record: ModuleRecord, projectId: string): Promise<Response> {
+  async function manifest(
+    request: Request,
+    readKey: string,
+    record: ModuleRecord,
+    projectId: string,
+    servedSince: ServedSince = async () => record.updatedAt,
+  ): Promise<Response> {
     const fail = (status: number, error: string) => json({ error }, status, { 'expo-protocol-version': '1' });
     const protocol = request.headers.get('expo-protocol-version') ?? '0';
     if (protocol !== '0' && protocol !== '1') return fail(406, 'This server speaks expo-updates protocol 0 and 1');
@@ -293,8 +356,11 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     if (!isPlatform(platform)) return fail(400, 'Send expo-platform: ios or android');
     const runtime = request.headers.get('expo-runtime-version');
     if (!isRuntimeVersion(runtime)) return fail(400, 'Send expo-runtime-version: the app was built without one');
-    const wantsSignature = request.headers.has('expo-expect-signature');
+    const expected = request.headers.get('expo-expect-signature');
+    const wantsSignature = expected !== null;
     if (wantsSignature && !deps.signingKey) return fail(503, 'Code signing is not set up');
+    const keyId = wantsSignature ? expectedKeyId(expected) : null;
+    if (keyId !== null && keyId !== 'main') return fail(400, `This server signs with keyid main, not ${keyId}`);
     bucket();
 
     const userId = request.headers.get('versimo-user-id') || request.headers.get('eas-client-id');
@@ -307,7 +373,8 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     const sign = (body: string) => (wantsSignature ? signBody(deps.signingKey!, body) : Promise.resolve(undefined));
     let update: { body: string; signature?: string } | null = null;
     if (found) {
-      const createdAt = found.createdAt > record.updatedAt ? found.createdAt : record.updatedAt;
+      const since = (await servedSince(found.version)) ?? record.updatedAt;
+      const createdAt = found.createdAt > since ? found.createdAt : since;
       const id = await stableUuid(found.id, createdAt);
       if (id !== request.headers.get('expo-current-update-id')) {
         const origin = new URL(request.url).origin;
@@ -353,15 +420,13 @@ export function createUpdates(deps: UpdatesDeps = {}) {
   async function asset(request: Request, projectId: string, hash: string): Promise<Response> {
     if (!HASH.test(hash)) return json({ error: 'Not found' }, 404);
     const etag = `"${hash}"`;
-    if (sentEtags(request).includes(etag)) return new Response(null, { status: 304, headers: { etag, 'cache-control': IMMUTABLE } });
+    if (sentEtags(request).includes(etag)) return new Response(null, { status: 304, headers: { ...ASSET_HEADERS, etag } });
     const cacheKey = new Request(new URL(request.url).toString(), { method: 'GET' });
     const cached = await deps.cache?.match(cacheKey);
     if (cached) return cached;
     const obj = await bucket().get(assetKey(projectId, hash));
     if (!obj) return json({ error: 'Not found' }, 404);
-    const res = new Response(obj.body, {
-      headers: { etag, 'cache-control': IMMUTABLE, 'content-type': obj.httpMetadata?.contentType ?? 'application/octet-stream' },
-    });
+    const res = new Response(obj.body, { headers: { ...ASSET_HEADERS, etag } });
     if (!deps.cache) return res;
     await deps.cache.put(cacheKey, res.clone());
     return res;

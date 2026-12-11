@@ -6,6 +6,7 @@ import type { ModuleRecord } from '../../src/index.js';
 import {
   base64url,
   candidates,
+  expectedKeyId,
   isRuntimeVersion,
   multipart,
   negotiate,
@@ -68,6 +69,15 @@ describe('versions to try for a user', () => {
   it('serves only last while current is unhealthy', () => {
     assert.deepEqual(candidates(record({ healthy: false }), 'user-1'), ['1.0.0']);
     assert.deepEqual(candidates(record({ healthy: false, last: null }), 'user-1'), ['1.1.0']);
+  });
+});
+
+describe('expected signature keyid', () => {
+  it('reads the keyid an app asks for, and null when it names none', () => {
+    assert.equal(expectedKeyId('sig, keyid="main", alg="rsa-v1_5-sha256"'), 'main');
+    assert.equal(expectedKeyId('sig,keyid="root"'), 'root');
+    assert.equal(expectedKeyId('sig, alg="rsa-v1_5-sha256"'), null);
+    assert.equal(expectedKeyId('sig, notkeyid="x"'), null);
   });
 });
 
