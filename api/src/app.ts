@@ -660,7 +660,10 @@ export function createApp(deps: Deps) {
   async function archiveRequests(s: Session, projectId: string, request: Request): Promise<Response> {
     const plan: Plan = 'free';
     const responseHours = RESPONSE_HOURS[plan];
-    if (request.method === 'GET') return json({ requests: await store.listArchiveRequests(projectId), plan, responseHours });
+    if (request.method === 'GET') {
+      const requests = await store.listArchiveRequests(projectId, historyLimit(new URL(request.url)));
+      return json({ requests, plan, responseHours });
+    }
     if (request.method === 'POST') {
       const checked = archiveRequest(await body(request), s.uid, plan, new Date());
       if (typeof checked === 'string') throw new HttpError(400, checked);

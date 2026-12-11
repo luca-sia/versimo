@@ -29,8 +29,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
 | `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
-| `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first |
-| `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
+| `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first. `?limit=` up to 500, default 50 |
+| `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
 | `GET /api/projects/:id/github/install` | Starts installing the GitHub app for this project. Redirects to GitHub |
 | `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `cancelled`, `denied`, `expired`) |
 | `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see |
@@ -166,6 +166,23 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 - Cloudflare picks the version per request, so during a rollout one person can hit both versions. Keep next compatible with current's sessions and data.
 - The version live before this flow has no tag. The first release finds it from the live split. Rolling back past it is a manual `npx wrangler rollback`.
 - Before the first release, create the module once: `npx versimo create api 1.0.0`.
+
+## Deploying from CI
+
+`.github/workflows/deploy-api.yml` runs after CI passes on a push to main, when the merge touched the API. It runs `npm run migrate`, then `npm run release -- next patch` and `npm run release -- promote`, so a failed promote returns traffic to current. It only runs:
+
+- in `luca-sia/versimo` on main, never for a fork or a pull request
+- on the private runners labelled `versimo-deploy` (one per CI box, in their own runner group), never on GitHub's runners
+- in the protected environment `production`, which only main can use
+- while the repository variable `VERSIMO_AUTO_DEPLOY` is `on`. A manual run (Actions, Deploy API) works either way and does `status`, `deploy` or `rollback`, and is a dry run unless you untick it.
+
+Secrets are read at run time from the 1Password item named by the environment variable `VERSIMO_OP_ITEM` (vault/item), through a service account that sees only that vault. The repo holds only the service account token, as an environment secret. The Cloudflare token can only edit Workers scripts. Migrations log in as `versimo_migrate`, which can only connect to the `versimo` database from the server itself and acts as `versimo_app`. The runner reaches it through an SSH tunnel to a login that can only forward that one port, from the CI boxes' address.
+
+    npm run migrate -- --dry-run                           # what would run
+    npm run migrate                                        # each new file once, recorded in versimo_migrations
+    npm run migrate -- --baseline 0006_history_actor.sql   # record a hand-migrated database, run nothing
+
+A migration file is never edited once applied: the run stops if a recorded file has changed. Add a new one instead.
 
 ## First deploy
 

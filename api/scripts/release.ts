@@ -5,6 +5,7 @@
  *
  *   npm run release -- status
  *   npm run release -- next 1.1.0       upload v1.1.0, 0% of traffic
+ *   npm run release -- next patch       the same, one patch above current
  *   npm run release -- rollout 10       10% of requests on next
  *   npm run release -- promote          next to 100%, checked, or back to current
  *   npm run release -- rollback         next off, or current back to last
@@ -81,8 +82,16 @@ export async function status(deps: ReleaseDeps) {
   for (const v of liveSplit(deps)) deps.log(`cloudflare: ${v.version_id} at ${v.percentage}%`);
 }
 
-export async function next(deps: ReleaseDeps, version: string) {
+/** The next patch above current, and above a draft next that has no traffic yet. */
+export function nextPatch(r: Pick<DeployModule, 'current' | 'next'>): string {
+  const base = r.next && compareSemver(r.next, r.current) > 0 ? r.next : r.current;
+  const [, major, minor, patch, pre] = /^(\d+)\.(\d+)\.(\d+)(-[^+]*)?/.exec(base)!;
+  return pre ? `${major}.${minor}.${patch}` : `${major}.${minor}.${Number(patch) + 1}`;
+}
+
+export async function next(deps: ReleaseDeps, requested: string) {
   const r = await record(deps);
+  const version = requested === 'patch' ? nextPatch(r) : requested;
   if (!isSemver(version) || compareSemver(version, r.current) <= 0) {
     throw new Error(`next must be a semver above current v${r.current}.`);
   }

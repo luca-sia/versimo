@@ -258,10 +258,11 @@ function contract(name: string, make: () => Promise<Store>) {
         [u.id, '2025-01-01', '2025-03-31', '2026-11-25T10:00:00.000Z', 'open'],
       );
       const second = await store.createArchiveRequest(p.id, { ...first, fromDay: '2025-04-01', toDay: '2025-04-01' });
-      assert.deepEqual((await store.listArchiveRequests(p.id)).map((r) => r.id), [second.id, first.id]);
-      assert.deepEqual(await store.listArchiveRequests(other.id), []);
+      assert.deepEqual((await store.listArchiveRequests(p.id, 50)).map((r) => r.id), [second.id, first.id]);
+      assert.deepEqual((await store.listArchiveRequests(p.id, 1)).map((r) => r.id), [second.id]);
+      assert.deepEqual(await store.listArchiveRequests(other.id, 50), []);
       await store.deleteProject(u.id, p.id);
-      assert.deepEqual(await store.listArchiveRequests(p.id), []);
+      assert.deepEqual(await store.listArchiveRequests(p.id, 50), []);
     });
   });
 }
