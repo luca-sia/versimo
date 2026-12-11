@@ -2,7 +2,7 @@
   "modules": {
     "spec": { "paths": ["spec/", "schema/"] },
     "ts": {
-      "paths": ["src/", "test/", "github-app/", "package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json"],
+      "paths": ["src/", "test/", "scripts/", "github-app/", "package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json", "eslint.config.js"],
       "uses": ["spec"]
     },
     "api": { "paths": ["api/"], "uses": ["ts"] },
