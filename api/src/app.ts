@@ -36,7 +36,7 @@ import { logFailure, type ProductEventName } from './obs.js';
 
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
-import { seal, unseal } from './seal.js';
+import { seal, unseal, type Kms } from './seal.js';
 import { createUpdates, type UpdatesDeps } from './updates.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
@@ -52,6 +52,8 @@ export interface Config {
   appOrigin: string;
   /** The GitHub app. Without it the GitHub routes answer 503. */
   github?: GithubConfig;
+  /** The KMS that seals customer keys. Without it they are sealed with SESSION_SECRET (v1). */
+  kms?: Kms;
 }
 
 export interface Deps {
@@ -424,7 +426,7 @@ export function createApp(deps: Deps) {
   async function posthogLink(uid: string, projectId: string): Promise<PosthogLink | null | 'off'> {
     const stored = await store.getPosthog(uid, projectId);
     if (!stored) return 'off';
-    const apiKey = await unseal(stored.sealedKey, config.sessionSecret, POSTHOG_PURPOSE);
+    const apiKey = await unseal(stored.sealedKey, config.sessionSecret, POSTHOG_PURPOSE, config.kms);
     return apiKey ? { region: stored.region, projectId: stored.projectId, apiKey } : null;
   }
 
@@ -605,7 +607,7 @@ export function createApp(deps: Deps) {
       await store.setPosthog(s.uid, projectId, {
         region,
         projectId: phProject,
-        sealedKey: await seal(apiKey, config.sessionSecret, POSTHOG_PURPOSE),
+        sealedKey: await seal(apiKey, config.sessionSecret, POSTHOG_PURPOSE, config.kms),
       });
       const synced = await syncShares(s.uid, projectId, await store.listModules(projectId));
       return json({ posthog: { region, projectId: phProject, keyHint: keyHint(apiKey) }, synced });
@@ -624,7 +626,7 @@ export function createApp(deps: Deps) {
     if (method === 'GET') {
       const stored = await store.getAi(s.uid, projectId);
       if (!stored) return json({ ai: null, qualities });
-      const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE);
+      const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
       if (!apiKey) return json({ ai: null, qualities, error: 'The saved key can no longer be read. Add it again.' });
       return json({ ai: { quality: stored.quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
     }
@@ -637,7 +639,7 @@ export function createApp(deps: Deps) {
       if (!given) {
         // Only the quality changes. The saved key stays.
         const stored = await store.getAi(s.uid, projectId);
-        const saved = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE) : null;
+        const saved = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms) : null;
         if (!saved) throw new HttpError(400, 'Add your Anthropic API key');
         apiKey = saved;
       } else {
@@ -650,7 +652,7 @@ export function createApp(deps: Deps) {
         }
         if (!accepted) throw new HttpError(400, 'Anthropic did not accept that key.');
       }
-      await store.setAi(s.uid, projectId, { quality, sealedKey: await seal(apiKey, config.sessionSecret, AI_PURPOSE) });
+      await store.setAi(s.uid, projectId, { quality, sealedKey: await seal(apiKey, config.sessionSecret, AI_PURPOSE, config.kms) });
       return json({ ai: { quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
     }
     throw new HttpError(405, 'Method not allowed');
@@ -676,7 +678,7 @@ export function createApp(deps: Deps) {
   async function reviewKey(projectIds: string[]): Promise<{ quality: Quality; apiKey: string } | null> {
     for (const id of projectIds) {
       const stored = await store.aiForProject(id);
-      const apiKey = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE) : null;
+      const apiKey = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms) : null;
       if (stored && apiKey) return { quality: stored.quality, apiKey };
     }
     return null;

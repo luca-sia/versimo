@@ -34,4 +34,8 @@
   ],
   // POSTHOG_PROJECT_KEY is a phc_ project key, set with wrangler secret put. Capture stays off until it is set.
   "observability": { "enabled": true, "head_sampling_rate": 1 }
+  // OVHcloud KMS seals customer keys (v2) once all three are set. Not attached yet: an operator
+  // step (README, Keys in the KMS). Uncomment with the certificate id and the key id.
+  // "mtls_certificates": [{ "binding": "OKMS", "certificate_id": "<kms-vps certificate id>" }],
+  // and in vars: "OKMS_URL": "https://eu-west-par.okms.ovh.net/api/<okmsId>", "OKMS_KEY_ID": "<service key id>"
 }

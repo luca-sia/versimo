@@ -13,6 +13,7 @@ import {
   traceIdFrom,
 } from './obs.js';
 import { PgStore } from './pg-store.js';
+import { okms, type Fetcher, type Kms } from './seal.js';
 import type { EdgeCache, UpdatesBucket } from './updates.js';
 
 export interface Env {
@@ -35,6 +36,18 @@ export interface Env {
   UPDATES?: UpdatesBucket;
   /** PKCS#8 PEM that signs update manifests. Unset means signed requests answer 503. */
   UPDATES_SIGNING_KEY?: string;
+  /** The mTLS client certificate for OVHcloud KMS. With OKMS_URL and OKMS_KEY_ID it seals customer keys. */
+  OKMS?: Fetcher;
+  /** https://<region>.okms.ovh.net/api/<okmsId> */
+  OKMS_URL?: string;
+  /** An AES service key with wrapKey and unwrapKey. */
+  OKMS_KEY_ID?: string;
+}
+
+/** The KMS when all three settings are present, otherwise none, so customer keys stay on v1. */
+export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Kms | undefined {
+  if (!env.OKMS || !env.OKMS_URL || !env.OKMS_KEY_ID) return undefined;
+  return okms(env.OKMS, env.OKMS_URL, env.OKMS_KEY_ID);
 }
 
 const edgeCache = (): EdgeCache | undefined =>
@@ -117,6 +130,7 @@ export function createWorker(connect: Connect = postgres) {
               sessionSecret: env.SESSION_SECRET,
               appOrigin: env.APP_ORIGIN,
               github: githubConfig(env),
+              kms: kmsFrom(env),
             },
           });
           res = await app(request);
