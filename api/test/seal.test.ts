@@ -101,3 +101,36 @@ test('the Worker uses the KMS only when the binding, URL and key id are all set'
   assert.equal(kmsFrom({ OKMS, OKMS_URL: 'https://k/api/a' }), undefined);
   assert.ok(kmsFrom({ OKMS, OKMS_URL: 'https://k/api/a', OKMS_KEY_ID: 'k' }));
 });
+
+test('a stalled KMS times out and the value reads as unreadable', async () => {
+  const kms = fakeKmsForTimeout();
+  const sealed = await seal('sk-ant-secret', SECRET, 'anthropic-key', kms.good);
+  // AbortSignal.timeout does not hold Node's event loop open, so keep it alive for the test.
+  const keep = setTimeout(() => undefined, 2000);
+  const started = Date.now();
+  assert.equal(await unseal(sealed, SECRET, 'anthropic-key', kms.stalled), null);
+  assert.ok(Date.now() - started < 1000);
+  clearTimeout(keep);
+});
+
+function fakeKmsForTimeout() {
+  const plain = crypto.getRandomValues(new Uint8Array(32));
+  const b64 = btoa(String.fromCharCode(...plain));
+  const good = okms(
+    { fetch: (async () => Response.json({ key: 'w', plaintext: b64 })) as typeof fetch },
+    'https://k/api/a',
+    'k',
+  );
+  const stalled = okms(
+    {
+      fetch: ((_: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        })) as typeof fetch,
+    },
+    'https://k/api/a',
+    'k',
+    50,
+  );
+  return { good, stalled };
+}

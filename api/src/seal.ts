@@ -3,7 +3,7 @@
  * Web Crypto only, so it runs in Workers and Node.
  *
  * v1: the AES key is derived from SESSION_SECRET with HKDF.
- * v2: envelope sealing. A fresh data key from the KMS (OVHcloud KMS, keys held on hardware)
+ * v2: envelope sealing. A fresh data key from the KMS (OVHcloud KMS, an HSM protected service key)
  *     seals the text, and only the KMS can unwrap that data key. Used whenever a KMS is set.
  * unseal reads both, so values sealed before the KMS was switched on keep working.
  */
@@ -91,17 +91,23 @@ export const needsReseal = (sealed: string, kms?: Kms): boolean => Boolean(kms) 
 /** The fetch a Worker's mTLS certificate binding gives, or plain fetch in tests. */
 export type Fetcher = { fetch: typeof fetch };
 
+/** Each KMS call, body included, must finish well inside GitHub's ten second webhook wait. */
+export const KMS_TIMEOUT_MS = 3000;
+
 /**
  * OVHcloud KMS over its REST API, authenticated by the mTLS client certificate bound to the Worker.
  * base is `https://<region>.okms.ovh.net/api/<okmsId>`, keyId an AES service key with wrapKey and unwrapKey.
  */
-export function okms(fetcher: Fetcher, base: string, keyId: string): Kms {
+export function okms(fetcher: Fetcher, base: string, keyId: string, timeoutMs = KMS_TIMEOUT_MS): Kms {
   const url = `${base.replace(/\/+$/, '')}/v1/servicekey/${encodeURIComponent(keyId)}/datakey`;
   const post = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+    // One signal covers the request and the body read, so a stalled KMS is a refusal, not a hang.
+    const signal = AbortSignal.timeout(timeoutMs);
     const res = await fetcher.fetch(url + path, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
     if (!res.ok) throw new Error(`KMS answered ${res.status}`);
     return (await res.json()) as Record<string, unknown>;
