@@ -33,5 +33,7 @@
     }
   ],
   // POSTHOG_PROJECT_KEY is a phc_ project key, set with wrangler secret put. Capture stays off until it is set.
+  // Puts the Worker version id in GET /api/health, so a deploy can check which version answers.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "observability": { "enabled": true, "head_sampling_rate": 1 }
 }

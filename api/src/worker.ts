@@ -35,6 +35,8 @@ export interface Env {
   UPDATES?: UpdatesBucket;
   /** PKCS#8 PEM that signs update manifests. Unset means signed requests answer 503. */
   UPDATES_SIGNING_KEY?: string;
+  /** Cloudflare's version metadata binding. Its id goes in the health answer. */
+  CF_VERSION_METADATA?: { id?: string };
 }
 
 const edgeCache = (): EdgeCache | undefined =>
@@ -97,7 +99,7 @@ export function createWorker(connect: Connect = postgres) {
         let res: Response;
         if (request.method === 'GET' && url.pathname === '/api/health') {
           const up = await pingDb(sql as unknown as Ping);
-          res = Response.json(healthBody(up), {
+          res = Response.json(healthBody(up, env.CF_VERSION_METADATA?.id), {
             status: up ? 200 : 503,
             headers: { 'cache-control': 'no-store' },
           });

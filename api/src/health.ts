@@ -14,6 +14,14 @@ export async function pingDb(sql: Ping): Promise<boolean> {
   }
 }
 
-export function healthBody(up: boolean): { status: 'ok' | 'error'; db: 'ok' | 'error' } {
-  return up ? { status: 'ok', db: 'ok' } : { status: 'error', db: 'error' };
+export interface HealthBody {
+  status: 'ok' | 'error';
+  db: 'ok' | 'error';
+  /** The Worker version id serving this answer, so a deploy can prove which version is live. */
+  version?: string;
+}
+
+export function healthBody(up: boolean, version?: string): HealthBody {
+  const body: HealthBody = up ? { status: 'ok', db: 'ok' } : { status: 'error', db: 'error' };
+  return version ? { ...body, version } : body;
 }

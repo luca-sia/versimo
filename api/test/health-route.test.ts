@@ -46,4 +46,19 @@ describe('GET /api/health', () => {
     assert.equal(text.includes('hunter2'), false);
     assert.equal(res.headers.get('x-trace-id'), 'trace-12345678');
   });
+
+  it('names the Worker version when Cloudflare gives it, on success and on failure', async () => {
+    const withVersion: Env = { ...env, CF_VERSION_METADATA: { id: '0d4e7f03-aaaa-bbbb-cccc-000000000000' } };
+    const up = createWorker(() => db(async () => [{ ok: 1 }]));
+    const ok = await up.fetch(new Request('https://versimo.test/api/health'), withVersion, { waitUntil() {} });
+    assert.deepEqual(await ok.json(), { status: 'ok', db: 'ok', version: '0d4e7f03-aaaa-bbbb-cccc-000000000000' });
+    const down = createWorker(() =>
+      db(async () => {
+        throw new Error('down');
+      }),
+    );
+    const bad = await down.fetch(new Request('https://versimo.test/api/health'), withVersion, { waitUntil() {} });
+    assert.equal(bad.status, 503);
+    assert.deepEqual(await bad.json(), { status: 'error', db: 'error', version: '0d4e7f03-aaaa-bbbb-cccc-000000000000' });
+  });
 });
