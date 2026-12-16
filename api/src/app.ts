@@ -4,11 +4,16 @@ import {
   rollback,
   setRollout,
   buildRuntimeFile,
+  matchRoute,
+  resolveRegistry,
   validateRecord,
+  validateRegistry,
   VersimoError,
   type ModuleRecord,
+  type RegistryRecord,
 } from '../../src/index.js';
 import {
+  CHANGE_FIELDS,
   changeRefusal,
   isClientLabel,
   missingChangeFields,
@@ -37,7 +42,8 @@ import { logFailure, type ProductEventName } from './obs.js';
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal, type Kms } from './seal.js';
-import { createUpdates, type UpdatesDeps } from './updates.js';
+import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
+import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -70,6 +76,8 @@ export interface Deps {
   product?: (name: ProductEventName, action?: string) => void;
   /** The update server bucket, signing key and edge cache. Without a bucket the update routes answer 503. */
   updates?: UpdatesDeps;
+  /** The edge cache of module records, purged per module on every change. Without it every read goes to the store. */
+  records?: RecordsEdge;
 }
 
 interface Session {
@@ -182,6 +190,11 @@ const RUNTIME_CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'if-none-match',
   'access-control-expose-headers': 'etag',
+};
+
+const REGISTRY_CORS = {
+  ...RUNTIME_CORS,
+  'access-control-allow-headers': 'if-none-match, versimo-user-id',
 };
 
 async function sha256(value: string): Promise<string> {
@@ -425,6 +438,7 @@ export function createApp(deps: Deps) {
     };
     const ok = await store.createModule(projectId, fromRecord(record), entry, actorOf(s));
     if (!ok) throw new HttpError(409, `A module called ${record.module} already exists`);
+    await purgeRecords(projectId, [record.module]);
     const synced = await syncShares(s.uid, projectId, [fromRecord(record)]);
     tell('module_created', 'create');
     return json({ module: fromRecord(record), posthog: synced }, 201);
@@ -466,6 +480,7 @@ export function createApp(deps: Deps) {
       actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
+    await purgeRecords(projectId, [module]);
     tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
@@ -542,6 +557,14 @@ export function createApp(deps: Deps) {
     if (collection === 'settings' && !moduleName && request.method === 'GET') {
       return json({ changeRequest: await changeSettings(owner.projectId) });
     }
+    if (collection === 'registry' && !moduleName) {
+      if (request.method === 'GET') {
+        const registry = await store.getRegistry(owner.projectId);
+        if (!registry) throw new HttpError(404, 'No registry saved');
+        return json({ registry });
+      }
+      if (request.method === 'PUT') return putRegistry(owner.projectId, request);
+    }
     if (collection === 'assets' && moduleName && !action) {
       if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
       if (request.method === 'PUT') return updates.putAsset(owner.projectId, moduleName, request);
@@ -558,6 +581,62 @@ export function createApp(deps: Deps) {
       return changeModule(actor, owner.projectId, moduleName, action, request);
     }
     throw new HttpError(404, 'Not found');
+  }
+
+  /**
+   * Replaces the project's registry. A holder `version` pins every user, so this is a release change and
+   * carries the project's required change fields like any other. They travel next to the record's keys
+   * and are taken off before the record is checked and saved.
+   */
+  async function putRegistry(projectId: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    await checkChange(projectId, input);
+    const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
+    const result = validateRegistry(record);
+    if (!result.ok) throw new HttpError(400, result.errors.join('; '));
+    await store.setRegistry(projectId, record as unknown as RegistryRecord);
+    return json({ registry: record });
+  }
+
+  /**
+   * The project's registry with every holder filled for one user, for an app holding the read key.
+   * The user comes from ?user= or the versimo-user-id header, and picks the module versions with the
+   * same bucketing as the router. The answer differs per user, so it is private to the caller.
+   */
+  async function publicRegistry(request: Request, file: string | undefined): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { ...REGISTRY_CORS, 'access-control-max-age': '86400' } });
+    }
+    const missing = () => json({ error: 'Not found' }, 404, REGISTRY_CORS);
+    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    if (!isKey('read', key)) return missing();
+    const owner = await store.projectForKey('read', await sha256(key));
+    if (!owner) return missing();
+    const registry = await store.getRegistry(owner.projectId);
+    if (!registry) return missing();
+    const url = new URL(request.url);
+    const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
+    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
+      return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+    }
+    const path = url.searchParams.get('path');
+    const answer: Record<string, unknown> = {
+      registry: registry.registry,
+      updatedAt: registry.updatedAt,
+      routes: registry.routes,
+      holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
+    };
+    if (path !== null) answer.match = matchRoute(registry, path);
+    const text = JSON.stringify(answer);
+    const headers = {
+      ...REGISTRY_CORS,
+      etag: `"${await sha256(text)}"`,
+      'cache-control': 'private, max-age=15',
+      vary: 'versimo-user-id',
+    };
+    const sent = sentEtags(request);
+    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    return new Response(text, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
   }
 
   function deployActor(request: Request, owner: KeyOwner): Session {
@@ -578,12 +657,61 @@ export function createApp(deps: Deps) {
     if (!isKey('read', key) || !slug) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
+    const edge = deps.records;
+    const cacheKey = new Request(recordCacheUrl(config.appOrigin, owner.projectId, slug), { method: 'GET' });
+    const answer = (body: string, signature: string | null, state: 'hit' | 'miss' | null) => {
+      const headers: Record<string, string> = {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=15',
+        'access-control-allow-origin': '*',
+        'access-control-expose-headers': 'x-versimo-signature, x-versimo-edge',
+      };
+      if (signature) headers['x-versimo-signature'] = signature;
+      if (state) headers['x-versimo-edge'] = state;
+      return new Response(body, { headers });
+    };
+    const cached = await edge?.cache.match(cacheKey);
+    if (cached) return answer(await cached.text(), cached.headers.get('x-versimo-signature'), 'hit');
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === slug);
     if (!found) return missing();
-    return json(toRecord(found), 200, {
-      'cache-control': 'public, max-age=15',
-      'access-control-allow-origin': '*',
+    const body = JSON.stringify(toRecord(found));
+    if (!edge) return answer(body, null, null);
+    // A set but unusable signing key must not take record reads down: log it and serve the record unsigned.
+    let signature: string | null = null;
+    if (edge.signingKey) {
+      try {
+        signature = await signBody(edge.signingKey, body);
+      } catch (error) {
+        logFailure('record_sign', error);
+      }
+    }
+    const stored = new Response(body, {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': `public, max-age=${RECORD_EDGE_TTL}, s-maxage=${RECORD_EDGE_TTL}`,
+        ...(signature ? { 'x-versimo-signature': signature } : {}),
+      },
     });
+    const put = edge.cache.put(cacheKey, stored).catch((error) => logFailure('record_edge_put', error));
+    if (deps.waitUntil) deps.waitUntil(put);
+    else await put;
+    return answer(body, signature, 'miss');
+  }
+
+  /** Clears the edge copy of these modules, here and through the global purge hook. A failure is logged and never undoes the change. */
+  async function purgeRecords(projectId: string, modules: string[]): Promise<void> {
+    const edge = deps.records;
+    if (!edge || modules.length === 0) return;
+    const urls = modules.map((m) => recordCacheUrl(config.appOrigin, projectId, m));
+    const work = Promise.all([
+      ...urls.map((u) => edge.cache.delete?.(new Request(u, { method: 'GET' }))),
+      edge.purge?.(urls),
+    ]).then(
+      () => undefined,
+      (error) => logFailure('record_edge_purge', error),
+    );
+    if (deps.waitUntil) deps.waitUntil(work);
+    else await work;
   }
 
   /** Every module of the project in one runtime file, for an app holding the read key. Sends 304 when the ETag matches. */
@@ -976,6 +1104,15 @@ export function createApp(deps: Deps) {
       }
     }
 
+    if (parts[0] === 'api' && parts[1] === 'registry' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+      try {
+        return await publicRegistry(request, parts[2]);
+      } catch (error) {
+        logFailure('registry', error);
+        return json({ error: 'Something went wrong' }, 500, REGISTRY_CORS);
+      }
+    }
+
     if (parts[0] === 'api' && (parts[1] === 'updates' || parts[1] === 'update-assets') && parts.length === 4 && method === 'GET') {
       return publicUpdate(request, parts[1], parts[2], parts[3]!);
     }
@@ -1005,7 +1142,9 @@ export function createApp(deps: Deps) {
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
+        const names = (await store.listModules(p.id)).map((m) => m.module);
         await store.deleteProject(s.uid, p.id);
+        await purgeRecords(p.id, names);
         tell('project_deleted');
         return new Response(null, { status: 204 });
       }

@@ -1,4 +1,4 @@
-import type { ModuleRecord } from '../../src/index.js';
+import type { ModuleRecord, RegistryRecord } from '../../src/index.js';
 
 export interface User {
   id: string;
@@ -139,6 +139,10 @@ export interface Store {
     change: (record: StoredModule) => { record: StoredModule; entries: AuditEntry[] },
     actor: Actor,
   ): Promise<StoredModule | null>;
+  /** The project's module registry, or null when none was saved. */
+  getRegistry(projectId: string): Promise<RegistryRecord | null>;
+  /** Saves the registry, replacing any earlier one. */
+  setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;

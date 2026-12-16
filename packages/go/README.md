@@ -81,6 +81,16 @@ res := versimo.Resolve(rec, "user-42") // Version, Channel, Reason, Bucket
 
 These functions return a new record and never change the one you pass in. Saving it is your job. Set `Now` in `TransitionOptions` to fix the time in tests. `ValidateRecord` takes decoded JSON or a `ModuleRecord`, and `ParseRecord` decodes and validates bytes.
 
+## Module registry and router
+
+```go
+reg, _ := versimo.ParseRegistry(data)
+match := versimo.MatchRoute(reg, "/orders/42?tab=items") // Holder "order", Params {"id": "42"}
+filled := versimo.ResolveRegistry(reg, modules, "user-42", nil)
+```
+
+`ResolveRegistry` returns one `FilledHolder` per holder. Pass `available`, the versions of each module inside the installed app, when the app cannot download modules. `ValidateRegistry` takes decoded JSON or a `RegistryRecord`. See [docs/registry.md](../../docs/registry.md).
+
 ## Tests
 
 ```sh

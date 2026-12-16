@@ -4,6 +4,7 @@ from .bucket import bucket_for
 from .client import Client, create_client
 from .errors import VersimoError
 from .health import HEALTH_ACTOR, HealthResult, HealthVerdict, check_health, evaluate_health
+from .registry import REGISTRY_FORMAT, FilledHolder, RegistryRecord, RouteMatch, match_route, resolve_registry, validate_registry
 from .resolve import resolve, resolve_version
 from .runtime import FileStorage, Runtime, RuntimeState, create_runtime, http_runtime_source, runtime_url
 from .runtime_file import RUNTIME_FORMAT, build_runtime_file, validate_runtime_file
@@ -16,8 +17,12 @@ __version__ = "0.3.0"
 
 __all__ = [
     "Client",
+    "FilledHolder",
     "FileStorage",
+    "REGISTRY_FORMAT",
     "RUNTIME_FORMAT",
+    "RegistryRecord",
+    "RouteMatch",
     "RolloutSource",
     "Runtime",
     "RuntimeState",
@@ -39,13 +44,16 @@ __all__ = [
     "evaluate_health",
     "http_runtime_source",
     "is_semver",
+    "match_route",
     "parse_semver",
     "promote",
     "resolve",
+    "resolve_registry",
     "resolve_version",
     "rollback",
     "runtime_url",
     "set_rollout",
     "validate_record",
+    "validate_registry",
     "validate_runtime_file",
 ]
