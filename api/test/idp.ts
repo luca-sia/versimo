@@ -34,7 +34,12 @@ export interface FakeIdp {
   calls: { url: string; body?: string; auth?: string | null }[];
   /** Publishes a new signing key under a new key id. */
   rotate(): Promise<void>;
+  /** A signed logout token for the session id, as the issuer posts to the back channel. */
+  logoutToken(sid?: string, tamper?: Pick<Tamper, 'claims' | 'header' | 'signWith'>): Promise<string>;
 }
+
+export const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+export const END_SESSION = `${ISSUER}/oauth2/end-session`;
 
 /** The code the fake accepts for a sign in. It carries the nonce and challenge, as the issuer's stored code would. */
 export const goodCode = (authorize: URL) =>
@@ -45,6 +50,14 @@ export function fakeIdp(sub = 'user-catalin', name = 'Catalin', tamper: Tamper =
   let current: Promise<CryptoKeyPair> | undefined;
   let kid = 1;
   const keys = () => (current ??= newKey());
+  const signed = async (head: string, body: string, signWith?: CryptoKey) => {
+    const signature = await crypto.subtle.sign(
+      RSA,
+      signWith ?? (await keys()).privateKey,
+      new TextEncoder().encode(`${head}.${body}`),
+    );
+    return `${head}.${body}.${b64url(new Uint8Array(signature))}`;
+  };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const headers = new Headers(init?.headers);
@@ -56,6 +69,7 @@ export function fakeIdp(sub = 'user-catalin', name = 'Catalin', tamper: Tamper =
         token_endpoint: `${ISSUER}/oauth2/token`,
         userinfo_endpoint: `${ISSUER}/oauth2/userinfo`,
         jwks_uri: `${ISSUER}/jwks`,
+        end_session_endpoint: END_SESSION,
         ...tamper.discovery,
       });
     }
@@ -71,17 +85,12 @@ export function fakeIdp(sub = 'user-catalin', name = 'Catalin', tamper: Tamper =
       }
       const now = Math.floor(Date.now() / 1000);
       const head = part({ alg: 'RS256', kid: `key-${kid}`, ...tamper.header });
-      const claims = JSON.stringify({ iss: ISSUER, aud: 'versimo', sub, nonce, iat: now, exp: now + 600, ...tamper.claims });
+      const claims = JSON.stringify({ iss: ISSUER, aud: 'versimo', sub, sid: `sid-${sub}`, nonce, iat: now, exp: now + 600, ...tamper.claims });
       const body = encode(tamper.rewrite?.(claims) ?? claims);
-      const signature = await crypto.subtle.sign(
-        RSA,
-        tamper.signWith ?? (await keys()).privateKey,
-        new TextEncoder().encode(`${head}.${body}`),
-      );
       return Response.json({
         access_token: `token-for-${sub}`,
         token_type: 'Bearer',
-        id_token: tamper.idToken === null ? undefined : `${head}.${body}.${b64url(new Uint8Array(signature))}`,
+        id_token: tamper.idToken === null ? undefined : await signed(head, body, tamper.signWith),
       });
     }
     if (url === `${ISSUER}/oauth2/userinfo`) {
@@ -97,6 +106,22 @@ export function fakeIdp(sub = 'user-catalin', name = 'Catalin', tamper: Tamper =
       kid += 1;
       current = newKey();
       await current;
+    },
+    async logoutToken(sid = `sid-${sub}`, t = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      const head = part({ alg: 'RS256', typ: 'logout+jwt', kid: `key-${kid}`, ...t.header });
+      const claims = {
+        iss: ISSUER,
+        aud: 'versimo',
+        sub,
+        sid,
+        iat: now,
+        exp: now + 120,
+        jti: crypto.randomUUID(),
+        events: { [LOGOUT_EVENT]: {} },
+        ...t.claims,
+      };
+      return signed(head, part(claims), t.signWith);
     },
   };
 }

@@ -29,8 +29,8 @@ export type Run = (cmd: string, args: string[]) => string;
 export interface ReleaseDeps {
   versimo: DeployClient;
   run: Run;
-  /** Answers true when the live API is healthy. */
-  healthy: () => Promise<boolean>;
+  /** Answers true when the live API is healthy, and when a version id is given, that version answers. */
+  healthy: (versionId?: string) => Promise<boolean>;
   log: (line: string) => void;
 }
 
@@ -124,7 +124,7 @@ export async function promote(deps: ReleaseDeps) {
   let reason: string;
   try {
     deploy(deps, [[nextId, 100]], `versimo-api ${tagOf(r.next)} promoted`);
-    if (!(await deps.healthy())) throw new Error('it failed its health check');
+    if (!(await deps.healthy(nextId))) throw new Error('it failed its health check');
     await deps.versimo.promote(MODULE);
     deps.log(`v${r.next} is current. v${r.current} is last.`);
     return;
@@ -156,6 +156,22 @@ export async function rollback(deps: ReleaseDeps) {
   deps.log(`v${r.last} is current again. Ship the fix as a patch.`);
 }
 
+/**
+ * GET /api/health: 200 with the database up, and when versionId is given, served by that Worker
+ * version. A promote is checked against the version it promoted, not just any healthy one.
+ */
+export async function answersHealthy(doFetch: typeof fetch, base: string, versionId?: string): Promise<boolean> {
+  try {
+    const res = await doFetch(`${base}/api/health`, { signal: AbortSignal.timeout(5000), headers: { 'cache-control': 'no-store' } });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { status?: string; db?: string; version?: string };
+    if (body.status !== 'ok' || body.db !== 'ok') return false;
+    return !versionId || body.version === versionId;
+  } catch {
+    return false;
+  }
+}
+
 async function main(argv: string[]) {
   const key = process.env.VERSIMO_DEPLOY_KEY;
   if (!key) throw new Error('Set VERSIMO_DEPLOY_KEY.');
@@ -167,11 +183,10 @@ async function main(argv: string[]) {
       if (res.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed`);
       return res.stdout;
     },
-    healthy: async () => {
-      for (let i = 0; i < 3; i++) {
-        const ok = await fetch(`${base}/api/me`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
-        if (ok) return true;
-        await new Promise((done) => setTimeout(done, 2000));
+    healthy: async (versionId) => {
+      for (let i = 0; i < 5; i++) {
+        if (await answersHealthy(fetch, base, versionId)) return true;
+        await new Promise((done) => setTimeout(done, 3000));
       }
       return false;
     },

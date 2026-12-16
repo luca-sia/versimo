@@ -42,6 +42,8 @@ export interface Env {
   OKMS_URL?: string;
   /** An AES service key with wrapKey and unwrapKey. */
   OKMS_KEY_ID?: string;
+  /** Cloudflare's version metadata binding. Its id goes in the health answer. */
+  CF_VERSION_METADATA?: { id?: string };
 }
 
 /** The KMS when all three settings are present, otherwise none, so customer keys stay on v1. */
@@ -110,7 +112,7 @@ export function createWorker(connect: Connect = postgres) {
         let res: Response;
         if (request.method === 'GET' && url.pathname === '/api/health') {
           const up = await pingDb(sql as unknown as Ping);
-          res = Response.json(healthBody(up), {
+          res = Response.json(healthBody(up, env.CF_VERSION_METADATA?.id), {
             status: up ? 200 : 503,
             headers: { 'cache-control': 'no-store' },
           });

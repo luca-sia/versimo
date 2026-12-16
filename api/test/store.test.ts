@@ -264,6 +264,26 @@ function contract(name: string, make: () => Promise<Store>) {
       await store.deleteProject(u.id, p.id);
       assert.deepEqual(await store.listArchiveRequests(p.id, 50), []);
     });
+
+    it('records an ended session once per token id', async () => {
+      const store = await make();
+      const sid = `sid-${crypto.randomUUID()}`;
+      const jti = `jti-${crypto.randomUUID()}`;
+      assert.equal(await store.sessionEnded(sid), false);
+      assert.equal(await store.endSession(sid, jti, 3600), true);
+      assert.equal(await store.sessionEnded(sid), true);
+      assert.equal(await store.endSession(sid, jti, 3600), false);
+      assert.equal(await store.endSession(sid, `${jti}-2`, 3600), true);
+      assert.equal(await store.sessionEnded(`${sid}-other`), false);
+    });
+
+    it('drops ended sessions older than the time to keep them', async () => {
+      const store = await make();
+      const sid = `sid-${crypto.randomUUID()}`;
+      await store.endSession(sid, `jti-${crypto.randomUUID()}`, 3600);
+      await store.endSession(`${sid}-later`, `jti-${crypto.randomUUID()}`, 0);
+      assert.equal(await store.sessionEnded(sid), false);
+    });
   });
 }
 
@@ -276,13 +296,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists history, modules, projects, users cascade');
+    await sql.unsafe('drop table if exists history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());

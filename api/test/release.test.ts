@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
-import { next, nextPatch, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
+import { answersHealthy, next, nextPatch, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
 function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean } = {}) {
@@ -66,8 +66,17 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     throw new Error(`unexpected wrangler ${a.join(' ')}`);
   };
   const lines: string[] = [];
-  const deps: ReleaseDeps = { versimo, run, healthy: async () => opts.healthy ?? true, log: (l) => lines.push(l) };
-  return { deps, deploys, lines, rec: () => rec, split: () => split };
+  const checked: Array<string | undefined> = [];
+  const deps: ReleaseDeps = {
+    versimo,
+    run,
+    healthy: async (versionId) => {
+      checked.push(versionId);
+      return opts.healthy ?? true;
+    },
+    log: (l) => lines.push(l),
+  };
+  return { deps, deploys, lines, checked, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -84,6 +93,7 @@ describe('API release through Versimo', () => {
     await promote(t.deps);
     assert.deepEqual(t.deploys.at(-1), ['cf-v1.1.0@100%']);
     assert.deepEqual([t.rec().last, t.rec().current, t.rec().next], ['1.0.0', '1.1.0', null]);
+    assert.deepEqual(t.checked, ['cf-v1.1.0'], 'the health check asks for the promoted version');
   });
 
   it('puts all traffic back on current when next fails its health check after promote', async () => {
@@ -188,5 +198,26 @@ describe('API release through Versimo', () => {
     const t = setup();
     await next(t.deps, 'patch');
     assert.equal(t.rec().next, '1.0.1');
+  });
+});
+
+describe('answersHealthy', () => {
+  const reply = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+  it('needs 200, status ok and db ok', async () => {
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test'), true);
+    assert.equal(await answersHealthy(reply(503, { status: 'error', db: 'error' }), 'https://v.test'), false);
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'error' }), 'https://v.test'), false);
+  });
+  it('with a version id, needs that version to be the one answering', async () => {
+    const live = reply(200, { status: 'ok', db: 'ok', version: 'cf-v1.1.0' });
+    assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.1.0'), true);
+    assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.2.0'), false);
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test', 'cf-v1.1.0'), false);
+  });
+  it('a network error is unhealthy, not a crash', async () => {
+    const broken = (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    assert.equal(await answersHealthy(broken, 'https://v.test'), false);
   });
 });
