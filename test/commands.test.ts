@@ -134,6 +134,7 @@ test('describes every command the same way for the CLI and the MCP', () => {
       'publish-bundle <module> <version> --platform <platform> --runtime-version <runtime-version> [--dir <dir>]',
       'history [--limit n]',
       'affected [map] [--all]',
+      'release-plan [plan] [--by <by>]',
     ],
   );
   assert.deepEqual(inputSchema(findCommand('rollout')!), {
@@ -149,4 +150,22 @@ test('describes every command the same way for the CLI and the MCP', () => {
     additionalProperties: false,
   });
   assert.deepEqual(Object.keys((inputSchema(findCommand('list')!) as { properties: object }).properties), []);
+});
+
+test('dry runs a native release from a file, with the records in it or from the API', async () => {
+  const rec = { module: 'app', last: '1.0.0', current: '1.1.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-03-12T09:30:00Z' };
+  const release = { release: '4.2.0', platform: 'ios', modules: [{ module: 'app', version: '1.2.0' }] };
+  const { calls, context } = fakeContext([], {
+    'versimo.release.json': JSON.stringify({ ...release, records: [rec] }),
+    'api.json': JSON.stringify(release),
+  });
+  const own = (await runCommand(context, 'release-plan', {})) as { modules: { keepLast: string }[]; overTheAir: boolean };
+  assert.equal(own.overTheAir, false);
+  assert.equal(own.modules[0]!.keepLast, '1.1.0');
+  assert.deepEqual(calls, []);
+  const fromApi = fakeContext([], { 'api.json': JSON.stringify(release) });
+  const list = fromApi.context.client() as unknown as { list: () => Promise<unknown> };
+  list.list = async () => [rec];
+  const viaApi = (await runCommand(fromApi.context, 'release-plan', { plan: 'api.json' })) as { modules: { to: string }[] };
+  assert.equal(viaApi.modules[0]!.to, '1.2.0');
 });

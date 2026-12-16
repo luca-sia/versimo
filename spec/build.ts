@@ -13,6 +13,7 @@ import {
   buildRuntimeFile,
   createRuntime,
   matchRoute,
+  planRelease,
   resolveRegistry,
   validateRegistry,
   VersimoError,
@@ -799,6 +800,48 @@ async function runtimeScenarios() {
   return out;
 }
 
+function releasePlans() {
+  const rec = (module: string, o: Record<string, unknown> = {}) => record({ module, last: '1.0.0', current: '1.1.0', next: null, rollout: 0, ...o });
+  const records = [rec('billing', { last: '2.3.1', current: '2.4.0' }), rec('sign-in'), rec('help-pages', { last: null, current: '1.0.0' })];
+  const base = { release: '4.2.0', platform: 'ios', modules: [{ module: 'billing', version: '2.5.0' }], records };
+  const cases: Record<string, unknown>[] = [];
+  const add = (name: string, o: Record<string, unknown> = {}, by?: string) => {
+    const input = { ...base, ...o };
+    const c: Record<string, unknown> = { name, input, now: NOW };
+    if (by !== undefined) c.by = by;
+    try {
+      c.expected = planRelease(input as never, { now: NOW, ...(by === undefined ? {} : { by }) });
+    } catch (err) {
+      if (!(err instanceof VersimoError)) throw err;
+      c.error = err.code;
+    }
+    cases.push(c);
+  };
+  add('one changed module on iOS', {}, 'alex');
+  add('one changed module on Android', { platform: 'android' });
+  add('changed and unchanged modules', { modules: [{ module: 'billing', version: '2.5.0' }, { module: 'sign-in', version: '1.1.0' }] });
+  add('unchanged module with no last drops nothing', { modules: [{ module: 'help-pages', version: '1.0.0' }] });
+  add('changed module with no last keeps current', { modules: [{ module: 'help-pages', version: '1.1.0' }] });
+  add('a module the release does not name is left alone', { modules: [{ module: 'sign-in', version: '1.1.0' }] });
+  add('own store steps and switch', { storeSteps: [10, 100], switchAfter: 50, switchSteps: [100] });
+  add('drafted next is replaced', { records: [rec('billing', { last: '2.3.1', current: '2.4.0', next: '2.4.5', rollout: 30 })] });
+  add('prerelease above current', { modules: [{ module: 'billing', version: '2.5.0-beta.1' }] });
+  add('release empty', { release: '' });
+  add('platform web', { platform: 'web' });
+  add('no modules', { modules: [] });
+  add('module without a record', { modules: [{ module: 'nope', version: '1.0.0' }] });
+  add('module named twice', { modules: [{ module: 'billing', version: '2.5.0' }, { module: 'billing', version: '2.6.0' }] });
+  add('version not semver', { modules: [{ module: 'billing', version: 'v2' }] });
+  add('version below current', { modules: [{ module: 'billing', version: '2.3.0' }] });
+  add('store steps empty', { storeSteps: [] });
+  add('store steps not ending at 100', { storeSteps: [10, 50] });
+  add('store steps not rising', { storeSteps: [50, 20, 100] });
+  add('switch steps with 0', { switchSteps: [0, 100] });
+  add('switch steps not ending at 100', { switchSteps: [50] });
+  add('switchAfter 101', { switchAfter: 101 });
+  return cases;
+}
+
 export async function buildVectors() {
   return {
     description:
@@ -818,6 +861,8 @@ export async function buildVectors() {
       registryRoute: 'expected is the holder and params of the first route matching path, or null. A query, a fragment and one trailing slash are ignored. * matches the rest of the path, which may be empty. Params are raw segments, not decoded.',
       registryResolve:
         'modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.',
+      releasePlan:
+        'input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module keeps no last copy.',
       runtimeBuild: 'modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.',
       runtime:
         'Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage.',
@@ -834,6 +879,7 @@ export async function buildVectors() {
     registryValidation: registryValidations(),
     registryRoute: registryRoutes(),
     registryResolve: registryResolves(),
+    releasePlan: releasePlans(),
     runtime: await runtimeScenarios(),
   };
 }

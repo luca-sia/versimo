@@ -2,6 +2,7 @@ import { readExport, type BundlePlatform } from './bundle.js';
 import { affectedModules, allModules, type AffectedMap, type AffectedResult } from './affected.js';
 import { CHANGE_FIELDS, changeFields, changeRefusal, missingChangeFields } from './change.js';
 import type { DeployClient } from './deploy.js';
+import { planRelease, type ReleaseInput, type ReleasePlan } from './release.js';
 import { VersimoError } from './types.js';
 
 export type ParamType = 'string' | 'number' | 'boolean' | 'lines';
@@ -132,6 +133,22 @@ export const COMMANDS: readonly Command[] = [
     run: async (context, input): Promise<AffectedResult> => {
       const map = JSON.parse(await context.readFile((input.map as string | undefined) ?? 'versimo.ci.json')) as AffectedMap;
       return input.all === true ? allModules(map) : affectedModules(map, (input.files as string[] | undefined) ?? []);
+    },
+  },
+  {
+    name: 'release-plan',
+    description:
+      'Dry run a native release: the phased store steps, the switch on by Versimo and which modules keep a last copy. Changes nothing.',
+    params: [
+      { name: 'plan', type: 'string', description: 'The release file. Default versimo.release.json.', positional: true },
+      { name: 'by', type: 'string', description: 'Who is shown as making the changes in the dry run.' },
+    ],
+    write: false,
+    run: async (context, input): Promise<ReleasePlan> => {
+      const file = JSON.parse(await context.readFile((input.plan as string | undefined) ?? 'versimo.release.json')) as Omit<ReleaseInput, 'records'> &
+        Partial<Pick<ReleaseInput, 'records'>>;
+      const records = file.records ?? (await context.client().list()).map((m) => ({ ...m }));
+      return planRelease({ ...file, records }, input.by === undefined ? {} : { by: input.by as string });
     },
   },
 ];
