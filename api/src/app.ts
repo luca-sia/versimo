@@ -603,7 +603,7 @@ export function createApp(deps: Deps) {
     if (!registry) return missing();
     const url = new URL(request.url);
     const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
-    if (user.length > 128 || /[\u0000-\u001f\u007f]/.test(user)) {
+    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
       return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
     }
     const path = url.searchParams.get('path');
