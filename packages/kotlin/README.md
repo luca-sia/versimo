@@ -73,6 +73,10 @@ record.toJson()
 
 Records are immutable data classes. Transitions return a new one and never change the input. Saving it is your job. Set `nowMillis` in `TransitionOptions` to fix the time in tests. `ModuleRecord.fromJson` parses and validates, and `validateRecord` checks any parsed JSON value.
 
+## On demand feature modules
+
+`OnDemandFeatures` installs a large optional module with Play Feature Delivery the first time it is needed, and Versimo still picks the version. It has no Android dependency: you pass a small `FeatureInstaller` that wraps `SplitInstallManager`. See [docs/android-feature-delivery.md](../../docs/android-feature-delivery.md).
+
 ## Tests
 
 ```sh

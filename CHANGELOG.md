@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- Kotlin: `OnDemandFeatures` for Android Play Feature Delivery. A large optional module is installed on demand through a `FeatureInstaller` the app supplies, and Versimo still picks its version. See [docs/android-feature-delivery.md](docs/android-feature-delivery.md)
 - Registry records: one record per app names its routes and the holders (screens and slots) behind them, and which module fills each holder. `matchRoute` finds the holder for a path and `resolveRegistry` says which module and version fills each holder for a user. Native apps pass `available` and fall back to a version they ship. TypeScript, Swift and Kotlin pass the same vectors. See [docs/registry.md](docs/registry.md)
 
 ## 0.5.0
