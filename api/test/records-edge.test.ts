@@ -241,6 +241,18 @@ describe('signed records', () => {
     assert.equal((await record()).headers.get('x-versimo-signature'), null);
   });
 
+  it('serves the record unsigned, not a 500, when the signing key is unusable', async () => {
+    const { record, edge } = await setUp({ signingKey: 'not a pem key' });
+    for (const expected of ['miss', 'hit']) {
+      const res = await record();
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-versimo-signature'), null);
+      assert.equal(res.headers.get('x-versimo-edge'), expected);
+      assert.equal((await res.json()).module, 'billing');
+    }
+    assert.equal(edge.entries.size, 1);
+  });
+
   it('signs a fresh record after a change, not the cached one', async () => {
     const { publicKey, privateKey } = keyPair();
     const { record, deploy } = await setUp({ signingKey: privateKey });

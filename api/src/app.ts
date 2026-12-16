@@ -601,7 +601,15 @@ export function createApp(deps: Deps) {
     if (!found) return missing();
     const body = JSON.stringify(toRecord(found));
     if (!edge) return answer(body, null, null);
-    const signature = edge.signingKey ? await signBody(edge.signingKey, body) : null;
+    // A set but unusable signing key must not take record reads down: log it and serve the record unsigned.
+    let signature: string | null = null;
+    if (edge.signingKey) {
+      try {
+        signature = await signBody(edge.signingKey, body);
+      } catch (error) {
+        logFailure('record_sign', error);
+      }
+    }
     const stored = new Response(body, {
       headers: {
         'content-type': 'application/json; charset=utf-8',
