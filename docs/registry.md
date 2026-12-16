@@ -48,7 +48,7 @@ const filled = resolveRegistry(registry, moduleRecords, { userId });
 
 A query, a fragment and one trailing slash are ignored. Params are the raw path segments, not decoded.
 
-Swift has `RegistryRecord(json:)`, `matchRoute`, `resolveRegistry` and `validateRegistry`. Kotlin has `RegistryRecord.fromJson`, `matchRoute`, `resolveRegistry` and `validateRegistry`. All three pass the same vectors in [spec/vectors.json](../spec/vectors.json).
+Swift has `RegistryRecord(json:)`, `matchRoute`, `resolveRegistry` and `validateRegistry`. Kotlin has `RegistryRecord.fromJson`, `matchRoute`, `resolveRegistry` and `validateRegistry`. Python has `validate_registry`, `match_route` and `resolve_registry`, which take the record as a dict and return `RouteMatch` and `FilledHolder` objects. Go has `ParseRegistry`, `ValidateRegistry`, `MatchRoute` and `ResolveRegistry`. All five pass the same vectors in [spec/vectors.json](../spec/vectors.json).
 
 ## React Native, Swift and Kotlin
 

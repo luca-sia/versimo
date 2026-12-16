@@ -73,6 +73,7 @@ These functions never change the dict you pass in. They return a new one with a 
 | `Client(source, ttl_ms=30000, now=None, fetch=None, timeout=10.0)` | `record`, `resolve`, `version`, `clear` |
 | `create_runtime(source=None, key=None, base=..., storage=None, defaults=None, refresh_ms=30000, jitter_ms=None, rollout=None, background=True)` | `ready`, `record`, `resolve`, `version`, `refresh`, `settle`, `state` |
 | `validate_runtime_file(value)`, `build_runtime_file(app, records)` | Runtime file helpers |
+| `validate_registry(value)`, `match_route(registry, path)`, `resolve_registry(registry, modules, user_id=None, available=None)` | Module registry and router, see [docs/registry.md](../../docs/registry.md) |
 | `VersimoError` | Has a `code`: `INVALID_INPUT`, `INVALID_RECORD`, `NOT_FOUND` or `SOURCE_ERROR` |
 
 The client is thread safe and blocking. Concurrent calls for one module share a single load.

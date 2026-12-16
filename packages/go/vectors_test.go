@@ -55,6 +55,36 @@ type vectors struct {
 			Valid bool   `json:"valid"`
 		} `json:"valid"`
 	} `json:"semver"`
+	RegistryValidation []struct {
+		Name     string   `json:"name"`
+		Registry any      `json:"registry"`
+		OK       bool     `json:"ok"`
+		Errors   []string `json:"errors"`
+	} `json:"registryValidation"`
+	RegistryRoute []struct {
+		Name     string         `json:"name"`
+		Registry map[string]any `json:"registry"`
+		Path     string         `json:"path"`
+		Expected *struct {
+			Holder string            `json:"holder"`
+			Params map[string]string `json:"params"`
+		} `json:"expected"`
+	} `json:"registryRoute"`
+	RegistryResolve []struct {
+		Name      string              `json:"name"`
+		Registry  map[string]any      `json:"registry"`
+		Modules   []map[string]any    `json:"modules"`
+		UserID    *string             `json:"userId"`
+		Available map[string][]string `json:"available"`
+		Expected  []struct {
+			Holder  string         `json:"holder"`
+			Module  string         `json:"module"`
+			Version *string        `json:"version"`
+			Channel *string        `json:"channel"`
+			Reason  string         `json:"reason"`
+			Props   map[string]any `json:"props"`
+		} `json:"expected"`
+	} `json:"registryResolve"`
 	Health []struct {
 		Name        string          `json:"name"`
 		Record      map[string]any  `json:"record"`
@@ -236,5 +266,105 @@ func TestHealthVectors(t *testing.T) {
 		if after, _ := json.Marshal(rec); string(after) != string(before) {
 			t.Errorf("%s: input record was changed", c.Name)
 		}
+	}
+}
+
+func toRegistry(t *testing.T, raw map[string]any) RegistryRecord {
+	t.Helper()
+	rec, err := registryFromValue(raw, "vector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestRegistryValidationVectors(t *testing.T) {
+	for _, c := range loadVectors(t).RegistryValidation {
+		r := ValidateRegistry(c.Registry)
+		if r.OK != c.OK {
+			t.Errorf("%s: ok = %v, want %v (%v)", c.Name, r.OK, c.OK, r.Errors)
+		}
+		fields := []string{}
+		for _, e := range r.Errors {
+			fields = append(fields, strings.SplitN(e, " ", 2)[0])
+		}
+		if !reflect.DeepEqual(fields, c.Errors) {
+			t.Errorf("%s: error fields %v, want %v", c.Name, fields, c.Errors)
+		}
+	}
+}
+
+func TestRegistryRouteVectors(t *testing.T) {
+	for _, c := range loadVectors(t).RegistryRoute {
+		got := MatchRoute(toRegistry(t, c.Registry), c.Path)
+		if c.Expected == nil {
+			if got != nil {
+				t.Errorf("%s: got %+v, want no match", c.Name, got)
+			}
+			continue
+		}
+		if got == nil {
+			t.Errorf("%s: no match, want %s", c.Name, c.Expected.Holder)
+			continue
+		}
+		if got.Holder != c.Expected.Holder || !reflect.DeepEqual(got.Params, c.Expected.Params) {
+			t.Errorf("%s: got %+v, want %+v", c.Name, got, c.Expected)
+		}
+	}
+}
+
+func TestRegistryResolveVectors(t *testing.T) {
+	for _, c := range loadVectors(t).RegistryResolve {
+		modules := []ModuleRecord{}
+		for _, m := range c.Modules {
+			modules = append(modules, toRecord(t, m))
+		}
+		user := ""
+		if c.UserID != nil {
+			user = *c.UserID
+		}
+		got := ResolveRegistry(toRegistry(t, c.Registry), modules, user, c.Available)
+		if len(got) != len(c.Expected) {
+			t.Errorf("%s: %d holders, want %d", c.Name, len(got), len(c.Expected))
+			continue
+		}
+		for i, e := range c.Expected {
+			g := got[i]
+			if g.Holder != e.Holder || g.Module != e.Module || !reflect.DeepEqual(g.Version, e.Version) ||
+				!reflect.DeepEqual(g.Channel, e.Channel) || g.Reason != e.Reason || !reflect.DeepEqual(g.Props, e.Props) {
+				t.Errorf("%s: holder %d got %+v, want %+v", c.Name, i, g, e)
+			}
+		}
+	}
+}
+
+func TestRegistryExampleLoads(t *testing.T) {
+	data, err := os.ReadFile("../../schema/examples/registry.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := ParseRegistry(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Holders) != 4 || reg.Holders[0].Holder != "home" {
+		t.Errorf("holders = %+v", reg.Holders)
+	}
+	if m := MatchRoute(reg, "/orders/7"); m == nil || m.Params["id"] != "7" {
+		t.Errorf("match = %+v", m)
+	}
+	if reg.Holders[3].Version == nil || *reg.Holders[3].Version != "1.0.0" {
+		t.Errorf("pinned version = %v", reg.Holders[3].Version)
+	}
+}
+
+func TestRegistryRefusesAnInvalidRecord(t *testing.T) {
+	_, err := ParseRegistry([]byte(`{"format":2}`))
+	var ve *Error
+	if !errors.As(err, &ve) || ve.Code != CodeInvalidRecord {
+		t.Errorf("want INVALID_RECORD, got %v", err)
+	}
+	if _, err := ParseRegistry([]byte(`{`)); !errors.As(err, &ve) || ve.Code != CodeInvalidRecord {
+		t.Errorf("bad JSON: want INVALID_RECORD, got %v", err)
 	}
 }
