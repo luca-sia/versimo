@@ -13,6 +13,7 @@ import type {
   NewArchiveRequest,
   PosthogStored,
   Project,
+  StaleSlot,
   Store,
   StoredModule,
   User,
@@ -275,6 +276,42 @@ export class PgStore implements Store {
       where project_id = ${projectId} and module = ${module} and to_version = ${version} and action <> 'rollout'
       order by id desc limit 1`;
     return row ? iso(row.at) : null;
+  }
+
+  async staleSlots(projectId: string, days: number, now = new Date()): Promise<StaleSlot[]> {
+    const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
+    const rows = await this.sql`
+      select s.module, s.slot, s.version, h.at
+      from (
+        select module, 'last' as slot, last as version from modules
+        where project_id = ${projectId} and last is not null and last <> ''
+        union all
+        select module, 'current', current from modules
+        where project_id = ${projectId} and current is not null and current <> ''
+        union all
+        select module, 'next', next from modules
+        where project_id = ${projectId} and next is not null and next <> ''
+      ) s
+      left join lateral (
+        select at from history
+        where project_id = ${projectId} and module = s.module and action <> 'rollout'
+          and (
+            (s.slot = 'last' and action = 'promote' and from_version = s.version)
+            or (s.slot <> 'last' and to_version = s.version)
+          )
+        order by id desc limit 1
+      ) m on true
+      left join lateral (
+        select at from history
+        where project_id = ${projectId} and module = s.module
+        order by id asc limit 1
+      ) f on true
+      cross join lateral (select coalesce(m.at, f.at) as at) h
+      where h.at is not null and h.at <= ${cutoff}::timestamptz`;
+    const order = { last: 0, current: 1, next: 2 };
+    return rows
+      .map((r): StaleSlot => ({ module: r.module, slot: r.slot, version: r.version, at: iso(r.at) }))
+      .sort((a, b) => a.module.localeCompare(b.module) || order[a.slot] - order[b.slot]);
   }
 
   async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {

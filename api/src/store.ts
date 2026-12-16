@@ -90,6 +90,14 @@ export interface KeyOwner {
 /** A module as stored. The same shape as a Versimo record, without the history. */
 export type StoredModule = Omit<ModuleRecord, 'history' | '$schema'>;
 
+/** One of a module's slots whose version has not changed for long enough. */
+export interface StaleSlot {
+  module: string;
+  slot: 'last' | 'current' | 'next';
+  version: string;
+  at: string;
+}
+
 /**
  * Everything the API keeps. Every call that takes an owner id only sees that
  * owner's projects, so one person can never read or change another's.
@@ -145,6 +153,12 @@ export interface Store {
   setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
+  /**
+   * Slots whose version has not changed for at least `days`. `current` and `next` are dated from the latest entry
+   * that set them, `last` from the latest promote that moved it there. A slot with no such entry (a `last` given at
+   * create time, or an import) is dated from the module's earliest entry.
+   */
+  staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
   /**
