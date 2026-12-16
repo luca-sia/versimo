@@ -44,9 +44,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality |
 | `DELETE /api/projects/:id/ai` | Remove the key. Reviews stop |
 | `GET /api/projects/:id/read-key` | `{ readKey: true \| false }`, whether the project has a read key |
-| `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working, apart from answers cached for up to 15 seconds |
+| `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working at once at the edge, apart from answers a browser or app cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
-| `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds. Any miss is a 404 |
+| `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds in the app and, when the edge cache is on, up to 60 seconds at the edge (see [Edge cache for records](#edge-cache-for-records)). `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. Any miss is a 404 |
 | `GET /api/runtime/:readKey.json` | Every module of the project in one runtime file for the app runtime. No session, CORS open, cached for 15 seconds. A strong `ETag` and `If-None-Match` give a 304 when nothing changed. `app` is a hash of the project id, not the id. Any miss is a 404 |
 | `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. Not signed yet (LV-3078). CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
 | `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
@@ -227,3 +227,13 @@ A migration file is never edited once applied: the run stops if a recorded file 
 6. **Deploy.** `npm run deploy`. Then deploy the site with the app change that calls this API.
 
 Done when you sign in on versimo.dev/app, add a project and it is still there after a refresh.
+
+## Edge cache for records
+
+`GET /api/records/:readKey/:module.json` is served from the Workers cache once a data centre has built it, so a read skips the module list and the JSON build. It is code only: the Worker uses `caches.default`, with no zone rule or config change.
+
+- The cache key is `<origin>/_edge/records/<projectId>/<module>.json`. It never holds the read key. The read key is still checked against the store on every request, so a rotated or removed key answers 404 at once even when the record is cached. Misses are never cached.
+- Apps still get `cache-control: public, max-age=15`. The stored copy lives at most 60 seconds (`s-maxage=60`). `x-versimo-edge` says `hit` or `miss`.
+- Every module change purges that module's record: new module, draft, rollout, promote, rollback, and a deleted project (all of its modules). Other modules stay cached. A failed change purges nothing.
+- The Workers cache clears only the data centre that took the change. Another data centre can serve the old record for at most 60 seconds. A read already in flight during a change can also store the old record again after the purge, so the same data centre can serve it for up to 60 seconds, with or without the global purge. The 60 second limit holds everywhere. The purge only shortens the wait in the usual case. To clear every data centre at once, set `CF_ZONE_ID` and `CF_PURGE_TOKEN` (a token that may purge cache for the zone) as Worker secrets. The Worker then also calls the Cloudflare purge API for the same URL. A failing purge is logged and never fails the change.
+- With `UPDATES_SIGNING_KEY` set, the body is signed once when it is built (RSA SHA-256, the key that signs manifests) and sent as `x-versimo-signature: sig="<base64>", keyid="main"`. A cache hit sends the signature stored with the body, so it always matches. An app that holds the matching public key can check that a record came from Versimo and was not changed on the way.

@@ -15,6 +15,7 @@ import {
 import { PgStore } from './pg-store.js';
 import { okms, type Fetcher, type Kms } from './seal.js';
 import type { EdgeCache, UpdatesBucket } from './updates.js';
+import { purgeVia, type RecordsEdge } from './records-edge.js';
 
 export interface Env {
   HYPERDRIVE: { connectionString: string };
@@ -36,6 +37,9 @@ export interface Env {
   UPDATES?: UpdatesBucket;
   /** PKCS#8 PEM that signs update manifests. Unset means signed requests answer 503. */
   UPDATES_SIGNING_KEY?: string;
+  /** Cloudflare zone id and an API token allowed to purge its cache. With both, a module change clears its record in every data centre. Unset means the purge reaches only the data centre that took the change. */
+  CF_ZONE_ID?: string;
+  CF_PURGE_TOKEN?: string;
   /** The mTLS client certificate for OVHcloud KMS. With OKMS_URL and OKMS_KEY_ID it seals customer keys. */
   OKMS?: Fetcher;
   /** https://<region>.okms.ovh.net/api/<okmsId> */
@@ -50,6 +54,18 @@ export interface Env {
 export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Kms | undefined {
   if (!env.OKMS || !env.OKMS_URL || !env.OKMS_KEY_ID) return undefined;
   return okms(env.OKMS, env.OKMS_URL, env.OKMS_KEY_ID);
+}
+
+/** The record edge cache: the Workers cache, signed with the update key, purged globally when the zone settings are set. */
+export function recordsEdge(env: Pick<Env, 'UPDATES_SIGNING_KEY' | 'CF_ZONE_ID' | 'CF_PURGE_TOKEN'>): RecordsEdge | undefined {
+  const cache = edgeCache();
+  if (!cache) return undefined;
+  const { CF_ZONE_ID: zoneId, CF_PURGE_TOKEN: token } = env;
+  return {
+    cache,
+    signingKey: env.UPDATES_SIGNING_KEY,
+    purge: zoneId && token ? purgeVia({ zoneId, token }) : undefined,
+  };
 }
 
 const edgeCache = (): EdgeCache | undefined =>
@@ -125,6 +141,7 @@ export function createWorker(connect: Connect = postgres) {
             store: new PgStore(sql),
             product: (name, action) => events.push(action ? { name, action } : { name }),
             updates: { bucket: env.UPDATES, signingKey: env.UPDATES_SIGNING_KEY, cache: edgeCache() },
+            records: recordsEdge(env),
             config: {
               issuer: env.ISSUER,
               clientId: env.CLIENT_ID,
