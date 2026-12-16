@@ -136,6 +136,16 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 - A `note` on the rollback goes to the model as what went wrong.
 - `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none.
 
+## Keys in the KMS
+
+Customer keys (PostHog and Anthropic) are sealed with AES-GCM before they reach the database. Without a KMS the key comes from `SESSION_SECRET` (`v1`). With one, each value gets a fresh data key from OVHcloud KMS, whose service key is created with protection level HSM so it never leaves the hardware, and only the wrapped data key is stored next to the value (`v2`). The purpose is bound in, so a PostHog value cannot be read as an Anthropic one.
+
+The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`, `OKMS_URL` (`https://<region>.okms.ovh.net/api/<okmsId>`) and `OKMS_KEY_ID` (an AES service key with wrapKey and unwrapKey, protection level HSM, not the SOFTWARE default). `v1` values keep opening after the switch, and a value is sealed as `v2` the next time it is saved. If the KMS refuses or takes longer than 3 seconds, the key reads as unreadable and the app asks for it again, it never falls back to another key.
+
+1. Upload the client certificate: `npx wrangler mtls-certificate upload --cert kms.pem --key kms.key --name versimo-okms`.
+2. Uncomment the block at the end of `wrangler.jsonc` with the certificate id and key id (add a comma after the `observability` line, and put the two vars in `vars`), merge, and let the deploy take it through next and promote.
+3. Save a key in the app and check the stored value starts with `v2.`.
+
 ## Data
 
 `migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.

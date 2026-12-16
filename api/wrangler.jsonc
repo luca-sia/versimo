@@ -36,4 +36,9 @@
   // Puts the Worker version id in GET /api/health, so a deploy can check which version answers.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "observability": { "enabled": true, "head_sampling_rate": 1 }
+  // OVHcloud KMS seals customer keys (v2) once all three are set. Not attached yet: an operator
+  // step (README, Keys in the KMS). Uncomment with the certificate id and the key id, and add a
+  // comma after the observability line above. The service key must be protection level HSM.
+  // "mtls_certificates": [{ "binding": "OKMS", "certificate_id": "<kms-vps certificate id>" }],
+  // and in vars: "OKMS_URL": "https://eu-west-par.okms.ovh.net/api/<okmsId>", "OKMS_KEY_ID": "<service key id>"
 }
