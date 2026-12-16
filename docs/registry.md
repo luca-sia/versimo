@@ -73,13 +73,15 @@ PUT /api/deploy/registry     body: the registry record, answers { registry }
 GET /api/deploy/registry     answers { registry }, or 404 when none is saved
 ```
 
+A holder `version` pins every user to that version, so a save is a release change. When the project asks for change fields (`GET /api/deploy/settings`), send `reason`, `ticket` or `environment` next to the record's own keys. A save without a required one answers 400. They are taken off before the record is checked, so the saved record is the registry alone. A save writes no history line yet (LV-3079).
+
 An app holding the read key asks for its holders already filled for one user:
 
 ```
 GET /api/registry/<read key>.json?user=<user id>&path=/orders/42
 ```
 
-The user comes from `?user=` or the `versimo-user-id` header, at most 128 printable characters, and `?user=` wins. With no user the answer is the stable version, as `resolve` gives it. `path` is optional: when sent, `match` holds the result of `matchRoute` (`{ holder, params }` or `null`).
+The user comes from the `versimo-user-id` header or `?user=`, at most 128 printable characters, and `?user=` wins when both are sent. Prefer the header: a query string reaches request logs on the way, a header does not. With no user the answer is the stable version, as `resolve` gives it. `path` is optional: when sent, `match` holds the result of `matchRoute` (`{ holder, params }` or `null`).
 
 ```json
 {
@@ -91,6 +93,10 @@ The user comes from `?user=` or the `versimo-user-id` header, at most 128 printa
 }
 ```
 
-The holders come from `resolveRegistry` over the project's module records, so a user falls in the same rollout bucket here as in the router. The answer differs per user, so it is `private` with `Vary: versimo-user-id`, has a strong ETag and answers 304 to `If-None-Match`. A bad key, or a project with no registry, answers 404. Native apps that pass `available` to `resolveRegistry` fetch the record and the runtime file instead and fill the holders themselves.
+The holders come from `resolveRegistry` over the project's module records, so a user falls in the same rollout bucket here as in the router. The answer differs per user, so it is `private` with `Vary: versimo-user-id`, has a strong ETag and answers 304 to `If-None-Match`. A bad key, or a project with no registry, answers 404. A user id over 128 characters or with a control character answers 400.
+
+The answer is not signed yet: an app trusts it through TLS and the read key, the same as the runtime file. A signed record is LV-3078.
+
+Swift and Kotlin apps that pass `available` cannot use the filled holders. A filled holder carries a version, so `resolveRegistry` would treat it as a pin and skip the fallback to current and last. They need the raw record, which this route does not send. Until LV-3078 adds a read key route for it, CI fetches the raw record with `GET /api/deploy/registry` at build time and ships it in the app, and the app takes the module records from the runtime file (`GET /api/runtime/<read key>.json`) and fills the holders itself. A registry change then reaches those apps with the next store release, while module rollouts still reach them through the runtime file.
 
 Needs migration `0009_registries.sql`.

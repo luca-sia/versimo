@@ -201,7 +201,9 @@ export class MemoryStore implements Store {
   }
 
   async setRegistry(projectId: string, record: RegistryRecord): Promise<void> {
-    if (this.modules.has(projectId)) this.registries.set(projectId, structuredClone(record));
+    // Postgres refuses an unknown project through the foreign key, so this does too.
+    if (!this.projects.has(projectId)) throw new Error(`No project ${projectId}`);
+    this.registries.set(projectId, structuredClone(record));
   }
 
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {

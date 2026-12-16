@@ -56,6 +56,18 @@ describe('registry deploy routes', () => {
     assert.deepEqual((await (await deploy('GET', '/registry')).json()).registry, registry);
   });
 
+  it('asks for the project\'s change fields and keeps them out of the saved record', async () => {
+    const { deploy } = await updatesApp({ bucket: null, changeSettings: async () => ({ required: ['reason', 'ticket'] }) });
+    const refused = await deploy('PUT', '/registry', registry);
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /needs reason, ticket on every change/);
+    assert.equal((await deploy('GET', '/registry')).status, 404);
+    const put = await deploy('PUT', '/registry', { ...registry, reason: 'Pin help pages', ticket: 'LV-2768', environment: 'production' });
+    assert.equal(put.status, 200);
+    assert.deepEqual((await put.json()).registry, registry);
+    assert.deepEqual((await (await deploy('GET', '/registry')).json()).registry, registry);
+  });
+
   it('needs a deploy key', async () => {
     const { app } = await setup();
     const res = await app(new Request(`${ORIGIN}/api/deploy/registry`, { method: 'PUT', body: JSON.stringify(registry) }));
@@ -126,7 +138,17 @@ describe('public registry route', () => {
     assert.notEqual((await read('?user=u-1')).headers.get('etag'), etag);
   });
 
-  it('answers 404 for a bad key, no registry or a malformed user, and answers preflight', async () => {
+  it('treats only a bare * as any ETag, not a * inside a quoted tag', async () => {
+    const { deploy, read } = await setup();
+    await deploy('PUT', '/registry', registry);
+    const etag = (await read('?user=u-1')).headers.get('etag')!;
+    assert.equal((await read('?user=u-1', { 'if-none-match': '"x,*,y"' })).status, 200);
+    assert.equal((await read('?user=u-1', { 'if-none-match': '"x", "*"' })).status, 200);
+    assert.equal((await read('?user=u-1', { 'if-none-match': `"x,y", W/${etag}` })).status, 304);
+    assert.equal((await read('?user=u-1', { 'if-none-match': ' * ' })).status, 304);
+  });
+
+  it('answers 404 for a bad key or no registry, 400 for a malformed user, and answers preflight', async () => {
     const { read, app, deploy } = await setup();
     assert.equal((await read()).status, 404);
     await deploy('PUT', '/registry', registry);

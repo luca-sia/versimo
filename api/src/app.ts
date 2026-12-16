@@ -13,6 +13,7 @@ import {
   type RegistryRecord,
 } from '../../src/index.js';
 import {
+  CHANGE_FIELDS,
   changeRefusal,
   isClientLabel,
   missingChangeFields,
@@ -577,12 +578,19 @@ export function createApp(deps: Deps) {
     throw new HttpError(404, 'Not found');
   }
 
+  /**
+   * Replaces the project's registry. A holder `version` pins every user, so this is a release change and
+   * carries the project's required change fields like any other. They travel next to the record's keys
+   * and are taken off before the record is checked and saved.
+   */
   async function putRegistry(projectId: string, request: Request): Promise<Response> {
     const input = await body(request);
-    const result = validateRegistry(input);
+    await checkChange(projectId, input);
+    const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
+    const result = validateRegistry(record);
     if (!result.ok) throw new HttpError(400, result.errors.join('; '));
-    await store.setRegistry(projectId, input as unknown as RegistryRecord);
-    return json({ registry: input });
+    await store.setRegistry(projectId, record as unknown as RegistryRecord);
+    return json({ registry: record });
   }
 
   /**

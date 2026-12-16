@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { ChangeSettings } from '../../src/change.js';
 import { createApp } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { ListedObject, StoredObject, UpdatesBucket } from '../src/updates.js';
@@ -165,7 +166,14 @@ const hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** An app on a memory store and bucket, with a project, its read and deploy keys and the given signing key. */
 export async function updatesApp(
-  opts: { signingKey?: string; bucket?: MemoryBucket | null; cache?: MemoryCache; maxAssetBytes?: number; maxProjectBytes?: number } = {},
+  opts: {
+    signingKey?: string;
+    bucket?: MemoryBucket | null;
+    cache?: MemoryCache;
+    maxAssetBytes?: number;
+    maxProjectBytes?: number;
+    changeSettings?: () => Promise<ChangeSettings>;
+  } = {},
 ) {
   const store = new MemoryStore();
   const project = await store.createProject('owner-1', 'Mobile');
@@ -176,6 +184,7 @@ export async function updatesApp(
     store,
     config: { issuer: 'https://idp.test', clientId: 'versimo', clientSecret: 'x', sessionSecret: 's'.repeat(40), appOrigin: ORIGIN },
     updates: { bucket, signingKey: opts.signingKey, cache: opts.cache, maxAssetBytes: opts.maxAssetBytes, maxProjectBytes: opts.maxProjectBytes },
+    changeSettings: opts.changeSettings,
   });
   const deploy = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
     app(
