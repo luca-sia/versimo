@@ -183,10 +183,15 @@ jobs:
         run: go test ./...
         working-directory: packages/go
 
+  # The Kotlin and Swift jobs prove spec/vectors.json in each port. They run when spec/, schema/,
+  # src/ or that port changes (versimo.ci.json), on every nightly run, and are required checks.
+  # They run on the private runners. A pull request from a fork never reaches a private runner:
+  # it falls back to a GitHub hosted one with the same check name.
   kotlin:
     needs: changes
     if: needs.changes.outputs.kotlin == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","lucasia-ci"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -202,10 +207,22 @@ jobs:
   swift:
     needs: changes
     if: needs.changes.outputs.swift == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","lucasia-ci-docker"]') || 'macos-latest' }}
+    timeout-minutes: 30
+    env:
+      PRIVATE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
-      - run: swift test
+      # Private runners are Linux with Docker, so SwiftPM runs in the official image.
+      - name: Test and build in the Swift image (private runner)
+        if: env.PRIVATE == 'true'
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src swift:5.10 \
+            bash -euc 'swift test --package-path packages/swift && swift build'
+      - name: Test (hosted fallback for forks)
+        if: env.PRIVATE != 'true'
+        run: swift test
         working-directory: packages/swift
-      - name: Build from the repository root, as SwiftPM users do
+      - name: Build from the repository root, as SwiftPM users do (hosted fallback for forks)
+        if: env.PRIVATE != 'true'
         run: swift build
