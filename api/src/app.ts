@@ -37,7 +37,8 @@ import { logFailure, type ProductEventName } from './obs.js';
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal, type Kms } from './seal.js';
-import { createUpdates, type UpdatesDeps } from './updates.js';
+import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
+import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -70,6 +71,8 @@ export interface Deps {
   product?: (name: ProductEventName, action?: string) => void;
   /** The update server bucket, signing key and edge cache. Without a bucket the update routes answer 503. */
   updates?: UpdatesDeps;
+  /** The edge cache of module records, purged per module on every change. Without it every read goes to the store. */
+  records?: RecordsEdge;
 }
 
 interface Session {
@@ -425,6 +428,7 @@ export function createApp(deps: Deps) {
     };
     const ok = await store.createModule(projectId, fromRecord(record), entry, actorOf(s));
     if (!ok) throw new HttpError(409, `A module called ${record.module} already exists`);
+    await purgeRecords(projectId, [record.module]);
     const synced = await syncShares(s.uid, projectId, [fromRecord(record)]);
     tell('module_created', 'create');
     return json({ module: fromRecord(record), posthog: synced }, 201);
@@ -466,6 +470,7 @@ export function createApp(deps: Deps) {
       actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
+    await purgeRecords(projectId, [module]);
     tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
@@ -578,12 +583,52 @@ export function createApp(deps: Deps) {
     if (!isKey('read', key) || !slug) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
+    const edge = deps.records;
+    const cacheKey = new Request(recordCacheUrl(config.appOrigin, owner.projectId, slug), { method: 'GET' });
+    const answer = (body: string, signature: string | null, state: 'hit' | 'miss' | null) => {
+      const headers: Record<string, string> = {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=15',
+        'access-control-allow-origin': '*',
+      };
+      if (signature) headers['x-versimo-signature'] = signature;
+      if (state) headers['x-versimo-edge'] = state;
+      return new Response(body, { headers });
+    };
+    const cached = await edge?.cache.match(cacheKey);
+    if (cached) return answer(await cached.text(), cached.headers.get('x-versimo-signature'), 'hit');
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === slug);
     if (!found) return missing();
-    return json(toRecord(found), 200, {
-      'cache-control': 'public, max-age=15',
-      'access-control-allow-origin': '*',
+    const body = JSON.stringify(toRecord(found));
+    if (!edge) return answer(body, null, null);
+    const signature = edge.signingKey ? await signBody(edge.signingKey, body) : null;
+    const stored = new Response(body, {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': `public, max-age=${RECORD_EDGE_TTL}, s-maxage=${RECORD_EDGE_TTL}`,
+        ...(signature ? { 'x-versimo-signature': signature } : {}),
+      },
     });
+    const put = edge.cache.put(cacheKey, stored).catch((error) => logFailure('record_edge_put', error));
+    if (deps.waitUntil) deps.waitUntil(put);
+    else await put;
+    return answer(body, signature, 'miss');
+  }
+
+  /** Clears the edge copy of these modules, here and through the global purge hook. A failure is logged and never undoes the change. */
+  async function purgeRecords(projectId: string, modules: string[]): Promise<void> {
+    const edge = deps.records;
+    if (!edge || modules.length === 0) return;
+    const urls = modules.map((m) => recordCacheUrl(config.appOrigin, projectId, m));
+    const work = Promise.all([
+      ...urls.map((u) => edge.cache.delete?.(new Request(u, { method: 'GET' }))),
+      edge.purge?.(urls),
+    ]).then(
+      () => undefined,
+      (error) => logFailure('record_edge_purge', error),
+    );
+    if (deps.waitUntil) deps.waitUntil(work);
+    else await work;
   }
 
   /** Every module of the project in one runtime file, for an app holding the read key. Sends 304 when the ETag matches. */
@@ -1005,7 +1050,9 @@ export function createApp(deps: Deps) {
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
+        const names = (await store.listModules(p.id)).map((m) => m.module);
         await store.deleteProject(s.uid, p.id);
+        await purgeRecords(p.id, names);
         tell('project_deleted');
         return new Response(null, { status: 204 });
       }
