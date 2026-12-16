@@ -83,6 +83,7 @@ describe('record edge cache', () => {
     for (const res of [await record(), await record()]) {
       assert.match(res.headers.get('cache-control')!, /public, max-age=15/);
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(res.headers.get('access-control-expose-headers'), 'x-versimo-signature, x-versimo-edge');
       assert.deepEqual(res.headers.getSetCookie(), []);
     }
   });

@@ -590,6 +590,7 @@ export function createApp(deps: Deps) {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'public, max-age=15',
         'access-control-allow-origin': '*',
+        'access-control-expose-headers': 'x-versimo-signature, x-versimo-edge',
       };
       if (signature) headers['x-versimo-signature'] = signature;
       if (state) headers['x-versimo-edge'] = state;
