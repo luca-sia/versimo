@@ -56,6 +56,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
 | `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` carries the project's required change fields next to the record's keys, as every change does. No history line yet (LV-3079) |
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
+| `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, with the date of its last history entry. `days` is 1 to 365, default 30, anything else answers 400 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/deploy/assets/missing` `{ hashes }` | CI: the bundle asset hashes this project has not uploaded yet, at most 2000 |
 | `PUT /api/deploy/assets/:hash` | CI: one asset, raw bytes, stored once under its base64url SHA-256. 201 stored, 200 already there, 400 when the bytes do not match, 413 past 50 MB or past the project's 2 GB of update storage |

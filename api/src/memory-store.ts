@@ -11,6 +11,7 @@ import type {
   NewArchiveRequest,
   PosthogStored,
   Project,
+  StaleSlot,
   Store,
   StoredModule,
   User,
@@ -217,6 +218,23 @@ export class MemoryStore implements Store {
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
     const found = this.history.filter((h) => h.projectId === projectId && h.module === module && h.to === version && h.action !== 'rollout');
     return found.at(-1)?.at ?? null;
+  }
+
+  async staleSlots(projectId: string, days: number, now = new Date()): Promise<StaleSlot[]> {
+    const cutoff = now.getTime() - days * 86_400_000;
+    const out: StaleSlot[] = [];
+    const modules = [...(this.modules.get(projectId)?.values() ?? [])].sort((a, b) => a.module.localeCompare(b.module));
+    for (const m of modules) {
+      for (const slot of ['last', 'current', 'next'] as const) {
+        const version = m[slot];
+        if (!version) continue;
+        const found = this.history
+          .filter((h) => h.projectId === projectId && h.module === m.module && h.to === version && h.action !== 'rollout')
+          .at(-1);
+        if (found && Date.parse(found.at) <= cutoff) out.push({ module: m.module, slot, version, at: found.at });
+      }
+    }
+    return out;
   }
 
   async createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest> {

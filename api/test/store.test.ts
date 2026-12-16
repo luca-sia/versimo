@@ -206,6 +206,67 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.servedSince(p.id, 'search', '1.0.0'), null);
     });
 
+    it('lists slots whose version has not changed for at least the given days', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('stale'));
+      const p = await store.createProject(u.id, 'Shop');
+      const other = await store.createProject(u.id, 'Other');
+      const now = new Date('2026-12-16T12:00:00.000Z');
+      const day = 86_400_000;
+      const ago = (n: number) => new Date(now.getTime() - n * day).toISOString();
+      const deploy: Actor = { kind: 'deploy', userId: null, client: null };
+      const mod = (module: string, last: string | null, current: string, next: string | null): StoredModule => ({
+        ...billing,
+        module,
+        last,
+        current,
+        next,
+        updatedAt: ago(100),
+      });
+      await store.createModule(
+        p.id,
+        mod('billing', '0.9.0', '1.0.0', '1.1.0'),
+        { ...entry('create', '0.9.0'), module: 'billing', at: ago(60) },
+        deploy,
+      );
+      await store.updateModule(
+        p.id,
+        'billing',
+        (m) => ({
+          record: m,
+          entries: [
+            { ...entry('draft', '1.0.0'), module: 'billing', at: ago(40) },
+            { ...entry('draft', '1.1.0'), module: 'billing', at: ago(10) },
+            { ...entry('rollout', '1.0.0'), module: 'billing', at: ago(1) },
+          ],
+        }),
+        deploy,
+      );
+      await store.createModule(p.id, mod('search', null, '2.0.0', null), { ...entry('create', '2.0.0'), module: 'search', at: ago(30) }, deploy);
+      await store.createModule(p.id, mod('fresh', null, '1.0.0', null), { ...entry('create', '1.0.0'), module: 'fresh', at: ago(29) }, deploy);
+      await store.createModule(other.id, mod('elsewhere', null, '1.0.0', null), { ...entry('create', '1.0.0'), module: 'elsewhere', at: ago(90) }, deploy);
+
+      assert.deepEqual(await store.staleSlots(p.id, 30, now), [
+        { module: 'billing', slot: 'last', version: '0.9.0', at: ago(60) },
+        { module: 'billing', slot: 'current', version: '1.0.0', at: ago(40) },
+        { module: 'search', slot: 'current', version: '2.0.0', at: ago(30) },
+      ]);
+      assert.deepEqual((await store.staleSlots(p.id, 31, now)).map((s) => [s.module, s.slot]), [
+        ['billing', 'last'],
+        ['billing', 'current'],
+      ]);
+      assert.deepEqual((await store.staleSlots(p.id, 10, now)).map((s) => [s.module, s.slot, s.version]), [
+        ['billing', 'last', '0.9.0'],
+        ['billing', 'current', '1.0.0'],
+        ['billing', 'next', '1.1.0'],
+        ['fresh', 'current', '1.0.0'],
+        ['search', 'current', '2.0.0'],
+      ]);
+      assert.deepEqual(await store.staleSlots(other.id, 30, now), [
+        { module: 'elsewhere', slot: 'current', version: '1.0.0', at: ago(90) },
+      ]);
+    });
+
     it('records the MCP client that made a change with the deploy key', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mcp-mod'));

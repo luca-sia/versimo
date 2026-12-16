@@ -557,6 +557,13 @@ export function createApp(deps: Deps) {
     if (collection === 'settings' && !moduleName && request.method === 'GET') {
       return json({ changeRequest: await changeSettings(owner.projectId) });
     }
+    if (collection === 'stale' && !moduleName && request.method === 'GET') {
+      const raw = new URL(request.url).searchParams.get('days');
+      if (raw !== null && !/^\d+$/.test(raw)) throw new HttpError(400, 'days must be a whole number from 1 to 365');
+      const days = raw === null ? 30 : Number(raw);
+      if (days < 1 || days > 365) throw new HttpError(400, 'days must be a whole number from 1 to 365');
+      return json({ stale: await store.staleSlots(owner.projectId, days) });
+    }
     if (collection === 'registry' && !moduleName) {
       if (request.method === 'GET') {
         const registry = await store.getRegistry(owner.projectId);
