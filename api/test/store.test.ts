@@ -4,7 +4,7 @@ import { after, before, describe, it } from 'node:test';
 
 import postgres from 'postgres';
 
-import { buildRuntimeFile, validateRuntimeFile } from '../../src/index.js';
+import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
 import type { Actor, AuditEntry, Store, StoredModule } from '../src/store.js';
@@ -265,6 +265,31 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.listArchiveRequests(p.id, 50), []);
     });
 
+    it('keeps one registry per project, replaces it and drops it with the project', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('registry'));
+      const p = await store.createProject(u.id, 'Shop');
+      const other = await store.createProject(u.id, 'Other');
+      const registry: RegistryRecord = {
+        format: 1,
+        registry: 'shop-app',
+        updatedAt: '2026-03-12T09:30:00Z',
+        routes: [{ path: '/orders/:id', holder: 'order' }],
+        holders: [{ holder: 'order', module: 'billing', version: '1.0.0', props: { layout: 'detail', columns: [1, 2] } }],
+      };
+      assert.equal(await store.getRegistry(p.id), null);
+      await store.setRegistry(p.id, registry);
+      assert.deepEqual(await store.getRegistry(p.id), registry);
+      assert.equal(await store.getRegistry(other.id), null);
+      const next: RegistryRecord = { ...registry, updatedAt: '2026-04-01T00:00:00Z', holders: [{ holder: 'order', module: 'billing' }] };
+      await store.setRegistry(p.id, next);
+      assert.deepEqual(await store.getRegistry(p.id), next);
+      assert.equal(await store.getRegistry(other.id), null);
+      await assert.rejects(store.setRegistry(crypto.randomUUID(), registry));
+      assert.equal(await store.deleteProject(u.id, p.id), true);
+      assert.equal(await store.getRegistry(p.id), null);
+    });
+
     it('records an ended session once per token id', async () => {
       const store = await make();
       const sid = `sid-${crypto.randomUUID()}`;
@@ -296,13 +321,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
