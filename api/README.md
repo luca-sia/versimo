@@ -48,11 +48,13 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
 | `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds in the app and, when the edge cache is on, up to 60 seconds at the edge (see [Edge cache for records](#edge-cache-for-records)). `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. Any miss is a 404 |
 | `GET /api/runtime/:readKey.json` | Every module of the project in one runtime file for the app runtime. No session, CORS open, cached for 15 seconds. A strong `ETag` and `If-None-Match` give a 304 when nothing changed. `app` is a hash of the project id, not the id. Any miss is a 404 |
+| `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. Not signed yet (LV-3078). CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
 | `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
 | `GET`, `POST`, `DELETE /api/projects/:id/deploy-key` | The same for the deploy key, `{ deployKey: "vdk_..." }` |
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
 | `POST /api/deploy/modules` `{ module, current, last? }` | CI: new module |
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
+| `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` carries the project's required change fields next to the record's keys, as every change does. No history line yet (LV-3079) |
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/deploy/assets/missing` `{ hashes }` | CI: the bundle asset hashes this project has not uploaded yet, at most 2000 |

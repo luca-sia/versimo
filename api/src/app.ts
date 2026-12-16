@@ -4,11 +4,16 @@ import {
   rollback,
   setRollout,
   buildRuntimeFile,
+  matchRoute,
+  resolveRegistry,
   validateRecord,
+  validateRegistry,
   VersimoError,
   type ModuleRecord,
+  type RegistryRecord,
 } from '../../src/index.js';
 import {
+  CHANGE_FIELDS,
   changeRefusal,
   isClientLabel,
   missingChangeFields,
@@ -185,6 +190,11 @@ const RUNTIME_CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'if-none-match',
   'access-control-expose-headers': 'etag',
+};
+
+const REGISTRY_CORS = {
+  ...RUNTIME_CORS,
+  'access-control-allow-headers': 'if-none-match, versimo-user-id',
 };
 
 async function sha256(value: string): Promise<string> {
@@ -547,6 +557,14 @@ export function createApp(deps: Deps) {
     if (collection === 'settings' && !moduleName && request.method === 'GET') {
       return json({ changeRequest: await changeSettings(owner.projectId) });
     }
+    if (collection === 'registry' && !moduleName) {
+      if (request.method === 'GET') {
+        const registry = await store.getRegistry(owner.projectId);
+        if (!registry) throw new HttpError(404, 'No registry saved');
+        return json({ registry });
+      }
+      if (request.method === 'PUT') return putRegistry(owner.projectId, request);
+    }
     if (collection === 'assets' && moduleName && !action) {
       if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
       if (request.method === 'PUT') return updates.putAsset(owner.projectId, moduleName, request);
@@ -563,6 +581,62 @@ export function createApp(deps: Deps) {
       return changeModule(actor, owner.projectId, moduleName, action, request);
     }
     throw new HttpError(404, 'Not found');
+  }
+
+  /**
+   * Replaces the project's registry. A holder `version` pins every user, so this is a release change and
+   * carries the project's required change fields like any other. They travel next to the record's keys
+   * and are taken off before the record is checked and saved.
+   */
+  async function putRegistry(projectId: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    await checkChange(projectId, input);
+    const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
+    const result = validateRegistry(record);
+    if (!result.ok) throw new HttpError(400, result.errors.join('; '));
+    await store.setRegistry(projectId, record as unknown as RegistryRecord);
+    return json({ registry: record });
+  }
+
+  /**
+   * The project's registry with every holder filled for one user, for an app holding the read key.
+   * The user comes from ?user= or the versimo-user-id header, and picks the module versions with the
+   * same bucketing as the router. The answer differs per user, so it is private to the caller.
+   */
+  async function publicRegistry(request: Request, file: string | undefined): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { ...REGISTRY_CORS, 'access-control-max-age': '86400' } });
+    }
+    const missing = () => json({ error: 'Not found' }, 404, REGISTRY_CORS);
+    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    if (!isKey('read', key)) return missing();
+    const owner = await store.projectForKey('read', await sha256(key));
+    if (!owner) return missing();
+    const registry = await store.getRegistry(owner.projectId);
+    if (!registry) return missing();
+    const url = new URL(request.url);
+    const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
+    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
+      return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+    }
+    const path = url.searchParams.get('path');
+    const answer: Record<string, unknown> = {
+      registry: registry.registry,
+      updatedAt: registry.updatedAt,
+      routes: registry.routes,
+      holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
+    };
+    if (path !== null) answer.match = matchRoute(registry, path);
+    const text = JSON.stringify(answer);
+    const headers = {
+      ...REGISTRY_CORS,
+      etag: `"${await sha256(text)}"`,
+      'cache-control': 'private, max-age=15',
+      vary: 'versimo-user-id',
+    };
+    const sent = sentEtags(request);
+    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    return new Response(text, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
   }
 
   function deployActor(request: Request, owner: KeyOwner): Session {
@@ -1027,6 +1101,15 @@ export function createApp(deps: Deps) {
       } catch (error) {
         logFailure('runtime', error);
         return json({ error: 'Something went wrong' }, 500, RUNTIME_CORS);
+      }
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'registry' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+      try {
+        return await publicRegistry(request, parts[2]);
+      } catch (error) {
+        logFailure('registry', error);
+        return json({ error: 'Something went wrong' }, 500, REGISTRY_CORS);
       }
     }
 

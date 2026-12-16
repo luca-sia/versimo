@@ -17,6 +17,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { RegistryRecord } from '../../src/index.js';
 
 const KEY_COLUMN: Record<KeyKind, string> = { read: 'read_key_hash', deploy: 'deploy_key_hash' };
 
@@ -244,6 +245,21 @@ export class PgStore implements Store {
       await touch(tx, projectId);
       return m;
     }) as Promise<StoredModule | null>;
+  }
+
+  async getRegistry(projectId: string): Promise<RegistryRecord | null> {
+    const [row] = await this.sql`select record from registries where project_id = ${projectId}`;
+    return row ? (row.record as RegistryRecord) : null;
+  }
+
+  async setRegistry(projectId: string, record: RegistryRecord): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`
+        insert into registries (project_id, record, updated_at)
+        values (${projectId}, ${tx.json(record as unknown as postgres.JSONValue)}, now())
+        on conflict (project_id) do update set record = excluded.record, updated_at = now()`;
+      await touch(tx, projectId);
+    });
   }
 
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {

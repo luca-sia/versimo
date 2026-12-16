@@ -183,10 +183,15 @@ jobs:
         run: go test ./...
         working-directory: packages/go
 
+  # Kotlin and Swift prove spec/vectors.json in each port. They run when spec/, schema/, src/ or
+  # that port changes (versimo.ci.json), on the nightly run, and are required checks.
+  # They stay on GitHub hosted runners: this repository is public and the private runner group
+  # does not take public repositories (LV-3072 asks for the private runners once it does).
   kotlin:
     needs: changes
     if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -203,6 +208,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: swift test

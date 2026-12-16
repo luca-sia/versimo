@@ -23,7 +23,14 @@ test('a port change runs only that port', () => {
 });
 
 test('a TypeScript change runs TypeScript and the API that uses it', () => {
-  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'ts']);
+  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'kotlin', 'swift', 'ts']);
+});
+
+test('a TypeScript or spec change also runs the Kotlin and Swift ports, so vectors are proved in each', () => {
+  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'kotlin', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['schema/module-record.schema.json']), ['api', 'go', 'kotlin', 'python', 'spec', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['packages/kotlin/build.gradle.kts']), ['kotlin']);
+  assert.deepEqual(on(repoMap, ['Package.swift']), ['swift']);
 });
 
 test('an API change runs only the API', () => {
