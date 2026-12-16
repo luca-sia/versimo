@@ -14,6 +14,7 @@ import {
   validateRecord,
   validateRuntimeFile,
   matchRoute,
+  planRelease,
   resolveRegistry,
   validateRegistry,
   buildRuntimeFile,
@@ -132,5 +133,13 @@ test('registry resolve vectors', () => {
   for (const c of vectors.registryResolve) {
     const ctx = { ...(c.userId === null ? {} : { userId: c.userId }), ...(c.available === null ? {} : { available: c.available }) };
     assert.deepEqual(resolveRegistry(c.registry, c.modules, ctx), c.expected, c.name);
+  }
+});
+
+test('release plan vectors', () => {
+  for (const c of vectors.releasePlan) {
+    const opts = { now: c.now, ...(c.by === undefined ? {} : { by: c.by }) };
+    if (c.error) assert.throws(() => planRelease(c.input, opts), (e) => e instanceof VersimoError && e.code === c.error, c.name);
+    else assert.deepEqual(planRelease(c.input, opts), c.expected, c.name);
   }
 });

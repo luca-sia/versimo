@@ -124,6 +124,7 @@ The pattern is the one in `schema/module-record.schema.json`. Compare as the sem
 | `semver.compare` | `a`, `b`, `expected` | Return -1, 0 or 1 |
 | `semver.valid` | `value`, `valid` | Agree on validity |
 | `health` | `name`, `record`, `checks`, `observation`, `now`, `by`, then `expected` or `error` | Return the same record, verdict and `rolledBack`, or fail with that error code |
+| `releasePlan` | `name`, `input`, `now`, an optional `by`, then `expected` or `error` | Return the same plan, with `rollback` and `warnings` for each module, or fail with that error code |
 
 For transitions, `op` is `promote`, `rollback`, `setRollout` (with `args.n`) or `draftNext` (with `args.version` and an optional `args.patch`). `now` is a fixed time in UTC with milliseconds. A typed port can skip a case that its types rule out, such as a fractional rollout, as long as the type system rejects it.
 

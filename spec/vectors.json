@@ -11,6 +11,7 @@
     "registryValidation": "registry is a candidate registry record. errors lists the field named at the start of each error message, in order.",
     "registryRoute": "expected is the holder and params of the first route matching path, or null. A query, a fragment and one trailing slash are ignored. * matches the rest of the path, which may be empty. Params are raw segments, not decoded.",
     "registryResolve": "modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.",
+    "releasePlan": "input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module ships no last copy, but its record keeps its last. rollback is where a rollback sends users after the switch and whether the app ships it. warnings are codes in a fixed order: LAST_NOT_IN_APP, LAST_NOT_IN_APP_DURING_SWITCH, NEXT_NOT_IN_APP. store steps count from 1.",
     "runtimeBuild": "modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.",
     "runtime": "Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage."
   },
@@ -11309,6 +11310,2379 @@
       "userId": "user-1",
       "available": null,
       "expected": []
+    }
+  ],
+  "releasePlan": [
+    {
+      "name": "one changed module on iOS",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "by": "alex",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0",
+            "changed": true,
+            "ship": [
+              "2.5.0",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.0",
+                "to": "2.5.0",
+                "by": "alex"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10",
+                "by": "alex"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50",
+                "by": "alex"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100",
+                "by": "alex"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0",
+                "by": "alex"
+              }
+            ]
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one changed module on Android",
+      "input": {
+        "release": "4.2.0",
+        "platform": "android",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "android",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 5
+            },
+            {
+              "step": 3,
+              "percent": 20
+            },
+            {
+              "step": 4,
+              "percent": 50
+            },
+            {
+              "step": 5,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0",
+            "changed": true,
+            "ship": [
+              "2.5.0",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              }
+            ]
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "changed and unchanged modules",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          },
+          {
+            "module": "sign-in",
+            "version": "1.1.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0",
+            "changed": true,
+            "ship": [
+              "2.5.0",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          },
+          {
+            "module": "sign-in",
+            "from": "1.1.0",
+            "to": "1.1.0",
+            "changed": false,
+            "ship": [
+              "1.1.0"
+            ],
+            "keepLast": null,
+            "dropLast": "1.0.0",
+            "after": {
+              "last": "1.0.0",
+              "current": "1.1.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              }
+            ]
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unchanged module with no last drops nothing",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "help-pages",
+            "from": "1.0.0",
+            "to": "1.0.0",
+            "changed": false,
+            "ship": [
+              "1.0.0"
+            ],
+            "keepLast": null,
+            "dropLast": null,
+            "after": {
+              "last": null,
+              "current": "1.0.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": null,
+            "warnings": []
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "changed module with no last keeps current",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "help-pages",
+            "version": "1.1.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "help-pages",
+            "from": "1.0.0",
+            "to": "1.1.0",
+            "changed": true,
+            "ship": [
+              "1.1.0",
+              "1.0.0"
+            ],
+            "keepLast": "1.0.0",
+            "dropLast": null,
+            "after": {
+              "last": "1.0.0",
+              "current": "1.1.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": true
+            },
+            "warnings": []
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "1.0.0",
+                "to": "1.1.0"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "1.0.0",
+                "to": "1.1.0"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a module the release does not name is left alone",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "sign-in",
+            "version": "1.1.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "sign-in",
+            "from": "1.1.0",
+            "to": "1.1.0",
+            "changed": false,
+            "ship": [
+              "1.1.0"
+            ],
+            "keepLast": null,
+            "dropLast": "1.0.0",
+            "after": {
+              "last": "1.0.0",
+              "current": "1.1.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "own store steps and switch",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "storeSteps": [
+          10,
+          100
+        ],
+        "switchAfter": 50,
+        "switchSteps": [
+          100
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 10
+            },
+            {
+              "step": 2,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 50
+          },
+          "steps": [
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0",
+            "changed": true,
+            "ship": [
+              "2.5.0",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              }
+            ]
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "drafted next is replaced",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": "2.4.5",
+            "rollout": 30,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0",
+            "changed": true,
+            "ship": [
+              "2.5.0",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.5",
+                "to": "2.5.0"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unchanged module with a drafted next the app does not ship",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "sign-in",
+            "version": "1.1.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": "1.2.0",
+            "rollout": 30,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "sign-in",
+            "from": "1.1.0",
+            "to": "1.1.0",
+            "changed": false,
+            "ship": [
+              "1.1.0"
+            ],
+            "keepLast": null,
+            "dropLast": "1.0.0",
+            "after": {
+              "last": "1.0.0",
+              "current": "1.1.0",
+              "next": "1.2.0",
+              "rollout": 30
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP",
+              "NEXT_NOT_IN_APP"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": "1.2.0",
+            "rollout": 30,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "prerelease above current",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0-beta.1"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "billing",
+            "from": "2.4.0",
+            "to": "2.5.0-beta.1",
+            "changed": true,
+            "ship": [
+              "2.5.0-beta.1",
+              "2.4.0"
+            ],
+            "keepLast": "2.4.0",
+            "dropLast": null,
+            "after": {
+              "last": "2.4.0",
+              "current": "2.5.0-beta.1",
+              "next": null,
+              "rollout": 0
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.4.0",
+            "current": "2.5.0-beta.1",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-04-01T10:00:00.000Z",
+            "history": [
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "draft",
+                "from": "2.4.0",
+                "to": "2.5.0-beta.1"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "0",
+                "to": "10"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "10",
+                "to": "50"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "rollout",
+                "from": "50",
+                "to": "100"
+              },
+              {
+                "at": "2026-04-01T10:00:00.000Z",
+                "action": "promote",
+                "from": "2.4.0",
+                "to": "2.5.0-beta.1"
+              }
+            ]
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "release empty",
+      "input": {
+        "release": "",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "platform web",
+      "input": {
+        "release": "4.2.0",
+        "platform": "web",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "no modules",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "module without a record",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "nope",
+            "version": "1.0.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "NOT_FOUND"
+    },
+    {
+      "name": "module named twice",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          },
+          {
+            "module": "billing",
+            "version": "2.6.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "records not a list",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": {}
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "module entry null",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          null
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "module entry without a version",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "record null",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          null
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_RECORD"
+    },
+    {
+      "name": "record current not semver",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "1.0.0",
+            "current": "v2",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_RECORD"
+    },
+    {
+      "name": "module with two records",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.1",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "version not semver",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "v2"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "version below current",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.3.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "store steps empty",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "storeSteps": []
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "store steps not ending at 100",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "storeSteps": [
+          10,
+          50
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "store steps not rising",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "storeSteps": [
+          50,
+          20,
+          100
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "switch steps with 0",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "switchSteps": [
+          0,
+          100
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "switch steps not ending at 100",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "switchSteps": [
+          50
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "switchAfter 101",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ],
+        "switchAfter": 101
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
     }
   ],
   "runtime": [

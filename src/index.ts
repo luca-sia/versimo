@@ -101,3 +101,15 @@ export {
   type RolloutFn,
   type TransitionOptions,
 } from './types.js';
+export {
+  ANDROID_STORE_STEPS,
+  IOS_STORE_STEPS,
+  planRelease,
+  SWITCH_STEPS,
+  type ReleaseInput,
+  type ReleaseModule,
+  type ReleaseModulePlan,
+  type ReleasePlan,
+  type ReleaseWarning,
+  type StorePlatform,
+} from './release.js';
