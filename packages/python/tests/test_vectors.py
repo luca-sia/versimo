@@ -102,6 +102,47 @@ class VectorTests(unittest.TestCase):
                 self.assertEqual(built, c["expected"])
                 self.assertEqual(list(built), list(c["expected"]))
 
+    def test_registry_validation(self):
+        for c in VECTORS["registryValidation"]:
+            with self.subTest(c["name"]):
+                r = versimo.validate_registry(c["registry"])
+                self.assertEqual(r.ok, c["ok"])
+                self.assertEqual([e.split(" ")[0] for e in r.errors], c["errors"])
+
+    def test_registry_route(self):
+        for c in VECTORS["registryRoute"]:
+            with self.subTest(c["name"]):
+                got = versimo.match_route(c["registry"], c["path"])
+                e = c["expected"]
+                if e is None:
+                    self.assertIsNone(got)
+                else:
+                    self.assertEqual((got.holder, got.params), (e["holder"], e["params"]))
+
+    def test_registry_resolve(self):
+        for c in VECTORS["registryResolve"]:
+            with self.subTest(c["name"]):
+                got = versimo.resolve_registry(c["registry"], c["modules"], c["userId"], c["available"])
+                want = c["expected"]
+                self.assertEqual(len(got), len(want))
+                for g, e in zip(got, want):
+                    self.assertEqual(
+                        {
+                            "holder": g.holder,
+                            "module": g.module,
+                            "version": g.version,
+                            "channel": g.channel,
+                            "reason": g.reason,
+                            "props": g.props,
+                        },
+                        e,
+                    )
+
+    def test_registry_example_loads(self):
+        example = json.loads((Path(__file__).resolve().parents[3] / "schema" / "examples" / "registry.json").read_text("utf-8"))
+        self.assertTrue(versimo.validate_registry(example).ok)
+        self.assertEqual(versimo.match_route(example, "/orders/7").params, {"id": "7"})
+
     def test_runtime_scenarios(self):
         for c in VECTORS["runtime"]:
             with self.subTest(c["name"]):

@@ -28,6 +28,8 @@ export interface ListedObject {
 export interface EdgeCache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
+  /** Clears one entry in this data centre. */
+  delete?(request: Request): Promise<boolean>;
 }
 
 export interface UpdatesDeps {

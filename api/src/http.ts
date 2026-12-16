@@ -13,6 +13,12 @@ export const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
   });
 
-/** The quoted ETags in an If-None-Match header, weak markers dropped. */
-export const sentEtags = (request: Request): string[] =>
-  (request.headers.get('if-none-match') ?? '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+/**
+ * The quoted ETags in an If-None-Match header, weak markers dropped, or ['*'] when the whole header is `*`.
+ * A comma or `*` inside a quoted tag stays part of that tag.
+ */
+export const sentEtags = (request: Request): string[] => {
+  const header = (request.headers.get('if-none-match') ?? '').trim();
+  if (header === '*') return ['*'];
+  return [...header.matchAll(/(?:W\/)?("[^"]*")/g)].map((m) => m[1]!);
+};
