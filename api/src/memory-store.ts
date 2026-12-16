@@ -15,6 +15,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { RegistryRecord } from '../../src/index.js';
 
 interface ProjectRow extends Project {
   ownerId: string;
@@ -29,6 +30,7 @@ export class MemoryStore implements Store {
   private users = new Map<string, User>();
   private projects = new Map<string, ProjectRow>();
   private modules = new Map<string, Map<string, StoredModule>>();
+  private registries = new Map<string, RegistryRecord>();
   private history: (HistoryEntry & { projectId: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private ended = new Map<string, { sid: string; at: number }>();
@@ -77,6 +79,7 @@ export class MemoryStore implements Store {
     if (!row || row.ownerId !== ownerId) return false;
     this.projects.delete(projectId);
     this.modules.delete(projectId);
+    this.registries.delete(projectId);
     this.history = this.history.filter((h) => h.projectId !== projectId);
     this.archive = this.archive.filter((a) => a.projectId !== projectId);
     return true;
@@ -190,6 +193,15 @@ export class MemoryStore implements Store {
     this.modules.get(projectId)!.set(module, { ...record });
     for (const entry of entries) this.history.push(stamp(entry, actor, projectId));
     return { ...record };
+  }
+
+  async getRegistry(projectId: string): Promise<RegistryRecord | null> {
+    const found = this.registries.get(projectId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async setRegistry(projectId: string, record: RegistryRecord): Promise<void> {
+    if (this.modules.has(projectId)) this.registries.set(projectId, structuredClone(record));
   }
 
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {

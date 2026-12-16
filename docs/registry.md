@@ -63,3 +63,34 @@ Swift and Kotlin apps cannot download native code. They ship every version they 
 | `FALLBACK` | Current or last, because the resolved version is not in the app |
 | `NOT_IN_APP` | Nothing, no usable version is in the app |
 | `NO_RECORD` | Nothing, the module has no record |
+
+## Serving a registry from the API
+
+CI saves the project's registry with the deploy key. The record is checked with `validateRegistry` first, and a bad one answers 400 with every reason and leaves the saved one alone.
+
+```
+PUT /api/deploy/registry     body: the registry record, answers { registry }
+GET /api/deploy/registry     answers { registry }, or 404 when none is saved
+```
+
+An app holding the read key asks for its holders already filled for one user:
+
+```
+GET /api/registry/<read key>.json?user=<user id>&path=/orders/42
+```
+
+The user comes from `?user=` or the `versimo-user-id` header, at most 128 printable characters, and `?user=` wins. With no user the answer is the stable version, as `resolve` gives it. `path` is optional: when sent, `match` holds the result of `matchRoute` (`{ holder, params }` or `null`).
+
+```json
+{
+  "registry": "shop-app",
+  "updatedAt": "2026-03-12T09:30:00Z",
+  "routes": [{ "path": "/orders/:id", "holder": "order" }],
+  "holders": [{ "holder": "order", "module": "billing", "version": "2.0.0", "channel": "next", "reason": "ROLLOUT", "props": { "layout": "detail" } }],
+  "match": { "holder": "order", "params": { "id": "42" } }
+}
+```
+
+The holders come from `resolveRegistry` over the project's module records, so a user falls in the same rollout bucket here as in the router. The answer differs per user, so it is `private` with `Vary: versimo-user-id`, has a strong ETag and answers 304 to `If-None-Match`. A bad key, or a project with no registry, answers 404. Native apps that pass `available` to `resolveRegistry` fetch the record and the runtime file instead and fill the holders themselves.
+
+Needs migration `0009_registries.sql`.
