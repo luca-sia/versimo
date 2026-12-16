@@ -35,13 +35,19 @@ In `video_editor/src/main/AndroidManifest.xml`:
 
 In `app/build.gradle.kts` add `android { dynamicFeatures += ":video_editor" }` and `implementation("com.google.android.play:feature-delivery-ktx:2.1.0")`.
 
-The feature name must be lower case letters, digits and underscores, starting with a letter. `FeatureBinding` rejects anything else.
+The feature name is letters, digits and underscores, starting with a letter (the rule bundletool checks), so `video_editor` and `videoEditor` both work. `FeatureBinding` rejects anything else.
 
 ## 2. Wrap Play Core
 
+`startInstall` succeeds as soon as Play accepts the request, while the module may still be downloading. The adapter therefore waits for the session's own state updates and answers only when the session ends.
+
 ```kotlin
+import android.content.Context
 import com.google.android.play.core.splitinstall.SplitInstallManagerFactory
 import com.google.android.play.core.splitinstall.SplitInstallRequest
+import com.google.android.play.core.splitinstall.SplitInstallSessionState
+import com.google.android.play.core.splitinstall.SplitInstallStateUpdatedListener
+import com.google.android.play.core.splitinstall.model.SplitInstallSessionStatus
 import dev.versimo.*
 
 class PlayInstaller(context: Context) : FeatureInstaller {
@@ -50,15 +56,44 @@ class PlayInstaller(context: Context) : FeatureInstaller {
     override fun isInstalled(feature: String) = feature in manager.installedModules
 
     override fun install(feature: String, listener: FeatureInstallListener) {
+        var sessionId = -1
+        val updates = object : SplitInstallStateUpdatedListener {
+            override fun onStateUpdate(state: SplitInstallSessionState) {
+                if (state.sessionId() != sessionId) return
+                val result = when (state.status()) {
+                    SplitInstallSessionStatus.INSTALLED -> FeatureInstallResult.Installed
+                    SplitInstallSessionStatus.FAILED -> FeatureInstallResult.Failed("install failed, error ${state.errorCode()}")
+                    SplitInstallSessionStatus.CANCELED -> FeatureInstallResult.Failed("install cancelled")
+                    else -> return // PENDING, DOWNLOADING, INSTALLING and the rest: keep waiting
+                }
+                manager.unregisterListener(this)
+                listener.onResult(result)
+            }
+        }
+        manager.registerListener(updates)
         val request = SplitInstallRequest.newBuilder().addModule(feature).build()
         manager.startInstall(request)
-            .addOnSuccessListener { listener.onResult(FeatureInstallResult.Installed) }
-            .addOnFailureListener { listener.onResult(FeatureInstallResult.Failed(it.message ?: "install failed")) }
+            .addOnSuccessListener { id ->
+                sessionId = id
+                if (id == 0) { // already installed, no session runs
+                    manager.unregisterListener(updates)
+                    listener.onResult(FeatureInstallResult.Installed)
+                }
+            }
+            .addOnFailureListener { e ->
+                manager.unregisterListener(updates)
+                listener.onResult(FeatureInstallResult.Failed(e.message ?: "install failed"))
+            }
     }
 }
 ```
 
-`startInstall` succeeds once the request is accepted, and the module may still be downloading. If you need the real end, register a `SplitInstallStateUpdatedListener` and call the listener on `INSTALLED` and `FAILED`. `OnDemandFeatures` checks `isInstalled` again after `Installed`, and reports `Unavailable` if the module is not there yet, so an early answer never loads missing code.
+- Play calls the task listeners and the state listener on the main thread, so `sessionId` is set before the session's updates are read.
+- Only `INSTALLED`, `FAILED` and `CANCELED` for this session end it, and the listener is unregistered each time, so nothing leaks.
+- A large module can stop at `REQUIRES_USER_CONFIRMATION`. Handle it with `manager.startConfirmationDialogForResult(state, activity, requestCode)` from a screen that has an activity, or the session never ends.
+- `OnDemandFeatures` still checks `isInstalled` after `Installed`, and reports `Unavailable` when the module is not there, so a wrong answer never loads missing code.
+
+The app also needs SplitCompat so it can load the module's code and resources straight after the install, without a restart: extend `SplitCompatApplication`, or call `SplitCompat.install(this)` in your `Application.attachBaseContext`. An activity that lives in the feature module calls `SplitCompat.installActivity(this)` in its own `attachBaseContext`.
 
 ## 3. Use it
 
@@ -93,8 +128,14 @@ bundletool build-apks --local-testing --bundle app/build/outputs/bundle/debug/ap
 bundletool install-apks --apks app.apks
 ```
 
-Open the app, call `ensure`, and check that `adb shell pm list packages` and the split list gain `video_editor`.
+Open the app and call `ensure`. With local testing, Play Core emulates the install through SplitCompat, so check it from the app: `SplitInstallManager.installedModules` contains `video_editor` and the callback gets `Ready`. For an install from Play (internal app sharing or an internal test track) also check the device:
+
+```sh
+adb shell pm path com.example.app
+```
+
+The output lists `split_video_editor.apk` next to `base.apk` once the module is installed.
 
 ## What is tested
 
-`gradle test` in `packages/kotlin` covers `OnDemandFeatures` with a fake installer: ready, needs install, one request for many callers, failure then retry, a false Installed, no version, an installer that throws, and the name rules. The Play adapter and the Gradle files above are not built in this repository's CI, because the library has no Android Gradle Plugin dependency. Run the steps above in your app to prove the install on a device.
+`gradle test` in `packages/kotlin` covers `OnDemandFeatures` with a fake installer: ready, needs install, one request for many callers with each caller keeping its own version (per user and per module in one feature), failure then retry, a false Installed, an install check that throws, a late answer from an old request, a caller whose callback throws, no version, an installer that throws, and the name rules. The Play adapter and the Gradle files above are not built in this repository's CI, because the library has no Android Gradle Plugin dependency. Run the steps above in your app to prove the install on a device.

@@ -32,8 +32,11 @@ interface FeatureInstaller {
     fun install(feature: String, listener: FeatureInstallListener)
 }
 
-/** Play module names are lower case letters, digits and underscores and start with a letter. */
-private val FEATURE_NAME = Regex("^[a-z][a-z0-9_]*$")
+/**
+ * Play module names are letters, digits and underscores and start with a letter, the rule bundletool
+ * checks (`BundleModuleName.MODULE_NAME_FORMAT`).
+ */
+private val FEATURE_NAME = Regex("^[a-zA-Z][a-zA-Z0-9_]*$")
 
 /** Ties a Versimo [module] to the Play dynamic feature [feature] that holds its code. */
 data class FeatureBinding(val module: String, val feature: String) {
@@ -42,7 +45,7 @@ data class FeatureBinding(val module: String, val feature: String) {
         if (!FEATURE_NAME.matches(feature)) {
             throw VersimoException(
                 ErrorCode.INVALID_INPUT,
-                "Invalid feature name \"$feature\": use lower case letters, digits and underscores, starting with a letter",
+                "Invalid feature name \"$feature\": use letters, digits and underscores, starting with a letter",
             )
         }
     }
@@ -61,7 +64,7 @@ sealed class FeatureState {
 }
 
 /**
- * Gives each bound module one install request at a time. [versions] says which version a user gets,
+ * Gives each Play feature one install request at a time. [versions] says which version a user gets,
  * for example `{ module, user -> client.version(module, user) }`. It may return null or throw when
  * nothing is known, and the module is then [FeatureState.Unavailable].
  */
@@ -70,9 +73,17 @@ class OnDemandFeatures(
     private val installer: FeatureInstaller,
     private val versions: (String, String?) -> String?,
 ) {
+    /** One caller waiting on an install, with the version Versimo picked for its own module and user. */
+    private class Waiter(val version: String, val done: (FeatureState) -> Unit)
+
+    /** One install request. Its identity is the token that lets only its own answer end it. */
+    private class Request {
+        val waiters = mutableListOf<Waiter>()
+    }
+
     private val byModule: Map<String, FeatureBinding>
     private val lock = Any()
-    private val waiting = HashMap<String, MutableList<(FeatureState) -> Unit>>()
+    private val running = HashMap<String, Request>()
 
     init {
         val map = LinkedHashMap<String, FeatureBinding>()
@@ -103,36 +114,58 @@ class OnDemandFeatures(
 
     /**
      * Installs the feature when it is missing and calls [done] once with the end state. Calls made
-     * while an install runs share it. A failure is not remembered, so the next call tries again.
+     * while an install runs share it, and each gets the version Versimo picked for its own module and
+     * user. A failure is not remembered, so the next call tries again. Every waiting caller is
+     * answered even when another caller's [done] throws, and that exception is thrown afterwards.
      */
     fun ensure(module: String, userId: String? = null, done: (FeatureState) -> Unit) {
         val b = binding(module)
         val first = state(module, userId)
         if (first !is FeatureState.NeedsInstall) return done(first)
-        val version = first.version
+        val request: Request
         val start: Boolean
-        val listener = { s: FeatureState -> done(s) }
         synchronized(lock) {
-            val list = waiting[b.feature]
-            start = list == null
-            if (list == null) waiting[b.feature] = mutableListOf(listener) else list.add(listener)
+            val current = running[b.feature]
+            start = current == null
+            request = current ?: Request().also { running[b.feature] = it }
+            request.waiters.add(Waiter(first.version, done))
         }
         if (!start) return
         try {
-            installer.install(b.feature) { result -> finish(b, version, result) }
+            installer.install(b.feature) { result -> finish(b.feature, request, result) }
         } catch (e: Exception) {
-            finish(b, version, FeatureInstallResult.Failed(e.message ?: e.javaClass.simpleName))
+            // A request that already ended answered through the listener, so this throw came from a
+            // caller's done (or the installer after it answered). It is not an install failure.
+            if (!finish(b.feature, request, FeatureInstallResult.Failed(e.message ?: e.javaClass.simpleName))) throw e
         }
     }
 
-    private fun finish(b: FeatureBinding, version: String, result: FeatureInstallResult) {
-        val state = when (result) {
-            is FeatureInstallResult.Failed -> FeatureState.Unavailable(result.reason)
-            FeatureInstallResult.Installed ->
-                if (installer.isInstalled(b.feature)) FeatureState.Ready(version)
-                else FeatureState.Unavailable("Install of \"${b.feature}\" reported done but it is not installed")
+    /** Ends [request] and answers its callers. Returns false when it had already ended. */
+    private fun finish(feature: String, request: Request, result: FeatureInstallResult): Boolean {
+        val waiters = synchronized(lock) {
+            if (running[feature] !== request) return false
+            running.remove(feature)
+            request.waiters.toList()
         }
-        val callbacks = synchronized(lock) { waiting.remove(b.feature) } ?: return
-        for (cb in callbacks) cb(state)
+        val failure: String? = when (result) {
+            is FeatureInstallResult.Failed -> result.reason
+            FeatureInstallResult.Installed ->
+                try {
+                    if (installer.isInstalled(feature)) null
+                    else "Install of \"$feature\" reported done but it is not installed"
+                } catch (e: Exception) {
+                    "Install check of \"$feature\" failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+        }
+        var error: Exception? = null
+        for (w in waiters) {
+            try {
+                w.done(if (failure == null) FeatureState.Ready(w.version) else FeatureState.Unavailable(failure))
+            } catch (e: Exception) {
+                if (error == null) error = e else error.addSuppressed(e)
+            }
+        }
+        if (error != null) throw error
+        return true
     }
 }

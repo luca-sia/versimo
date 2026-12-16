@@ -11,7 +11,13 @@ private class FakeInstaller(val installed: MutableSet<String> = mutableSetOf()) 
     val requests = mutableListOf<String>()
     val pending = mutableListOf<FeatureInstallListener>()
 
-    override fun isInstalled(feature: String) = feature in installed
+    /** When set, isInstalled throws it. */
+    var checkError: Exception? = null
+
+    override fun isInstalled(feature: String): Boolean {
+        checkError?.let { throw it }
+        return feature in installed
+    }
 
     override fun install(feature: String, listener: FeatureInstallListener) {
         requests.add(feature)
@@ -126,10 +132,105 @@ class FeaturesTest {
 
     @Test
     fun `feature names follow the Play module name rules`() {
-        for (bad in listOf("", "Video", "1video", "video-editor", "video editor")) {
+        for (bad in listOf("", "1video", "_video", "video-editor", "video editor", "vidéo")) {
             val e = assertFailsWith<VersimoException>("name $bad") { FeatureBinding("m", bad) }
             assertEquals(ErrorCode.INVALID_INPUT, e.code)
         }
-        FeatureBinding("m", "video_editor2")
+        for (good in listOf("video_editor2", "videoEditor", "Video", "V")) FeatureBinding("m", good)
+    }
+
+    @Test
+    fun `two users sharing an install each get their own version`() {
+        val installer = FakeInstaller()
+        val f = OnDemandFeatures(bindings, installer) { _, user -> if (user == "a") "1.0.0" else "2.0.0" }
+        val seen = mutableMapOf<String, FeatureState>()
+        f.ensure("video-editor", "a") { seen["a"] = it }
+        f.ensure("video-editor", "b") { seen["b"] = it }
+        assertEquals(1, installer.requests.size)
+        installer.installed.add("video_editor")
+        installer.pending.single().onResult(FeatureInstallResult.Installed)
+        assertEquals(mapOf<String, FeatureState>("a" to FeatureState.Ready("1.0.0"), "b" to FeatureState.Ready("2.0.0")), seen)
+    }
+
+    @Test
+    fun `two modules in one feature each get their own version`() {
+        val installer = FakeInstaller()
+        val shared = listOf(FeatureBinding("editor", "media"), FeatureBinding("scanner", "media"))
+        val f = OnDemandFeatures(shared, installer) { module, _ -> if (module == "editor") "1.0.0" else "9.9.9" }
+        val seen = mutableMapOf<String, FeatureState>()
+        f.ensure("editor", null) { seen["editor"] = it }
+        f.ensure("scanner", null) { seen["scanner"] = it }
+        assertEquals(listOf("media"), installer.requests)
+        installer.installed.add("media")
+        installer.pending.single().onResult(FeatureInstallResult.Installed)
+        assertEquals(mapOf<String, FeatureState>("editor" to FeatureState.Ready("1.0.0"), "scanner" to FeatureState.Ready("9.9.9")), seen)
+    }
+
+    @Test
+    fun `a throwing callback does not drop the other callers and its error is thrown after`() {
+        val installer = FakeInstaller()
+        val f = features(installer)
+        val seen = mutableListOf<FeatureState>()
+        f.ensure("video-editor", "a") { throw IllegalStateException("caller bug") }
+        f.ensure("video-editor", "b") { seen.add(it) }
+        installer.installed.add("video_editor")
+        val e = assertFailsWith<IllegalStateException> { installer.pending.single().onResult(FeatureInstallResult.Installed) }
+        assertEquals("caller bug", e.message)
+        assertEquals(listOf<FeatureState>(FeatureState.Ready("3.1.0")), seen)
+    }
+
+    @Test
+    fun `an install check that throws at the end is unavailable and does not wedge the feature`() {
+        val installer = FakeInstaller()
+        val f = features(installer)
+        val seen = mutableListOf<FeatureState>()
+        f.ensure("video-editor", null) { seen.add(it) }
+        installer.checkError = IllegalStateException("check failed")
+        installer.pending.single().onResult(FeatureInstallResult.Installed)
+        assertEquals(FeatureState.Unavailable("Install check of \"video_editor\" failed: check failed"), seen.single())
+        installer.checkError = null
+        f.ensure("video-editor", null) { seen.add(it) }
+        assertEquals(2, installer.requests.size)
+        installer.installed.add("video_editor")
+        installer.pending[1].onResult(FeatureInstallResult.Installed)
+        assertEquals(FeatureState.Ready("3.1.0"), seen[1])
+    }
+
+    @Test
+    fun `a late answer from an old request does not end a newer install`() {
+        val installer = FakeInstaller()
+        val f = features(installer)
+        val seen = mutableListOf<FeatureState>()
+        f.ensure("video-editor", null) { seen.add(it) }
+        installer.pending[0].onResult(FeatureInstallResult.Failed("no network"))
+        f.ensure("video-editor", null) { seen.add(it) }
+        installer.installed.add("video_editor")
+        installer.pending[0].onResult(FeatureInstallResult.Installed)
+        assertEquals(listOf<FeatureState>(FeatureState.Unavailable("no network")), seen)
+        installer.pending[1].onResult(FeatureInstallResult.Installed)
+        assertEquals(FeatureState.Ready("3.1.0"), seen[1])
+    }
+
+    @Test
+    fun `a caller error from an installer that answers at once reaches the caller`() {
+        val sync = object : FeatureInstaller {
+            var requests = 0
+            override fun isInstalled(feature: String) = requests > 0
+            override fun install(feature: String, listener: FeatureInstallListener) {
+                requests++
+                listener.onResult(FeatureInstallResult.Installed)
+            }
+        }
+        val f = features(sync)
+        var answers = 0
+        val e = assertFailsWith<IllegalStateException> {
+            f.ensure("video-editor", null) {
+                answers++
+                throw IllegalStateException("caller bug")
+            }
+        }
+        assertEquals("caller bug", e.message)
+        assertEquals(1, answers)
+        assertEquals(1, sync.requests)
     }
 }
