@@ -6,6 +6,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 - Edge cache for module records. The API serves `/api/records/:readKey/:module.json` from the Workers cache for up to 60 seconds, purges a module's record on every change (new, draft, rollout, promote, rollback, project delete), signs the body with `x-versimo-signature` when the update key is set, and can purge every data centre through the Cloudflare API when `CF_ZONE_ID` and `CF_PURGE_TOKEN` are set. The read key is still checked on every read. See [api/README.md](api/README.md#edge-cache-for-records)
 - Registry records: one record per app names its routes and the holders (screens and slots) behind them, and which module fills each holder. `matchRoute` finds the holder for a path and `resolveRegistry` says which module and version fills each holder for a user. Native apps pass `available` and fall back to a version they ship. TypeScript, Swift, Kotlin, Python and Go pass the same vectors. See [docs/registry.md](docs/registry.md)
+- Kotlin: `OnDemandFeatures` for Android Play Feature Delivery. A large optional module is installed on demand through a `FeatureInstaller` the app supplies, and Versimo still picks its version. See [docs/android-feature-delivery.md](docs/android-feature-delivery.md)
 
 ## 0.5.0
 
