@@ -228,9 +228,12 @@ export class MemoryStore implements Store {
       for (const slot of ['last', 'current', 'next'] as const) {
         const version = m[slot];
         if (!version) continue;
-        const found = this.history
-          .filter((h) => h.projectId === projectId && h.module === m.module && h.to === version && h.action !== 'rollout')
-          .at(-1);
+        const mine = this.history.filter((h) => h.projectId === projectId && h.module === m.module);
+        // `last` only ever gets its version through a promote, which writes from = that version.
+        const found =
+          mine
+            .filter((h) => h.action !== 'rollout' && (slot === 'last' ? h.action === 'promote' && h.from === version : h.to === version))
+            .at(-1) ?? mine[0];
         if (found && Date.parse(found.at) <= cutoff) out.push({ module: m.module, slot, version, at: found.at });
       }
     }

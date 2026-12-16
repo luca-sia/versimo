@@ -153,7 +153,11 @@ export interface Store {
   setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
-  /** Slots whose version has not changed for at least `days`, from their last history entry. */
+  /**
+   * Slots whose version has not changed for at least `days`. `current` and `next` are dated from the latest entry
+   * that set them, `last` from the latest promote that moved it there. A slot with no such entry (a `last` given at
+   * create time, or an import) is dated from the module's earliest entry.
+   */
   staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;

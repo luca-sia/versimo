@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
-import type { Actor, AuditEntry, StoredModule } from '../src/store.js';
+import { seedModule } from './lifecycle.js';
 import { fakeIdp, goodCode, ISSUER } from './idp.js';
 
 const config: Config = {
@@ -65,52 +65,16 @@ describe('stale records route', () => {
     };
     const day = 86_400_000;
     const ago = (n: number) => new Date(Date.now() - n * day).toISOString();
-    const actor: Actor = { kind: 'deploy', userId: null, client: null };
-    const entry = (action: AuditEntry['action'], to: string, at: string, module: string): AuditEntry => ({
-      module,
-      at,
-      action,
-      from: null,
-      to,
-      by: 'Deploy key',
-    });
-    const base: StoredModule = {
-      module: 'billing',
-      last: null,
-      current: '1.0.0',
-      next: null,
-      rollout: 0,
-      healthy: true,
-      updatedAt: ago(45),
-    };
     const lastAt = ago(45);
-    const currentAt = ago(40);
+    const currentAt = ago(45);
     const nextAt = ago(5);
     const freshAt = ago(10);
-    await store.createModule(
-      project.id,
-      { ...base, last: '0.9.0', current: '1.0.0', next: '1.1.0' },
-      entry('create', '0.9.0', lastAt, 'billing'),
-      actor,
-    );
-    await store.updateModule(
-      project.id,
-      'billing',
-      (m) => ({
-        record: m,
-        entries: [
-          entry('draft', '1.0.0', currentAt, 'billing'),
-          entry('draft', '1.1.0', nextAt, 'billing'),
-        ],
-      }),
-      actor,
-    );
-    await store.createModule(
-      project.id,
-      { ...base, module: 'fresh', current: '2.0.0', updatedAt: freshAt },
-      entry('create', '2.0.0', freshAt, 'fresh'),
-      actor,
-    );
+    await seedModule(store, project.id, 'billing', { current: '1.0.0', at: ago(60) }, [
+      { do: 'draft', version: '1.1.0', at: ago(50) },
+      { do: 'promote', at: ago(45) },
+      { do: 'draft', version: '1.2.0', at: nextAt },
+    ]);
+    await seedModule(store, project.id, 'fresh', { current: '2.0.0', at: freshAt });
     const ci = (path: string, key = deployKey) =>
       app(new Request(ORIGIN + path, { headers: key ? { authorization: `Bearer ${key}` } : {} }));
     return { app, store, project, deployKey, readKey, ci, lastAt, currentAt, nextAt, freshAt };
@@ -140,15 +104,15 @@ describe('stale records route', () => {
     const { ci, lastAt, currentAt, nextAt, freshAt } = await setup();
     assert.deepEqual(await (await ci('/api/deploy/stale')).json(), {
       stale: [
-        { module: 'billing', slot: 'last', version: '0.9.0', at: lastAt },
-        { module: 'billing', slot: 'current', version: '1.0.0', at: currentAt },
+        { module: 'billing', slot: 'last', version: '1.0.0', at: lastAt },
+        { module: 'billing', slot: 'current', version: '1.1.0', at: currentAt },
       ],
     });
     assert.deepEqual(await (await ci('/api/deploy/stale?days=1')).json(), {
       stale: [
-        { module: 'billing', slot: 'last', version: '0.9.0', at: lastAt },
-        { module: 'billing', slot: 'current', version: '1.0.0', at: currentAt },
-        { module: 'billing', slot: 'next', version: '1.1.0', at: nextAt },
+        { module: 'billing', slot: 'last', version: '1.0.0', at: lastAt },
+        { module: 'billing', slot: 'current', version: '1.1.0', at: currentAt },
+        { module: 'billing', slot: 'next', version: '1.2.0', at: nextAt },
         { module: 'fresh', slot: 'current', version: '2.0.0', at: freshAt },
       ],
     });

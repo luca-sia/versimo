@@ -292,12 +292,22 @@ export class PgStore implements Store {
         select module, 'next', next from modules
         where project_id = ${projectId} and next is not null and next <> ''
       ) s
-      join lateral (
+      left join lateral (
         select at from history
-        where project_id = ${projectId} and module = s.module and to_version = s.version and action <> 'rollout'
+        where project_id = ${projectId} and module = s.module and action <> 'rollout'
+          and (
+            (s.slot = 'last' and action = 'promote' and from_version = s.version)
+            or (s.slot <> 'last' and to_version = s.version)
+          )
         order by id desc limit 1
-      ) h on true
-      where h.at <= ${cutoff}::timestamptz`;
+      ) m on true
+      left join lateral (
+        select at from history
+        where project_id = ${projectId} and module = s.module
+        order by id asc limit 1
+      ) f on true
+      cross join lateral (select coalesce(m.at, f.at) as at) h
+      where h.at is not null and h.at <= ${cutoff}::timestamptz`;
     const order = { last: 0, current: 1, next: 2 };
     return rows
       .map((r): StaleSlot => ({ module: r.module, slot: r.slot, version: r.version, at: iso(r.at) }))

@@ -8,6 +8,7 @@ import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../.
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
 import type { Actor, AuditEntry, Store, StoredModule } from '../src/store.js';
+import { seedModule } from './lifecycle.js';
 
 const identity = (subject: string) => ({ issuer: 'https://accounts.example', subject, email: null, name: subject });
 
@@ -206,7 +207,7 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.servedSince(p.id, 'search', '1.0.0'), null);
     });
 
-    it('lists slots whose version has not changed for at least the given days', async () => {
+    it('dates each slot from the change that put its version there, using the transitions the app writes', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('stale'));
       const p = await store.createProject(u.id, 'Shop');
@@ -214,52 +215,47 @@ function contract(name: string, make: () => Promise<Store>) {
       const now = new Date('2026-12-16T12:00:00.000Z');
       const day = 86_400_000;
       const ago = (n: number) => new Date(now.getTime() - n * day).toISOString();
-      const deploy: Actor = { kind: 'deploy', userId: null, client: null };
-      const mod = (module: string, last: string | null, current: string, next: string | null): StoredModule => ({
-        ...billing,
-        module,
-        last,
-        current,
-        next,
-        updatedAt: ago(100),
-      });
-      await store.createModule(
-        p.id,
-        mod('billing', '0.9.0', '1.0.0', '1.1.0'),
-        { ...entry('create', '0.9.0'), module: 'billing', at: ago(60) },
-        deploy,
-      );
-      await store.updateModule(
-        p.id,
-        'billing',
-        (m) => ({
-          record: m,
-          entries: [
-            { ...entry('draft', '1.0.0'), module: 'billing', at: ago(40) },
-            { ...entry('draft', '1.1.0'), module: 'billing', at: ago(10) },
-            { ...entry('rollout', '1.0.0'), module: 'billing', at: ago(1) },
-          ],
-        }),
-        deploy,
-      );
-      await store.createModule(p.id, mod('search', null, '2.0.0', null), { ...entry('create', '2.0.0'), module: 'search', at: ago(30) }, deploy);
-      await store.createModule(p.id, mod('fresh', null, '1.0.0', null), { ...entry('create', '1.0.0'), module: 'fresh', at: ago(29) }, deploy);
-      await store.createModule(other.id, mod('elsewhere', null, '1.0.0', null), { ...entry('create', '1.0.0'), module: 'elsewhere', at: ago(90) }, deploy);
+      // last and current moved at 35 days, next was drafted at 10, a later rollout does not date it.
+      await seedModule(store, p.id, 'billing', { current: '1.0.0', at: ago(60) }, [
+        { do: 'draft', version: '1.1.0', at: ago(40) },
+        { do: 'promote', at: ago(35) },
+        { do: 'draft', version: '1.2.0', at: ago(10) },
+        { do: 'rollout', percent: 50, at: ago(1) },
+      ]);
+      await seedModule(store, p.id, 'fresh', { current: '1.0.0', at: ago(29) });
+      // A last given at create time, as the modules route and the GitHub import write it.
+      await seedModule(store, p.id, 'imported', { last: '0.9.0', current: '1.0.0', at: ago(300) });
+      // An old current promoted today: last changed today, so it is not stale.
+      await seedModule(store, p.id, 'promoted', { current: '1.0.0', at: ago(60) }, [
+        { do: 'draft', version: '1.1.0', at: ago(55) },
+        { do: 'promote', at: ago(0) },
+      ]);
+      // A rollback puts the old version back as current, dated from the rollback.
+      await seedModule(store, p.id, 'search', { current: '2.0.0', at: ago(50) }, [
+        { do: 'draft', version: '2.1.0', at: ago(45) },
+        { do: 'promote', at: ago(40) },
+        { do: 'rollback', at: ago(32) },
+      ]);
+      await seedModule(store, other.id, 'elsewhere', { current: '1.0.0', at: ago(90) });
 
       assert.deepEqual(await store.staleSlots(p.id, 30, now), [
-        { module: 'billing', slot: 'last', version: '0.9.0', at: ago(60) },
-        { module: 'billing', slot: 'current', version: '1.0.0', at: ago(40) },
-        { module: 'search', slot: 'current', version: '2.0.0', at: ago(30) },
+        { module: 'billing', slot: 'last', version: '1.0.0', at: ago(35) },
+        { module: 'billing', slot: 'current', version: '1.1.0', at: ago(35) },
+        { module: 'imported', slot: 'last', version: '0.9.0', at: ago(300) },
+        { module: 'imported', slot: 'current', version: '1.0.0', at: ago(300) },
+        { module: 'search', slot: 'current', version: '2.0.0', at: ago(32) },
       ]);
-      assert.deepEqual((await store.staleSlots(p.id, 31, now)).map((s) => [s.module, s.slot]), [
-        ['billing', 'last'],
-        ['billing', 'current'],
+      assert.deepEqual((await store.staleSlots(p.id, 36, now)).map((s) => [s.module, s.slot]), [
+        ['imported', 'last'],
+        ['imported', 'current'],
       ]);
       assert.deepEqual((await store.staleSlots(p.id, 10, now)).map((s) => [s.module, s.slot, s.version]), [
-        ['billing', 'last', '0.9.0'],
-        ['billing', 'current', '1.0.0'],
-        ['billing', 'next', '1.1.0'],
+        ['billing', 'last', '1.0.0'],
+        ['billing', 'current', '1.1.0'],
+        ['billing', 'next', '1.2.0'],
         ['fresh', 'current', '1.0.0'],
+        ['imported', 'last', '0.9.0'],
+        ['imported', 'current', '1.0.0'],
         ['search', 'current', '2.0.0'],
       ]);
       assert.deepEqual(await store.staleSlots(other.id, 30, now), [
