@@ -16,7 +16,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | --- | --- |
 | `GET /api/auth/login?return=/app` | Starts sign in. Redirects to the issuer |
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
-| `POST /api/auth/logout` | Clears the session |
+| `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
+| `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
@@ -137,7 +138,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.
 
 ## Tests
 
@@ -186,7 +187,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
 
 ## First deploy
 
-1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
+1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
 2. **Make the database.** On the Postgres 18 server, create a `versimo` database and a `versimo_app` role that owns it, then run the migration:
 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0001_init.sql
@@ -196,6 +197,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0005_ai.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
