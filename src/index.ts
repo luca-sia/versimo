@@ -110,5 +110,6 @@ export {
   type ReleaseModule,
   type ReleaseModulePlan,
   type ReleasePlan,
+  type ReleaseWarning,
   type StorePlatform,
 } from './release.js';

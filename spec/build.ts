@@ -825,12 +825,22 @@ function releasePlans() {
   add('a module the release does not name is left alone', { modules: [{ module: 'sign-in', version: '1.1.0' }] });
   add('own store steps and switch', { storeSteps: [10, 100], switchAfter: 50, switchSteps: [100] });
   add('drafted next is replaced', { records: [rec('billing', { last: '2.3.1', current: '2.4.0', next: '2.4.5', rollout: 30 })] });
+  add('unchanged module with a drafted next the app does not ship', {
+    modules: [{ module: 'sign-in', version: '1.1.0' }],
+    records: [rec('sign-in', { next: '1.2.0', rollout: 30 })],
+  });
   add('prerelease above current', { modules: [{ module: 'billing', version: '2.5.0-beta.1' }] });
   add('release empty', { release: '' });
   add('platform web', { platform: 'web' });
   add('no modules', { modules: [] });
   add('module without a record', { modules: [{ module: 'nope', version: '1.0.0' }] });
   add('module named twice', { modules: [{ module: 'billing', version: '2.5.0' }, { module: 'billing', version: '2.6.0' }] });
+  add('records not a list', { records: {} });
+  add('module entry null', { modules: [null] });
+  add('module entry without a version', { modules: [{ module: 'billing' }] });
+  add('record null', { records: [null] });
+  add('record current not semver', { records: [rec('billing', { current: 'v2' })] });
+  add('module with two records', { records: [rec('billing', { last: '2.3.1', current: '2.4.0' }), rec('billing', { last: '2.3.1', current: '2.4.1' })] });
   add('version not semver', { modules: [{ module: 'billing', version: 'v2' }] });
   add('version below current', { modules: [{ module: 'billing', version: '2.3.0' }] });
   add('store steps empty', { storeSteps: [] });
@@ -862,7 +872,7 @@ export async function buildVectors() {
       registryResolve:
         'modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.',
       releasePlan:
-        'input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module keeps no last copy.',
+        'input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module ships no last copy, but its record keeps its last. rollback is where a rollback sends users after the switch and whether the app ships it. warnings are codes in a fixed order: LAST_NOT_IN_APP, LAST_NOT_IN_APP_DURING_SWITCH, NEXT_NOT_IN_APP. store steps count from 1.',
       runtimeBuild: 'modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.',
       runtime:
         'Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage.',

@@ -11,7 +11,7 @@
     "registryValidation": "registry is a candidate registry record. errors lists the field named at the start of each error message, in order.",
     "registryRoute": "expected is the holder and params of the first route matching path, or null. A query, a fragment and one trailing slash are ignored. * matches the rest of the path, which may be empty. Params are raw segments, not decoded.",
     "registryResolve": "modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.",
-    "releasePlan": "input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module keeps no last copy.",
+    "releasePlan": "input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module ships no last copy, but its record keeps its last. rollback is where a rollback sends users after the switch and whether the app ships it. warnings are codes in a fixed order: LAST_NOT_IN_APP, LAST_NOT_IN_APP_DURING_SWITCH, NEXT_NOT_IN_APP. store steps count from 1.",
     "runtimeBuild": "modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.",
     "runtime": "Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage."
   },
@@ -11363,31 +11363,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -11419,7 +11419,14 @@
               "current": "2.5.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           }
         ],
         "records": [
@@ -11539,23 +11546,23 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 5
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 20
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 50
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 100
             }
           ]
@@ -11587,7 +11594,14 @@
               "current": "2.5.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           }
         ],
         "records": [
@@ -11706,31 +11720,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -11762,7 +11776,14 @@
               "current": "2.5.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           },
           {
             "module": "sign-in",
@@ -11779,7 +11800,14 @@
               "current": "1.1.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP"
+            ]
           }
         ],
         "records": [
@@ -11894,31 +11922,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -11949,7 +11977,9 @@
               "current": "1.0.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": null,
+            "warnings": []
           }
         ],
         "records": [
@@ -12032,31 +12062,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -12088,7 +12118,12 @@
               "current": "1.1.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": true
+            },
+            "warnings": []
           }
         ],
         "records": [
@@ -12203,31 +12238,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -12258,7 +12293,14 @@
               "current": "1.1.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP"
+            ]
           }
         ],
         "records": [
@@ -12349,11 +12391,11 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 10
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 100
             }
           ]
@@ -12383,7 +12425,14 @@
               "current": "2.5.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           }
         ],
         "records": [
@@ -12468,31 +12517,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -12524,7 +12573,14 @@
               "current": "2.5.0",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           }
         ],
         "records": [
@@ -12568,6 +12624,116 @@
                 "to": "2.5.0"
               }
             ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unchanged module with a drafted next the app does not ship",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "sign-in",
+            "version": "1.1.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": "1.2.0",
+            "rollout": 30,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "expected": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "overTheAir": false,
+        "store": {
+          "steps": [
+            {
+              "step": 1,
+              "percent": 1
+            },
+            {
+              "step": 2,
+              "percent": 2
+            },
+            {
+              "step": 3,
+              "percent": 5
+            },
+            {
+              "step": 4,
+              "percent": 10
+            },
+            {
+              "step": 5,
+              "percent": 20
+            },
+            {
+              "step": 6,
+              "percent": 50
+            },
+            {
+              "step": 7,
+              "percent": 100
+            }
+          ]
+        },
+        "switchOn": {
+          "after": {
+            "store": 100
+          },
+          "steps": [
+            10,
+            50,
+            100
+          ]
+        },
+        "modules": [
+          {
+            "module": "sign-in",
+            "from": "1.1.0",
+            "to": "1.1.0",
+            "changed": false,
+            "ship": [
+              "1.1.0"
+            ],
+            "keepLast": null,
+            "dropLast": "1.0.0",
+            "after": {
+              "last": "1.0.0",
+              "current": "1.1.0",
+              "next": "1.2.0",
+              "rollout": 30
+            },
+            "rollback": {
+              "to": "1.0.0",
+              "inApp": false
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP",
+              "NEXT_NOT_IN_APP"
+            ]
+          }
+        ],
+        "records": [
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": "1.2.0",
+            "rollout": 30,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
           }
         ]
       }
@@ -12621,31 +12787,31 @@
         "store": {
           "steps": [
             {
-              "day": 1,
+              "step": 1,
               "percent": 1
             },
             {
-              "day": 2,
+              "step": 2,
               "percent": 2
             },
             {
-              "day": 3,
+              "step": 3,
               "percent": 5
             },
             {
-              "day": 4,
+              "step": 4,
               "percent": 10
             },
             {
-              "day": 5,
+              "step": 5,
               "percent": 20
             },
             {
-              "day": 6,
+              "step": 6,
               "percent": 50
             },
             {
-              "day": 7,
+              "step": 7,
               "percent": 100
             }
           ]
@@ -12677,7 +12843,14 @@
               "current": "2.5.0-beta.1",
               "next": null,
               "rollout": 0
-            }
+            },
+            "rollback": {
+              "to": "2.4.0",
+              "inApp": true
+            },
+            "warnings": [
+              "LAST_NOT_IN_APP_DURING_SWITCH"
+            ]
           }
         ],
         "records": [
@@ -12952,6 +13125,185 @@
             "module": "help-pages",
             "last": null,
             "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "records not a list",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": {}
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "module entry null",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          null
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "module entry without a version",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "sign-in",
+            "last": "1.0.0",
+            "current": "1.1.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "help-pages",
+            "last": null,
+            "current": "1.0.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_INPUT"
+    },
+    {
+      "name": "record null",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          null
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_RECORD"
+    },
+    {
+      "name": "record current not semver",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "1.0.0",
+            "current": "v2",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "now": "2026-04-01T10:00:00.000Z",
+      "error": "INVALID_RECORD"
+    },
+    {
+      "name": "module with two records",
+      "input": {
+        "release": "4.2.0",
+        "platform": "ios",
+        "modules": [
+          {
+            "module": "billing",
+            "version": "2.5.0"
+          }
+        ],
+        "records": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": null,
+            "rollout": 0,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          },
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.1",
             "next": null,
             "rollout": 0,
             "healthy": true,
