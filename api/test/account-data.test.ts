@@ -204,6 +204,37 @@ describe('the account-data address', () => {
     assert.deepEqual(await (await post(app, await idp.accountDataToken('check'))).json(), { status: 'clear' });
   });
 
+  it('refuses a chunked body over the limit without reading it all', async () => {
+    const { app } = setUp();
+    let chunks = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks >= 64) {
+          controller.close();
+          return;
+        }
+        chunks += 1;
+        controller.enqueue(new Uint8Array(1024).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request(ADDRESS, {
+      method: 'POST',
+      headers: { 'content-type': FORM },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    assert.equal(request.headers.get('content-length'), null);
+    const res = await app(request);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: 'invalid_request' });
+    assert.equal(cancelled, true);
+    assert.ok(chunks <= 18, `read ${chunks} chunks`);
+  });
+
   it('is not an address for logout tokens', async () => {
     const { idp, app } = setUp();
     const res = await app(

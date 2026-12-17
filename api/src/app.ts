@@ -130,6 +130,36 @@ const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
 
+/** Reads a request body up to `max` bytes, cancelling the stream as soon as it goes over. */
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 interface PatchJob {
   installationId: number;
   repo: string;
@@ -391,8 +421,8 @@ export function createApp(deps: Deps) {
     const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/x-www-form-urlencoded') return invalid();
     if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
-    const body = await request.text();
-    if (body.length > LOGOUT_BODY_MAX) return invalid();
+    const body = await cappedText(request, LOGOUT_BODY_MAX);
+    if (body === null) return invalid();
     const tokens = new URLSearchParams(body).getAll('logout_token');
     if (tokens.length !== 1) return invalid();
     let ended: { sid: string; jti: string };
@@ -418,8 +448,8 @@ export function createApp(deps: Deps) {
       return invalid();
     }
     if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
-    const text = await request.text();
-    if (text.length > LOGOUT_BODY_MAX) return invalid();
+    const text = await cappedText(request, LOGOUT_BODY_MAX);
+    if (text === null) return invalid();
     const tokens = new URLSearchParams(text).getAll('account_data_token');
     if (tokens.length !== 1) return invalid();
     let ask: Awaited<ReturnType<Oidc['accountDataToken']>>;
