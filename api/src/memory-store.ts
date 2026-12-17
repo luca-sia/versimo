@@ -2,6 +2,7 @@ import type {
   Actor,
   AiStored,
   ArchiveRequest,
+  ArchivedHistoryEntry,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -9,6 +10,7 @@ import type {
   KeyKind,
   KeyOwner,
   NewArchiveRequest,
+  OpenArchiveRequest,
   PosthogStored,
   Project,
   StaleSlot,
@@ -32,7 +34,7 @@ export class MemoryStore implements Store {
   private projects = new Map<string, ProjectRow>();
   private modules = new Map<string, Map<string, StoredModule>>();
   private registries = new Map<string, RegistryRecord>();
-  private history: (HistoryEntry & { projectId: string })[] = [];
+  private history: (HistoryEntry & { projectId: string; id: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private ended = new Map<string, { sid: string; at: number }>();
   private ids = 0;
@@ -178,7 +180,7 @@ export class MemoryStore implements Store {
     const set = this.modules.get(projectId);
     if (!set || set.has(module.module)) return false;
     set.set(module.module, { ...module });
-    this.history.push(stamp(entry, actor, projectId));
+    this.history.push({ ...stamp(entry, actor, projectId), id: this.id() });
     return true;
   }
 
@@ -192,7 +194,7 @@ export class MemoryStore implements Store {
     if (!current) return null;
     const { record, entries } = change({ ...current });
     this.modules.get(projectId)!.set(module, { ...record });
-    for (const entry of entries) this.history.push(stamp(entry, actor, projectId));
+    for (const entry of entries) this.history.push({ ...stamp(entry, actor, projectId), id: this.id() });
     return { ...record };
   }
 
@@ -212,12 +214,33 @@ export class MemoryStore implements Store {
       .filter((h) => h.projectId === projectId)
       .slice(-limit)
       .reverse()
-      .map(({ projectId: _, ...entry }) => entry);
+      .map(({ projectId: _, id: __, ...entry }) => entry);
   }
 
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
     const found = this.history.filter((h) => h.projectId === projectId && h.module === module && h.to === version && h.action !== 'rollout');
     return found.at(-1)?.at ?? null;
+  }
+
+  async listProjectIds(): Promise<string[]> {
+    return [...this.projects.keys()];
+  }
+
+  async listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]> {
+    const cutoff = Date.parse(before);
+    return this.history
+      .filter((h) => h.projectId === projectId && Date.parse(h.at) < cutoff)
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map(({ id, module, at, action, from, to, byUser, actor, client }) => ({ id, module, at, action, from, to, byUser, actor, client }));
+  }
+
+  async deleteHistory(projectId: string, ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const remove = new Set(ids);
+    const before = this.history.length;
+    this.history = this.history.filter((h) => h.projectId !== projectId || !remove.has(h.id));
+    return before - this.history.length;
   }
 
   async staleSlots(projectId: string, days: number, now = new Date()): Promise<StaleSlot[]> {
@@ -252,6 +275,21 @@ export class MemoryStore implements Store {
       .reverse()
       .slice(0, limit)
       .map(({ projectId: _, ...row }) => row);
+  }
+
+  async listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]> {
+    return this.archive
+      .filter((a) => a.status === 'open')
+      .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map((row) => ({ ...row }));
+  }
+
+  async completeArchiveRequest(id: string): Promise<boolean> {
+    const row = this.archive.find((a) => a.id === id && a.status === 'open');
+    if (!row) return false;
+    row.status = 'done';
+    return true;
   }
 
   async endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean> {

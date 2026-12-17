@@ -59,6 +59,24 @@ export interface ArchiveRequest extends NewArchiveRequest {
   status: 'open' | 'done';
 }
 
+/** An open request with its project, for the device that answers from the NAS archive. */
+export interface OpenArchiveRequest extends ArchiveRequest {
+  projectId: string;
+}
+
+/** A history row as kept in the NAS archive. Ids and action metadata only, never a person's name. */
+export interface ArchivedHistoryEntry {
+  id: string;
+  module: string;
+  at: string;
+  action: AuditAction;
+  from: string | null;
+  to: string | null;
+  byUser: string | null;
+  actor: ActorKind;
+  client: string | null;
+}
+
 /** The repository a project is connected to through the GitHub app. */
 export interface GithubLink {
   installationId: number;
@@ -153,6 +171,12 @@ export interface Store {
   setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
+  /** Every project id, for the nightly archive and other whole-database jobs. */
+  listProjectIds(): Promise<string[]>;
+  /** History entries older than `before`, oldest first, with their ids and without names. */
+  listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]>;
+  /** Deletes the named history rows of one project. Returns how many were deleted. */
+  deleteHistory(projectId: string, ids: string[]): Promise<number>;
   /**
    * Slots whose version has not changed for at least `days`. `current` and `next` are dated from the latest entry
    * that set them, `last` from the latest promote that moved it there. A slot with no such entry (a `last` given at
@@ -161,6 +185,10 @@ export interface Store {
   staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
+  /** Open archive requests across all projects, earliest due first. */
+  listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]>;
+  /** Marks one open archive request done. False when it is missing or already done. */
+  completeArchiveRequest(id: string): Promise<boolean>;
   /**
    * Records that the account session ended, once per logout token id, and drops records older than
    * keepSeconds. False when that token id was already recorded.

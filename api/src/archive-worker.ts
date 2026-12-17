@@ -1,0 +1,374 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import { KEEP_DAYS, type Plan } from './archive.js';
+import type { ArchivedHistoryEntry, Store } from './store.js';
+
+export const ARCHIVE_FORMAT = 'versimo-history-archive-v1';
+export const DELIVERY_FORMAT = 'versimo-archive-delivery-v1';
+
+const DAY_MS = 86_400_000;
+const BATCH = 500;
+const ROW_KEYS = ['action', 'actor', 'at', 'byUser', 'client', 'from', 'id', 'module', 'to'].sort();
+
+export interface ArchiveBundle {
+  format: typeof ARCHIVE_FORMAT;
+  version: 1;
+  projectId: string;
+  exportedAt: string;
+  rows: ArchivedHistoryEntry[];
+  sha256: string;
+}
+
+export interface ArchiveDelivery {
+  format: typeof DELIVERY_FORMAT;
+  version: 1;
+  requestId: string;
+  projectId: string;
+  requestedBy: string | null;
+  plan: Plan;
+  fromDay: string;
+  toDay: string;
+  preparedAt: string;
+  dueAt: string;
+  late: boolean;
+  rows: ArchivedHistoryEntry[];
+  sha256: string;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  bundles: number;
+  rows: number;
+  errors: string[];
+}
+
+export interface MoveOptions {
+  archiveDir: string;
+  now?: Date;
+  planOf?: (projectId: string) => Plan | Promise<Plan>;
+}
+
+export interface MoveResult {
+  projects: number;
+  bundles: number;
+  rowsArchived: number;
+  rowsDeleted: number;
+}
+
+export interface ServeOptions {
+  archiveDir: string;
+  now?: Date;
+  planOf?: (projectId: string) => Plan | Promise<Plan>;
+  handoff?: (delivery: ArchiveDelivery) => Promise<void>;
+}
+
+export interface ServeResult {
+  served: number;
+  late: number;
+  errors: { requestId: string; message: string }[];
+}
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+const cleanRow = (row: ArchivedHistoryEntry): ArchivedHistoryEntry => ({
+  id: row.id,
+  module: row.module,
+  at: row.at,
+  action: row.action,
+  from: row.from,
+  to: row.to,
+  byUser: row.byUser,
+  actor: row.actor,
+  client: row.client,
+});
+
+const compareIds = (a: string, b: string): number => {
+  if (/^[0-9]+$/.test(a) && /^[0-9]+$/.test(b)) {
+    const x = BigInt(a);
+    const y = BigInt(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  return a.localeCompare(b);
+};
+
+const sortRows = (rows: ArchivedHistoryEntry[]): ArchivedHistoryEntry[] =>
+  rows
+    .map(cleanRow)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || compareIds(a.id, b.id));
+
+const isRow = (value: unknown): value is ArchivedHistoryEntry => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  const keys = Object.keys(row).sort();
+  if (keys.length !== ROW_KEYS.length || keys.some((key, index) => key !== ROW_KEYS[index])) return false;
+  return (
+    typeof row.id === 'string' &&
+    typeof row.module === 'string' &&
+    typeof row.at === 'string' &&
+    typeof row.action === 'string' &&
+    typeof row.actor === 'string' &&
+    (row.from === null || typeof row.from === 'string') &&
+    (row.to === null || typeof row.to === 'string') &&
+    (row.byUser === null || typeof row.byUser === 'string') &&
+    (row.client === null || typeof row.client === 'string')
+  );
+};
+
+const safeId = (id: string): string => {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error(`unsafe archive id: ${id}`);
+  return id;
+};
+
+const pathExists = async (path: string): Promise<boolean> => {
+  try {
+    await readFile(path);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+};
+
+const atomicWrite = async (path: string, text: string): Promise<void> => {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, text, { mode: 0o600 });
+  try {
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+};
+
+const parseArchive = (text: string, expectedProjectId: string | null): { ok: true; bundle: ArchiveBundle } | { ok: false; error: string } => {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'not valid JSON' };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false, error: 'not an archive object' };
+  const bundle = value as Partial<ArchiveBundle>;
+  if (bundle.format !== ARCHIVE_FORMAT || bundle.version !== 1) return { ok: false, error: 'unknown archive format' };
+  if (typeof bundle.projectId !== 'string' || !bundle.projectId) return { ok: false, error: 'missing project id' };
+  if (expectedProjectId !== null && bundle.projectId !== expectedProjectId) return { ok: false, error: 'project id does not match its folder' };
+  if (typeof bundle.exportedAt !== 'string' || Number.isNaN(Date.parse(bundle.exportedAt))) return { ok: false, error: 'missing export time' };
+  if (!Array.isArray(bundle.rows)) return { ok: false, error: 'missing rows' };
+  if (!bundle.rows.every(isRow)) return { ok: false, error: 'a row has extra fields or the wrong shape' };
+  const rows = bundle.rows.map(cleanRow);
+  const expected = sha256(JSON.stringify(rows));
+  if (typeof bundle.sha256 !== 'string' || bundle.sha256 !== expected) return { ok: false, error: 'checksum mismatch' };
+  return {
+    ok: true,
+    bundle: { format: ARCHIVE_FORMAT, version: 1, projectId: bundle.projectId, exportedAt: bundle.exportedAt, rows, sha256: expected },
+  };
+};
+
+const projectsRoot = (archiveDir: string): string => join(archiveDir, 'projects');
+
+const bundlePath = (archiveDir: string, projectId: string, hash: string): string =>
+  join(projectsRoot(archiveDir), safeId(projectId), `${hash}.json`);
+
+const jsonFiles = async (dir: string): Promise<string[]> => {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .map((entry) => entry.name)
+      .sort();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+};
+
+export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
+  const errors: string[] = [];
+  let bundles = 0;
+  let rows = 0;
+  let dirs;
+  try {
+    dirs = (await readdir(projectsRoot(archiveDir), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, bundles: 0, rows: 0, errors: [] };
+    throw err;
+  }
+  for (const projectId of dirs) {
+    const dir = join(projectsRoot(archiveDir), projectId);
+    for (const name of await jsonFiles(dir)) {
+      bundles += 1;
+      const path = join(dir, name);
+      const parsed = parseArchive(await readFile(path, 'utf8'), projectId);
+      if (!parsed.ok) errors.push(`${path}: ${parsed.error}`);
+      else rows += parsed.bundle.rows.length;
+    }
+  }
+  return { ok: errors.length === 0, bundles, rows, errors };
+}
+
+export function archiveCutoff(plan: Plan, now: Date): string {
+  if (!Object.prototype.hasOwnProperty.call(KEEP_DAYS, plan)) throw new Error(`unknown archive plan: ${String(plan)}`);
+  return new Date(now.getTime() - KEEP_DAYS[plan] * DAY_MS).toISOString();
+}
+
+async function resolvePlan(planOf: (projectId: string) => Plan | Promise<Plan>, projectId: string): Promise<Plan> {
+  const plan = await planOf(projectId);
+  if (!Object.prototype.hasOwnProperty.call(KEEP_DAYS, plan)) throw new Error(`unknown archive plan for ${projectId}: ${String(plan)}`);
+  return plan;
+}
+
+const readProjectRows = async (archiveDir: string, projectId: string): Promise<ArchivedHistoryEntry[]> => {
+  const dir = join(projectsRoot(archiveDir), safeId(projectId));
+  const rows: ArchivedHistoryEntry[] = [];
+  for (const name of await jsonFiles(dir)) {
+    const path = join(dir, name);
+    const parsed = parseArchive(await readFile(path, 'utf8'), projectId);
+    if (!parsed.ok) throw new Error(`${path}: ${parsed.error}`);
+    rows.push(...parsed.bundle.rows);
+  }
+  return sortRows(rows);
+};
+
+export async function moveExpiredHistory(store: Store, options: MoveOptions): Promise<MoveResult> {
+  const now = options.now ?? new Date();
+  const planOf = options.planOf ?? (() => 'free' as const);
+  const verified = await verifyArchive(options.archiveDir);
+  if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
+
+  let projects = 0;
+  let bundles = 0;
+  let rowsArchived = 0;
+  let rowsDeleted = 0;
+  for (const projectId of await store.listProjectIds()) {
+    projects += 1;
+    const plan = await resolvePlan(planOf, projectId);
+    const before = archiveCutoff(plan, now);
+    for (;;) {
+      const rows = await store.listHistoryBefore(projectId, before, BATCH);
+      if (rows.length === 0) break;
+      const clean = sortRows(rows);
+      const hash = sha256(JSON.stringify(clean));
+      const path = bundlePath(options.archiveDir, projectId, hash);
+      if (await pathExists(path)) {
+        const existing = parseArchive(await readFile(path, 'utf8'), projectId);
+        if (!existing.ok) throw new Error(`${path}: ${existing.error}`);
+        if (existing.bundle.sha256 !== hash || JSON.stringify(existing.bundle.rows) !== JSON.stringify(clean)) {
+          throw new Error(`${path}: existing archive bundle does not match the rows to move`);
+        }
+      } else {
+        const bundle: ArchiveBundle = {
+          format: ARCHIVE_FORMAT,
+          version: 1,
+          projectId,
+          exportedAt: now.toISOString(),
+          rows: clean,
+          sha256: hash,
+        };
+        await atomicWrite(path, `${JSON.stringify(bundle, null, 2)}\n`);
+        const back = parseArchive(await readFile(path, 'utf8'), projectId);
+        if (!back.ok) throw new Error(`${path}: ${back.error}`);
+        if (back.bundle.sha256 !== hash || JSON.stringify(back.bundle.rows) !== JSON.stringify(clean)) {
+          throw new Error(`${path}: archive read back does not match the rows written`);
+        }
+        bundles += 1;
+      }
+      const deleted = await store.deleteHistory(
+        projectId,
+        clean.map((row) => row.id),
+      );
+      if (deleted !== clean.length) {
+        throw new Error(`archived ${clean.length} rows but deleted ${deleted} for project ${projectId}`);
+      }
+      rowsArchived += clean.length;
+      rowsDeleted += deleted;
+    }
+  }
+  return { projects, bundles, rowsArchived, rowsDeleted };
+}
+
+const defaultHandoff = (archiveDir: string) => async (delivery: ArchiveDelivery): Promise<void> => {
+  const path = join(archiveDir, 'requests', `${safeId(delivery.requestId)}.json`);
+  await atomicWrite(path, `${JSON.stringify(delivery, null, 2)}\n`);
+  const back = JSON.parse(await readFile(path, 'utf8')) as Partial<ArchiveDelivery>;
+  if (
+    back.format !== DELIVERY_FORMAT ||
+    back.requestId !== delivery.requestId ||
+    back.sha256 !== delivery.sha256 ||
+    JSON.stringify(back.rows) !== JSON.stringify(delivery.rows)
+  ) {
+    throw new Error(`handoff read back does not match for request ${delivery.requestId}`);
+  }
+};
+
+export async function serveArchiveRequests(store: Store, options: ServeOptions): Promise<ServeResult> {
+  const now = options.now ?? new Date();
+  const planOf = options.planOf ?? (() => 'free' as const);
+  const handoff = options.handoff ?? defaultHandoff(options.archiveDir);
+  const verified = await verifyArchive(options.archiveDir);
+  if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
+
+  const projectRows = new Map<string, ArchivedHistoryEntry[]>();
+  const failed = new Set<string>();
+  let served = 0;
+  let late = 0;
+  const errors: ServeResult['errors'] = [];
+  for (;;) {
+    const open = (await store.listOpenArchiveRequests(BATCH)).filter((request) => !failed.has(request.id));
+    if (open.length === 0) break;
+    let completed = 0;
+    for (const request of open) {
+      try {
+        const plan = await resolvePlan(planOf, request.projectId);
+        let rows = projectRows.get(request.projectId);
+        if (!rows) {
+          rows = await readProjectRows(options.archiveDir, request.projectId);
+          projectRows.set(request.projectId, rows);
+        }
+        const picked = rows.filter((row) => {
+          const day = row.at.slice(0, 10);
+          return day >= request.fromDay && day <= request.toDay;
+        });
+        const clean = sortRows(picked);
+        const isLate = now.getTime() > Date.parse(request.dueAt);
+        const delivery: ArchiveDelivery = {
+          format: DELIVERY_FORMAT,
+          version: 1,
+          requestId: request.id,
+          projectId: request.projectId,
+          requestedBy: request.requestedBy,
+          plan,
+          fromDay: request.fromDay,
+          toDay: request.toDay,
+          preparedAt: now.toISOString(),
+          dueAt: request.dueAt,
+          late: isLate,
+          rows: clean,
+          sha256: sha256(JSON.stringify(clean)),
+        };
+        await handoff(delivery);
+        const done = await store.completeArchiveRequest(request.id);
+        if (!done) throw new Error('request was closed before the handoff finished');
+        served += 1;
+        if (isLate) late += 1;
+        completed += 1;
+      } catch (err) {
+        failed.add(request.id);
+        errors.push({ requestId: request.id, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (completed === 0) break;
+  }
+  return { served, late, errors };
+}
+
+export async function runArchiveNightly(
+  store: Store,
+  options: MoveOptions & ServeOptions,
+): Promise<{ move: MoveResult; serve: ServeResult }> {
+  const move = await moveExpiredHistory(store, options);
+  const serve = await serveArchiveRequests(store, options);
+  return { move, serve };
+}

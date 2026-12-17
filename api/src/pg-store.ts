@@ -4,6 +4,7 @@ import type {
   Actor,
   AiStored,
   ArchiveRequest,
+  ArchivedHistoryEntry,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -11,6 +12,7 @@ import type {
   KeyKind,
   KeyOwner,
   NewArchiveRequest,
+  OpenArchiveRequest,
   PosthogStored,
   Project,
   StaleSlot,
@@ -65,6 +67,18 @@ const toArchiveRequest = (r: postgres.Row): ArchiveRequest => ({
   status: r.status,
 });
 
+const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
+  id: String(r.id),
+  module: r.module,
+  at: iso(r.at),
+  action: r.action,
+  from: r.from_version,
+  to: r.to_version,
+  byUser: r.by_user,
+  actor: r.actor_kind,
+  client: r.actor_client,
+});
+
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
   constructor(private sql: Sql) {}
@@ -91,6 +105,11 @@ export class PgStore implements Store {
       insert into projects (owner_id, name) values (${ownerId}, ${name})
       returning id, name, created_at, updated_at`;
     return toProject(row!);
+  }
+
+  async listProjectIds(): Promise<string[]> {
+    const rows = await this.sql`select id from projects order by created_at, id`;
+    return rows.map((r) => String(r.id));
   }
 
   async getProject(ownerId: string, projectId: string): Promise<Project | null> {
@@ -270,6 +289,21 @@ export class PgStore implements Store {
     return rows.map(toEntry);
   }
 
+  async listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]> {
+    const rows = await this.sql`
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      where project_id = ${projectId} and at < ${before}::timestamptz
+      order by at, id limit ${limit}`;
+    return rows.map(toArchivedEntry);
+  }
+
+  async deleteHistory(projectId: string, ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    if (!ids.every((id) => /^[0-9]+$/.test(id))) throw new Error('history ids must be digits');
+    const rows = await this.sql.unsafe(`delete from history where project_id = $1 and id in (${ids.join(',')}) returning id`, [projectId]);
+    return rows.length;
+  }
+
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
     const [row] = await this.sql`
       select at from history
@@ -329,6 +363,20 @@ export class PgStore implements Store {
         created_at, due_at, status from archive_requests
       where project_id = ${projectId} order by created_at desc, id limit ${limit}`;
     return rows.map(toArchiveRequest);
+  }
+
+  async listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]> {
+    const rows = await this.sql`
+      select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
+        to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
+      where status = 'open' order by due_at, created_at, id limit ${limit}`;
+    return rows.map((r) => ({ ...toArchiveRequest(r), projectId: String(r.project_id) }));
+  }
+
+  async completeArchiveRequest(id: string): Promise<boolean> {
+    const rows = await this.sql`
+      update archive_requests set status = 'done' where id = ${id} and status = 'open' returning id`;
+    return rows.length === 1;
   }
 
   async endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean> {

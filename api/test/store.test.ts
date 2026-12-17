@@ -347,6 +347,45 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.getRegistry(p.id), null);
     });
 
+    it('lists history before a time without names, deletes named rows and completes open archive requests', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('archive-worker'));
+      const p = await store.createProject(u.id, 'Shop');
+      const q = await store.createProject(u.id, 'Other');
+      const early = '2025-01-01T10:00:00.000Z';
+      const late = '2025-06-01T10:00:00.000Z';
+      await store.createModule(p.id, { ...billing, updatedAt: early }, { ...entry('create', '1.0.0'), at: early, by: 'Catalina' }, app(u.id));
+      await store.updateModule(
+        p.id,
+        'billing',
+        (m) => ({
+          record: { ...m, updatedAt: late },
+          entries: [{ ...entry('draft', '1.0.1'), at: late, by: 'Catalina', from: '1.0.0' }],
+        }),
+        app(u.id),
+      );
+      assert.ok((await store.listProjectIds()).includes(p.id));
+      const older = await store.listHistoryBefore(p.id, '2025-03-01T00:00:00.000Z', 10);
+      assert.equal(older.length, 1);
+      assert.deepEqual(
+        { module: older[0]!.module, at: older[0]!.at, to: older[0]!.to, byUser: older[0]!.byUser, actor: older[0]!.actor },
+        { module: 'billing', at: early, to: '1.0.0', byUser: u.id, actor: 'app' },
+      );
+      assert.equal('by' in older[0]!, false);
+      assert.equal('name' in older[0]!, false);
+      assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 1);
+      assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 0);
+      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), ['1.0.1']);
+
+      const later = await store.createArchiveRequest(p.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-20T00:00:00.000Z' });
+      const sooner = await store.createArchiveRequest(q.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-19T00:00:00.000Z' });
+      const open = await store.listOpenArchiveRequests(10);
+      assert.deepEqual(open.map((r) => [r.id, r.projectId]), [[sooner.id, q.id], [later.id, p.id]]);
+      assert.equal(await store.completeArchiveRequest(sooner.id), true);
+      assert.equal(await store.completeArchiveRequest(sooner.id), false);
+      assert.deepEqual((await store.listOpenArchiveRequests(10)).map((r) => r.id), [later.id]);
+    });
+
     it('records an ended session once per token id', async () => {
       const store = await make();
       const sid = `sid-${crypto.randomUUID()}`;

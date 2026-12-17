@@ -7,6 +7,9 @@ const HOUR = 3_600_000;
 /** How long Versimo has to answer an archive request on each plan. */
 export const RESPONSE_HOURS: Record<Plan, number> = { free: 30 * 24, pro: 7 * 24, team: 1 };
 
+/** How long each plan keeps history online before the nightly archive moves it to the NAS. */
+export const KEEP_DAYS: Record<Plan, number> = { free: 7, pro: 90, team: 365 };
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The earliest day a request can start on. */
