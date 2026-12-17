@@ -7,8 +7,10 @@ Versimo is a release model with no staging. See the [main README](../../README.m
 ## Install
 
 ```sh
-pip install "git+https://github.com/luca-sia/versimo#subdirectory=packages/python"
+pip install versimo
 ```
+
+Each GitHub release publishes it to PyPI. To use an unreleased change, install from the repository: `pip install "git+https://github.com/luca-sia/versimo#subdirectory=packages/python"`.
 
 ## Quick start
 
