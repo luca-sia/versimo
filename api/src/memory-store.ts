@@ -272,20 +272,19 @@ export class MemoryStore implements Store {
 
   async archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number> {
     if (rows.length === 0) return 0;
-    const deleted = await this.deleteHistory(
-      projectId,
-      rows.map((row) => row.id),
-    );
-    if (deleted !== rows.length) {
-      throw new Error(`archived ${rows.length} rows but deleted ${deleted} for project ${projectId}`);
+    const remove = new Set(rows.map((row) => row.id));
+    const matched = this.history.filter((h) => h.projectId === projectId && remove.has(h.id)).length;
+    if (matched !== rows.length) {
+      throw new Error(`archived ${rows.length} rows but deleted ${matched} for project ${projectId}`);
     }
+    this.history = this.history.filter((h) => h.projectId !== projectId || !remove.has(h.id));
     let project = this.archived.get(projectId);
     if (!project) {
       project = new Map();
       this.archived.set(projectId, project);
     }
     for (const row of rows) project.set(row.id, row.at.slice(0, 10));
-    return deleted;
+    return rows.length;
   }
 
   async archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]> {
