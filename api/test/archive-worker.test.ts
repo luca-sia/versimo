@@ -399,6 +399,72 @@ describe('archive worker', () => {
     assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
   });
 
+  it('refuses a stale same-id archive snapshot and keeps requests open', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: '2026-11-01T00:00:00.000Z', to: '1.0.0' }]);
+    const initial = await readFile(join(dir, 'versimo-archive-marker.json'), 'utf8');
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    await rm(join(dir, 'projects'), { recursive: true });
+    await writeFile(join(dir, 'versimo-archive-marker.json'), initial);
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(0),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+
+    const verification = await verifyArchive(dir, store);
+    assert.equal(verification.ok, false);
+    assert.ok(verification.errors.some((error) => /missing archived history row/.test(error)));
+    await assert.rejects(serveArchiveRequests(store, { archiveDir: dir, now: NOW, planOf: () => 'free' }), /archive verification failed/);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
+  });
+
+  it('serves retry-created overlapping bundles by unique row identity', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: '2026-11-01T00:00:00.000Z', to: '1.0.0' }]);
+    await store.updateModule(
+      project.id,
+      'billing',
+      (record) => ({
+        record,
+        entries: [{ module: 'billing', at: '2026-12-10T13:00:00.000Z', action: 'draft', from: null, to: '2', by: null }],
+      }),
+      actor(user.id),
+    );
+    const original = store.deleteHistory.bind(store);
+    store.deleteHistory = async () => {
+      throw new Error('connection lost before DELETE');
+    };
+    await assert.rejects(moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' }), /connection lost/);
+    store.deleteHistory = original;
+    const retry = await moveExpiredHistory(store, { archiveDir: dir, now: new Date('2026-12-18T12:00:00.000Z'), planOf: () => 'free' });
+    assert.equal(retry.rowsArchived, 2);
+    assert.equal(retry.rowsDeleted, 2);
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: '2026-11-01',
+      toDay: '2026-12-17',
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    const verification = await verifyArchive(dir, store);
+    assert.deepEqual(verification, { ok: true, bundles: 2, rows: 3, errors: [] });
+    let delivered: string[] = [];
+    const serving = await serveArchiveRequests(store, {
+      archiveDir: dir,
+      now: new Date('2026-12-18T12:00:00.000Z'),
+      planOf: () => 'free',
+      handoff: async (delivery) => {
+        delivered = delivery.rows.map((row) => row.id);
+      },
+    });
+    assert.deepEqual(serving, { served: 1, late: 0, errors: [] });
+    assert.equal(delivered.length, 2);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'done');
+  });
+
   it('refuses a different initialized empty archive for a database bound to another archive', async (t) => {
     const dir = await tempArchive(t);
     const other = await tempArchive(t);

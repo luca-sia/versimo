@@ -325,7 +325,9 @@ const jsonFiles = async (dir: string): Promise<string[]> => {
   }
 };
 
-export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
+type ArchiveEvidence = Pick<Store, 'archiveBinding' | 'listProjectIds' | 'archivedHistory'>;
+
+export async function verifyArchive(archiveDir: string, store?: ArchiveEvidence): Promise<VerifyResult> {
   let marker: ArchiveMarker;
   try {
     marker = await readArchiveMarker(archiveDir);
@@ -333,8 +335,15 @@ export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
     return { ok: false, bundles: 0, rows: 0, errors: [err instanceof Error ? err.message : String(err)] };
   }
   const errors: string[] = [];
+  if (store) {
+    const bound = await store.archiveBinding();
+    if (bound !== null && bound !== marker.archiveId) {
+      errors.push(`archive at ${archiveDir} is not the archive bound to this store`);
+    }
+  }
   const expected = new Map(marker.bundles.map((bundle) => [`${bundle.projectId}:${bundle.sha256}`, bundle]));
   const found = new Set<string>();
+  const archivedRows = new Map<string, Map<string, ArchivedHistoryEntry>>();
   let bundles = 0;
   let rows = 0;
   let dirs: string[];
@@ -367,6 +376,14 @@ export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
         errors.push(`${path}: bundle checksum does not match its file name`);
         continue;
       }
+      let projectRows = archivedRows.get(projectId);
+      if (!projectRows) {
+        projectRows = new Map();
+        archivedRows.set(projectId, projectRows);
+      }
+      for (const row of parsed.bundle.rows) {
+        if (!projectRows.has(row.id)) projectRows.set(row.id, row);
+      }
       if (wanted) {
         const actual = manifestFor(projectId, parsed.bundle.sha256, parsed.bundle.rows);
         if (actual.rows !== wanted.rows || canonicalDays(actual.days) !== canonicalDays(wanted.days)) {
@@ -377,6 +394,19 @@ export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
   }
   for (const [key, wanted] of expected) {
     if (!found.has(key)) errors.push(`${bundlePath(archiveDir, wanted.projectId, wanted.sha256)}: archived bundle is missing`);
+  }
+  if (store) {
+    for (const projectId of await store.listProjectIds()) {
+      const projectRows = archivedRows.get(projectId);
+      for (const expectedRow of await store.archivedHistory(projectId)) {
+        const actual = projectRows?.get(expectedRow.id);
+        if (!actual) {
+          errors.push(`archive is missing archived history row ${expectedRow.id} for project ${projectId} on ${expectedRow.day}`);
+        } else if (actual.at.slice(0, 10) !== expectedRow.day) {
+          errors.push(`archived history row ${expectedRow.id} for project ${projectId} does not match its recorded day ${expectedRow.day}`);
+        }
+      }
+    }
   }
   return { ok: errors.length === 0, bundles, rows, errors };
 }
@@ -407,7 +437,7 @@ const readProjectRows = async (archiveDir: string, projectId: string): Promise<A
 export async function moveExpiredHistory(store: Store, options: MoveOptions): Promise<MoveResult> {
   const now = options.now ?? new Date();
   const planOf = options.planOf ?? (() => 'free' as const);
-  const verified = await verifyArchive(options.archiveDir);
+  const verified = await verifyArchive(options.archiveDir, store);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
   const bound = await store.archiveBinding();
@@ -465,10 +495,7 @@ export async function moveExpiredHistory(store: Store, options: MoveOptions): Pr
         await writeMarker(options.archiveDir, { ...currentMarker, bundles: manifestBundles });
       }
       await assertArchiveMarker(options.archiveDir, marker.archiveId);
-      const deleted = await store.deleteHistory(
-        projectId,
-        clean.map((row) => row.id),
-      );
+      const deleted = await store.archiveHistory(projectId, clean);
       if (deleted !== clean.length) {
         throw new Error(`archived ${clean.length} rows but deleted ${deleted} for project ${projectId}`);
       }
@@ -499,7 +526,7 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
   const fixedNow = options.now;
   const clock = options.clock ?? (fixedNow ? () => fixedNow : () => new Date());
   const planOf = options.planOf ?? (() => 'free' as const);
-  const verified = await verifyArchive(options.archiveDir);
+  const verified = await verifyArchive(options.archiveDir, store);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
   const bound = await store.archiveBinding();
@@ -528,23 +555,12 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
           const day = row.at.slice(0, 10);
           return day >= request.fromDay && day <= request.toDay;
         });
-        const expectedDays = new Map<string, number>();
-        for (const bundle of marker.bundles) {
-          if (bundle.projectId !== request.projectId) continue;
-          for (const [day, count] of Object.entries(bundle.days)) {
-            if (day >= request.fromDay && day <= request.toDay) {
-              expectedDays.set(day, (expectedDays.get(day) ?? 0) + count);
-            }
-          }
-        }
-        const actualDays = new Map<string, number>();
-        for (const row of inRange) {
-          const day = row.at.slice(0, 10);
-          actualDays.set(day, (actualDays.get(day) ?? 0) + 1);
-        }
-        for (const [day, count] of expectedDays) {
-          if ((actualDays.get(day) ?? 0) < count) {
-            throw new Error(`archive coverage is incomplete for project ${request.projectId} on ${day}`);
+        const expectedRows = await store.archivedHistory(request.projectId, request.fromDay, request.toDay);
+        const actualRows = new Map(inRange.map((row) => [row.id, row]));
+        for (const expectedRow of expectedRows) {
+          const actual = actualRows.get(expectedRow.id);
+          if (!actual || actual.at.slice(0, 10) !== expectedRow.day) {
+            throw new Error(`archive coverage is incomplete for project ${request.projectId} on ${expectedRow.day}`);
           }
         }
         const online = await store.listHistoryInDays(request.projectId, request.fromDay, request.toDay);

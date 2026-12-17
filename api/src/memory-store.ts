@@ -4,6 +4,7 @@ import type {
   ArchiveRequest,
   ArchiveRequestCursor,
   ArchivedHistoryEntry,
+  ArchivedHistoryRef,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -38,6 +39,7 @@ export class MemoryStore implements Store {
   private history: (HistoryEntry & { projectId: string; id: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private archiveId: string | null = null;
+  private archived = new Map<string, Map<string, string>>();
   private slotTimes = new Map<string, string>();
   private ended = new Map<string, { sid: string; at: number }>();
   private ids = 0;
@@ -88,6 +90,7 @@ export class MemoryStore implements Store {
     this.registries.delete(projectId);
     this.history = this.history.filter((h) => h.projectId !== projectId);
     this.archive = this.archive.filter((a) => a.projectId !== projectId);
+    this.archived.delete(projectId);
     for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
     return true;
   }
@@ -264,6 +267,30 @@ export class MemoryStore implements Store {
     const before = this.history.length;
     this.history = this.history.filter((h) => h.projectId !== projectId || !remove.has(h.id));
     return before - this.history.length;
+  }
+
+  async archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    const deleted = await this.deleteHistory(
+      projectId,
+      rows.map((row) => row.id),
+    );
+    if (deleted !== rows.length) {
+      throw new Error(`archived ${rows.length} rows but deleted ${deleted} for project ${projectId}`);
+    }
+    let project = this.archived.get(projectId);
+    if (!project) {
+      project = new Map();
+      this.archived.set(projectId, project);
+    }
+    for (const row of rows) project.set(row.id, row.at.slice(0, 10));
+    return deleted;
+  }
+
+  async archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]> {
+    return [...(this.archived.get(projectId) ?? new Map<string, string>())]
+      .filter(([, day]) => (fromDay === undefined || day >= fromDay) && (toDay === undefined || day <= toDay))
+      .map(([id, day]) => ({ id, day }));
   }
 
   async staleSlots(projectId: string, days: number, now = new Date()): Promise<StaleSlot[]> {

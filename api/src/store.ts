@@ -84,6 +84,12 @@ export interface ArchivedHistoryEntry {
   client: string | null;
 }
 
+/** A history row already moved into the archive, as recorded in the database. */
+export interface ArchivedHistoryRef {
+  id: string;
+  day: string;
+}
+
 /** The repository a project is connected to through the GitHub app. */
 export interface GithubLink {
   installationId: number;
@@ -186,6 +192,14 @@ export interface Store {
   listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]>;
   /** Deletes the named history rows of one project. Returns how many were deleted. */
   deleteHistory(projectId: string, ids: string[]): Promise<number>;
+  /**
+   * Records the named history rows as archived and deletes them from online history in one
+   * transaction. Returns how many were deleted; throws and keeps both tables unchanged when
+   * fewer rows than named were online.
+   */
+  archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number>;
+  /** History rows already recorded as archived, optionally only days between fromDay and toDay inclusive. */
+  archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]>;
   /**
    * Slots whose version has not changed for at least `days`. `current` and `next` are dated from the latest entry
    * that set them, `last` from the latest promote that moved it there. A slot with no such entry (a `last` given at

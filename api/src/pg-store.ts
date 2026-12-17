@@ -6,6 +6,7 @@ import type {
   ArchiveRequest,
   ArchiveRequestCursor,
   ArchivedHistoryEntry,
+  ArchivedHistoryRef,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -312,6 +313,38 @@ export class PgStore implements Store {
     if (!ids.every((id) => /^[0-9]+$/.test(id))) throw new Error('history ids must be digits');
     const rows = await this.sql.unsafe(`delete from history where project_id = $1 and id in (${ids.join(',')}) returning id`, [projectId]);
     return rows.length;
+  }
+
+  async archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    if (!rows.every((row) => /^[0-9]+$/.test(row.id))) throw new Error('history ids must be digits');
+    const ids = rows.map((row) => row.id);
+    return this.sql.begin(async (tx) => {
+      for (const row of rows) {
+        await tx`
+          insert into archived_history (project_id, history_id, day)
+          values (${projectId}, ${row.id}, ${row.at.slice(0, 10)})
+          on conflict (project_id, history_id) do nothing`;
+      }
+      const deleted = await tx.unsafe(`delete from history where project_id = $1 and id in (${ids.join(',')}) returning id`, [projectId]);
+      if (deleted.length !== rows.length) {
+        throw new Error(`archived ${rows.length} rows but deleted ${deleted.length} for project ${projectId}`);
+      }
+      return deleted.length;
+    }) as Promise<number>;
+  }
+
+  async archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]> {
+    const rows =
+      fromDay !== undefined && toDay !== undefined
+        ? await this.sql`
+            select history_id, day from archived_history
+            where project_id = ${projectId} and day >= ${fromDay} and day <= ${toDay}
+            order by day, history_id`
+        : await this.sql`
+            select history_id, day from archived_history
+            where project_id = ${projectId} order by day, history_id`;
+    return rows.map((row) => ({ id: String(row.history_id), day: String(row.day) }));
   }
 
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {

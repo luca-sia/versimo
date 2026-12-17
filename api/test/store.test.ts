@@ -382,7 +382,13 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(inDays.map((h) => h.to), ['1.0.1']);
       assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 1);
       assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 0);
-      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), ['1.0.1']);
+      const latest = await store.listHistoryBefore(p.id, '2025-07-01T00:00:00.000Z', 10);
+      assert.equal(await store.archiveHistory(p.id, latest), 1);
+      assert.deepEqual(await store.archivedHistory(p.id), [{ id: latest[0]!.id, day: '2025-06-01' }]);
+      assert.deepEqual(await store.archivedHistory(p.id, '2025-06-01', '2025-06-01'), [{ id: latest[0]!.id, day: '2025-06-01' }]);
+      assert.deepEqual(await store.archivedHistory(p.id, '2025-06-02', '2025-06-30'), []);
+      await assert.rejects(store.archiveHistory(p.id, latest), /deleted 0/);
+      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), []);
       assert.equal(await store.servedSince(p.id, 'billing', '1.0.0'), early);
       assert.deepEqual(
         (await store.staleSlots(p.id, 30, new Date('2026-12-31T00:00:00.000Z'))).map((s) => [s.module, s.slot, s.version, s.at]),
@@ -439,7 +445,7 @@ if (url) {
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists archive_binding, slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists archived_history, archive_binding, slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
