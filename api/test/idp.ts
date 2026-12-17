@@ -36,9 +36,12 @@ export interface FakeIdp {
   rotate(): Promise<void>;
   /** A signed logout token for the session id, as the issuer posts to the back channel. */
   logoutToken(sid?: string, tamper?: Pick<Tamper, 'claims' | 'header' | 'signWith'>): Promise<string>;
+  /** A signed account data token, as the issuer posts to the address ending account-data. */
+  accountDataToken(action?: string, tamper?: Pick<Tamper, 'claims' | 'header' | 'signWith'>): Promise<string>;
 }
 
 export const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+export const ACCOUNT_DATA_EVENT = 'https://lucasia.ai/event/account-data';
 export const END_SESSION = `${ISSUER}/oauth2/end-session`;
 
 /** The code the fake accepts for a sign in. It carries the nonce and challenge, as the issuer's stored code would. */
@@ -119,6 +122,21 @@ export function fakeIdp(sub = 'user-catalin', name = 'Catalin', tamper: Tamper =
         exp: now + 120,
         jti: crypto.randomUUID(),
         events: { [LOGOUT_EVENT]: {} },
+        ...t.claims,
+      };
+      return signed(head, part(claims), t.signWith);
+    },
+    async accountDataToken(action = 'export', t = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      const head = part({ alg: 'RS256', typ: 'account-data+jwt', kid: `key-${kid}`, ...t.header });
+      const claims = {
+        iss: ISSUER,
+        aud: 'versimo',
+        sub,
+        iat: now,
+        exp: now + 120,
+        jti: crypto.randomUUID(),
+        events: { [ACCOUNT_DATA_EVENT]: { action } },
         ...t.claims,
       };
       return signed(head, part(claims), t.signWith);
