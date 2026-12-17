@@ -42,6 +42,7 @@ export class MemoryStore implements Store {
   private archived = new Map<string, Map<string, string>>();
   private slotTimes = new Map<string, string>();
   private ended = new Map<string, { sid: string; at: number }>();
+  private usedTokens = new Map<string, number>();
   private ids = 0;
 
   private id(): string {
@@ -370,6 +371,33 @@ export class MemoryStore implements Store {
 
   async sessionEnded(sid: string): Promise<boolean> {
     return [...this.ended.values()].some((row) => row.sid === sid);
+  }
+
+  async findUser(issuer: string, subject: string): Promise<User | null> {
+    return this.users.get(`${issuer} ${subject}`) ?? null;
+  }
+
+  async eraseUser(userId: string): Promise<boolean> {
+    const key = [...this.users].find(([, u]) => u.id === userId)?.[0];
+    if (key === undefined) return false;
+    this.users.delete(key);
+    for (const [id, p] of [...this.projects]) {
+      if (p.ownerId !== userId) continue;
+      this.projects.delete(id);
+      this.modules.delete(id);
+      this.registries.delete(id);
+      this.history = this.history.filter((h) => h.projectId !== id);
+      this.archive = this.archive.filter((a) => a.projectId !== id);
+    }
+    return true;
+  }
+
+  async useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean> {
+    const cutoff = Date.now() - keepSeconds * 1000;
+    for (const [id, at] of this.usedTokens) if (at <= cutoff) this.usedTokens.delete(id);
+    if (this.usedTokens.has(jti)) return false;
+    this.usedTokens.set(jti, Date.now());
+    return true;
   }
 }
 

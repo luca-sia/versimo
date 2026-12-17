@@ -222,4 +222,13 @@ export interface Store {
    */
   endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean>;
   sessionEnded(sid: string): Promise<boolean>;
+  /** The person this issuer knows by this subject, or null when they never signed in or were erased. */
+  findUser(issuer: string, subject: string): Promise<User | null>;
+  /** Removes the person with their projects, modules, history and requests. False when there was no such person. */
+  eraseUser(userId: string): Promise<boolean>;
+  /**
+   * Records that an account data token was used, once per token id, and drops records older than keepSeconds.
+   * False when that token id was already recorded.
+   */
+  useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean>;
 }

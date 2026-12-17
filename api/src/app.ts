@@ -116,6 +116,7 @@ const SIGN_IN = 'versimo_signin';
 const ID_TOKEN = 'versimo_id_token';
 const LOGOUT = '/api/auth/logout';
 const LOGOUT_BODY_MAX = 16 * 1024;
+const EXPORT_HISTORY_MAX = 1_000_000;
 const SESSION_TTL = 7 * 24 * 3600;
 const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
@@ -128,6 +129,36 @@ const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
+
+/** Reads a request body up to `max` bytes, cancelling the stream as soon as it goes over. */
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 interface PatchJob {
   installationId: number;
@@ -390,8 +421,8 @@ export function createApp(deps: Deps) {
     const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/x-www-form-urlencoded') return invalid();
     if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
-    const body = await request.text();
-    if (body.length > LOGOUT_BODY_MAX) return invalid();
+    const body = await cappedText(request, LOGOUT_BODY_MAX);
+    if (body === null) return invalid();
     const tokens = new URLSearchParams(body).getAll('logout_token');
     if (tokens.length !== 1) return invalid();
     let ended: { sid: string; jti: string };
@@ -404,6 +435,64 @@ export function createApp(deps: Deps) {
     // The record outlives every session it could refuse.
     if (!(await store.endSession(ended.sid, ended.jti, SESSION_TTL))) return invalid();
     return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+  }
+
+  /**
+   * Lucasia ID asks here, with a signed token, to export, check or erase one person's data. The token is the proof,
+   * so there is no session or Origin check, and nothing is read or changed before it verifies. A token acts once.
+   * Every bad request gets the same plain 400.
+   */
+  async function accountData(request: Request): Promise<Response> {
+    const invalid = () => json({ error: 'invalid_request' }, 400, { 'cache-control': 'no-store' });
+    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+      return invalid();
+    }
+    if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
+    const text = await cappedText(request, LOGOUT_BODY_MAX);
+    if (text === null) return invalid();
+    const tokens = new URLSearchParams(text).getAll('account_data_token');
+    if (tokens.length !== 1) return invalid();
+    let ask: Awaited<ReturnType<Oidc['accountDataToken']>>;
+    try {
+      ask = await oidc.accountDataToken(tokens[0], { clientId: config.clientId });
+    } catch (error) {
+      logFailure('account_data', error);
+      return invalid();
+    }
+    if (!(await store.useAccountDataToken(ask.jti, SESSION_TTL))) return invalid();
+    const answer = (body: Record<string, unknown>) => json(body, 200, { 'cache-control': 'no-store' });
+    const user = await store.findUser(config.issuer, ask.subject);
+    if (!user) return answer({ status: 'none' });
+    if (ask.action === 'check') return answer({ status: 'clear' });
+    if (ask.action === 'erase') {
+      const names = new Map<string, string[]>();
+      for (const p of await store.listProjects(user.id)) names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+      await store.eraseUser(user.id);
+      for (const [id, modules] of names) await purgeRecords(id, modules);
+      return answer({ status: 'erased' });
+    }
+    const projects = [];
+    for (const p of await store.listProjects(user.id)) {
+      const github = await store.getGithub(user.id, p.id);
+      const posthog = await store.getPosthog(user.id, p.id);
+      const ai = await store.getAi(user.id, p.id);
+      projects.push({
+        ...p,
+        github,
+        // The sealed keys and key hashes stay out of the file: a person's own export is not a way to read them.
+        posthog: posthog && { region: posthog.region, projectId: posthog.projectId },
+        ai: ai && { quality: ai.quality },
+        keys: {
+          read: (await store.hasKey(user.id, p.id, 'read')) === true,
+          deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
+        },
+        modules: await store.listModules(p.id),
+        registry: await store.getRegistry(p.id),
+        history: await store.listHistory(p.id, EXPORT_HISTORY_MAX),
+        archiveRequests: await store.listArchiveRequests(p.id, EXPORT_HISTORY_MAX),
+      });
+    }
+    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -1085,6 +1174,8 @@ export function createApp(deps: Deps) {
     if (url.pathname === '/api/auth/login' && method === 'GET') return login(url);
     // The issuer signs its logout tokens, so this sits before the session and Origin checks.
     if (url.pathname === '/api/auth/back-channel-logout' && method === 'POST') return backChannelLogout(request);
+    // The issuer signs its account data tokens too, so this sits before the session and Origin checks.
+    if (url.pathname === '/api/auth/account-data' && method === 'POST') return accountData(request);
     if (url.pathname === LOGOUT && method === 'POST') return logout(request);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.

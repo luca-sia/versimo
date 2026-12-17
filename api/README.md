@@ -18,6 +18,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
@@ -220,7 +221,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
 
 ## First deploy
 
-1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
+1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` (Lucasia ID asks `https://versimo.dev/api/auth/account-data` for export and delete from it, so deploy migration 0010 and this route before the address is registered on live accounts) and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
 2. **Make the database.** On the Postgres 18 server, create a `versimo` database and a `versimo_app` role that owns it, then run the migration:
 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0001_init.sql

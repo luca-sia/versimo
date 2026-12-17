@@ -389,6 +389,7 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.archivedHistory(p.id, '2025-06-02', '2025-06-30'), []);
       await assert.rejects(store.archiveHistory(p.id, latest), /deleted 0/);
       assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), []);
+      assert.deepEqual(await store.archivedHistory(p.id), [{ id: latest[0]!.id, day: '2025-06-01' }]);
       assert.equal(await store.servedSince(p.id, 'billing', '1.0.0'), early);
       assert.deepEqual(
         (await store.staleSlots(p.id, 30, new Date('2026-12-31T00:00:00.000Z'))).map((s) => [s.module, s.slot, s.version, s.at]),
@@ -406,6 +407,37 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.completeArchiveRequest(sooner.id), true);
       assert.equal(await store.completeArchiveRequest(sooner.id), false);
       assert.deepEqual((await store.listOpenArchiveRequests(10)).map((r) => r.id), [later.id]);
+    });
+
+    it('keeps online history and archive evidence unchanged when a batch is rejected', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('archive-partial'));
+      const p = await store.createProject(u.id, 'Shop');
+      const early = '2025-01-01T10:00:00.000Z';
+      const late = '2025-06-01T10:00:00.000Z';
+      await store.createModule(p.id, { ...billing, updatedAt: early }, { ...entry('create', '1.0.0'), at: early, by: 'Catalina' }, app(u.id));
+      await store.updateModule(
+        p.id,
+        'billing',
+        (m) => ({
+          record: { ...m, updatedAt: late },
+          entries: [{ ...entry('draft', '1.0.1'), at: late, by: 'Catalina', from: '1.0.0' }],
+        }),
+        app(u.id),
+      );
+      const rows = await store.listHistoryBefore(p.id, '2025-07-01T00:00:00.000Z', 10);
+      assert.equal(rows.length, 2);
+      const onlineBefore = await store.listHistory(p.id, 10);
+      const archivedBefore = await store.archivedHistory(p.id);
+      await assert.rejects(
+        store.archiveHistory(p.id, [rows[0]!, { id: '999999999', at: late }]),
+        /archived 2 rows but deleted 1/,
+      );
+      assert.deepEqual(await store.listHistory(p.id, 10), onlineBefore);
+      assert.deepEqual(await store.archivedHistory(p.id), archivedBefore);
+      await assert.rejects(store.archiveHistory(p.id, [rows[0]!, rows[0]!]), /archived 2 rows but deleted 1/);
+      assert.deepEqual(await store.listHistory(p.id, 10), onlineBefore);
+      assert.deepEqual(await store.archivedHistory(p.id), archivedBefore);
     });
 
     it('records an ended session once per token id', async () => {
@@ -427,6 +459,68 @@ function contract(name: string, make: () => Promise<Store>) {
       await store.endSession(`${sid}-later`, `jti-${crypto.randomUUID()}`, 0);
       assert.equal(await store.sessionEnded(sid), false);
     });
+
+    it('finds a person by issuer and subject, and not after erase', async () => {
+      const store = await make();
+      const other = await store.upsertUser(identity('first'));
+      const me = await store.upsertUser(identity('second'));
+      assert.deepEqual(await store.findUser(identity('second').issuer, 'second'), me);
+      assert.equal(await store.findUser(identity('second').issuer, 'missing'), null);
+      assert.equal(await store.findUser('https://other.example', 'second'), null);
+      assert.equal(await store.eraseUser(me.id), true);
+      assert.equal(await store.findUser(identity('second').issuer, 'second'), null);
+      assert.deepEqual(await store.findUser(identity('first').issuer, 'first'), other);
+    });
+
+    it('erases a person with their projects, modules, history, registry and archive requests', async () => {
+      const store = await make();
+      const me = await store.upsertUser(identity('erase-me'));
+      const other = await store.upsertUser(identity('erase-other'));
+      const mine = await store.createProject(me.id, 'Shop');
+      const theirs = await store.createProject(other.id, 'Other');
+      await store.createModule(mine.id, billing, entry('create', '1.0.0'), app(me.id));
+      await store.setRegistry(mine.id, {
+        format: 1,
+        registry: 'shop',
+        updatedAt: '2026-03-12T09:30:00Z',
+        routes: [],
+        holders: [],
+      });
+      await store.createArchiveRequest(mine.id, {
+        requestedBy: me.id,
+        fromDay: '2025-01-01',
+        toDay: '2025-01-31',
+        dueAt: '2026-11-25T10:00:00.000Z',
+      });
+      await store.createModule(theirs.id, billing, entry('create', '1.0.0'), app(other.id));
+
+      assert.equal(await store.eraseUser(me.id), true);
+      assert.deepEqual(await store.listProjects(me.id), []);
+      assert.equal(await store.getProject(me.id, mine.id), null);
+      assert.deepEqual(await store.listModules(mine.id), []);
+      assert.deepEqual(await store.listHistory(mine.id, 10), []);
+      assert.equal(await store.getRegistry(mine.id), null);
+      assert.deepEqual(await store.listArchiveRequests(mine.id, 50), []);
+      assert.deepEqual((await store.listProjects(other.id)).map((p) => p.id), [theirs.id]);
+      assert.equal((await store.listModules(theirs.id)).length, 1);
+      assert.equal(await store.eraseUser(me.id), false);
+    });
+
+    it('records an account data token once per token id', async () => {
+      const store = await make();
+      const jti = `jti-${crypto.randomUUID()}`;
+      assert.equal(await store.useAccountDataToken(jti, 3600), true);
+      assert.equal(await store.useAccountDataToken(jti, 3600), false);
+      assert.equal(await store.useAccountDataToken(`${jti}-2`, 3600), true);
+    });
+
+    it('drops used account data tokens older than the time to keep them', async () => {
+      const store = await make();
+      const jti = `jti-${crypto.randomUUID()}`;
+      await store.useAccountDataToken(jti, 3600);
+      await store.useAccountDataToken(`jti-${crypto.randomUUID()}`, 0);
+      assert.equal(await store.useAccountDataToken(jti, 3600), true);
+    });
   });
 }
 
@@ -439,13 +533,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_slot_timestamps.sql', '0011_archive_binding.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0010_slot_timestamps.sql', '0011_archive_binding.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists archived_history, archive_binding, slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
