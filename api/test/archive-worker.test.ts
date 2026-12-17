@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { parseArgs } from '../scripts/archive-device.js';
 import { KEEP_DAYS, type Plan } from '../src/archive.js';
-import { moveExpiredHistory, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
+import { initializeArchive, moveExpiredHistory, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
 import { MemoryStore } from '../src/memory-store.js';
-import type { Actor, ArchiveRequest } from '../src/store.js';
+import type { Actor, ArchiveRequest, ArchivedHistoryEntry } from '../src/store.js';
 
 const NOW = new Date('2026-12-17T12:00:00.000Z');
 const DAY = 86_400_000;
@@ -17,9 +18,10 @@ const ago = (days: number) => new Date(NOW.getTime() - days * DAY).toISOString()
 const dayAgo = (days: number) => ago(days).slice(0, 10);
 const actor = (userId: string): Actor => ({ kind: 'app', userId, client: null });
 
-async function tempArchive(t: { after: (fn: () => Promise<void>) => void }) {
+async function tempArchive(t: { after: (fn: () => Promise<void>) => void }, initialize = true) {
   const dir = await mkdtemp(join(tmpdir(), 'versimo-archive-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  if (initialize) await initializeArchive(dir);
   return dir;
 }
 
@@ -206,6 +208,128 @@ describe('archive worker', () => {
     });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), { ok: true, bundles: 0, rows: 0, errors: [] });
+  });
+
+  it('refuses a missing or uninitialized archive and leaves requests open', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(29),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+
+    const missing = join(dir, 'unmounted-nas');
+    const check = await verifyArchive(missing);
+    assert.equal(check.ok, false);
+    assert.match(check.errors[0]!, /not initialized/);
+    await assert.rejects(serveArchiveRequests(store, { archiveDir: missing, now: NOW, planOf: () => 'free' }), /archive/i);
+    assert.deepEqual(await filesUnder(missing), []);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
+
+    const bare = await tempArchive(t, false);
+    assert.equal((await verifyArchive(bare)).ok, false);
+    const initialized = await initializeArchive(bare);
+    assert.match(initialized.archiveId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(await verifyArchive(bare), { ok: true, bundles: 0, rows: 0, errors: [] });
+  });
+
+  it('keeps slot and version timestamps after history is archived', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { project } = await seedProject(store, [
+      { at: ago(30), to: '1.0.0' },
+      { at: ago(20), to: '1.1.0' },
+    ]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    assert.deepEqual(await store.listHistory(project.id, 10), []);
+    assert.deepEqual(await store.staleSlots(project.id, 7, NOW), [
+      { module: 'billing', slot: 'current', version: '1.0.0', at: ago(30) },
+    ]);
+    assert.equal(await store.servedSince(project.id, 'billing', '1.0.0'), ago(30));
+    assert.equal(await store.servedSince(project.id, 'billing', '1.1.0'), ago(20));
+  });
+
+  it('pages past failed requests instead of starving later ones', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    const dueAt = new Date(NOW.getTime() + DAY).toISOString();
+    const made: ArchiveRequest[] = [];
+    for (let i = 0; i < 501; i += 1) {
+      made.push(
+        await store.createArchiveRequest(project.id, {
+          requestedBy: user.id,
+          fromDay: dayAgo(31),
+          toDay: dayAgo(29),
+          dueAt,
+        }),
+      );
+    }
+    let calls = 0;
+    const served = await serveArchiveRequests(store, {
+      archiveDir: dir,
+      now: NOW,
+      planOf: () => 'free',
+      handoff: async () => {
+        calls += 1;
+        if (calls <= 500) throw new Error('handoff offline');
+      },
+    });
+    assert.equal(calls, 501);
+    assert.equal(served.served, 1);
+    assert.equal(served.errors.length, 500);
+    const statuses = new Map((await store.listArchiveRequests(project.id, 600)).map((r) => [r.id, r.status]));
+    assert.equal(statuses.get(made[0]!.id), 'open');
+    assert.equal(statuses.get(made[500]!.id), 'done');
+  });
+
+  it('deduplicates overlapping bundles, rejects conflicting copies and merges online rows', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [
+      { at: ago(30), to: '1.0.0' },
+      { at: ago(1), to: '1.0.1' },
+    ]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+
+    const [bundlePath] = await filesUnder(join(dir, 'projects', project.id));
+    const bundle = JSON.parse(await readFile(bundlePath!, 'utf8')) as { rows: ArchivedHistoryEntry[] };
+    const duplicateDir = join(dir, 'projects', project.id);
+    const duplicate = { ...bundle, rows: [bundle.rows[0]!] };
+    const duplicateHash = createHash('sha256').update(JSON.stringify(duplicate.rows)).digest('hex');
+    await mkdir(duplicateDir, { recursive: true });
+    await writeFile(join(duplicateDir, `${duplicateHash}.json`), JSON.stringify({ ...duplicate, sha256: duplicateHash }));
+
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(0),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    const served = await serveArchiveRequests(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    assert.deepEqual(served.errors, []);
+    assert.equal(served.served, 1);
+    const delivery = JSON.parse(await readFile(join(dir, 'requests', `${made.id}.json`), 'utf8')) as { rows: { to: string }[] };
+    assert.deepEqual(delivery.rows.map((r) => r.to), ['1.0.0', '1.0.1']);
+
+    const conflict = { ...bundle, rows: [{ ...bundle.rows[0]!, to: '9.9.9' }] };
+    const conflictHash = createHash('sha256').update(JSON.stringify(conflict.rows)).digest('hex');
+    await writeFile(join(duplicateDir, `${conflictHash}.json`), JSON.stringify({ ...conflict, sha256: conflictHash }));
+    const late = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(29),
+      dueAt: new Date(NOW.getTime() + 2 * DAY).toISOString(),
+    });
+    const second = await serveArchiveRequests(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    assert.equal(second.served, 0);
+    assert.match(second.errors[0]!.message, /conflicting history rows/);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === late.id)!.status, 'open');
   });
 
   it('serves by earliest due time, flags late work and retries a failed handoff', async (t) => {

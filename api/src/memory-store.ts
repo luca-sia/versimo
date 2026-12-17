@@ -2,6 +2,7 @@ import type {
   Actor,
   AiStored,
   ArchiveRequest,
+  ArchiveRequestCursor,
   ArchivedHistoryEntry,
   AuditEntry,
   GithubLink,
@@ -36,6 +37,7 @@ export class MemoryStore implements Store {
   private registries = new Map<string, RegistryRecord>();
   private history: (HistoryEntry & { projectId: string; id: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
+  private slotTimes = new Map<string, string>();
   private ended = new Map<string, { sid: string; at: number }>();
   private ids = 0;
 
@@ -85,6 +87,7 @@ export class MemoryStore implements Store {
     this.registries.delete(projectId);
     this.history = this.history.filter((h) => h.projectId !== projectId);
     this.archive = this.archive.filter((a) => a.projectId !== projectId);
+    for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
     return true;
   }
 
@@ -180,7 +183,9 @@ export class MemoryStore implements Store {
     const set = this.modules.get(projectId);
     if (!set || set.has(module.module)) return false;
     set.set(module.module, { ...module });
-    this.history.push({ ...stamp(entry, actor, projectId), id: this.id() });
+    const row = { ...stamp(entry, actor, projectId), id: this.id() };
+    this.history.push(row);
+    this.rememberHistory(row);
     return true;
   }
 
@@ -194,7 +199,11 @@ export class MemoryStore implements Store {
     if (!current) return null;
     const { record, entries } = change({ ...current });
     this.modules.get(projectId)!.set(module, { ...record });
-    for (const entry of entries) this.history.push({ ...stamp(entry, actor, projectId), id: this.id() });
+    for (const entry of entries) {
+      const row = { ...stamp(entry, actor, projectId), id: this.id() };
+      this.history.push(row);
+      this.rememberHistory(row);
+    }
     return { ...record };
   }
 
@@ -217,9 +226,15 @@ export class MemoryStore implements Store {
       .map(({ projectId: _, id: __, ...entry }) => entry);
   }
 
+  private rememberHistory(row: HistoryEntry & { projectId: string }): void {
+    if (row.action !== 'rollout' && row.to !== null) this.slotTimes.set(slotKey(row.projectId, row.module, 'served', row.to), row.at);
+    if (row.action === 'promote' && row.from !== null) this.slotTimes.set(slotKey(row.projectId, row.module, 'promoted', row.from), row.at);
+    const first = slotKey(row.projectId, row.module, 'first', '');
+    if (!this.slotTimes.has(first)) this.slotTimes.set(first, row.at);
+  }
+
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
-    const found = this.history.filter((h) => h.projectId === projectId && h.module === module && h.to === version && h.action !== 'rollout');
-    return found.at(-1)?.at ?? null;
+    return this.slotTimes.get(slotKey(projectId, module, 'served', version)) ?? null;
   }
 
   async listProjectIds(): Promise<string[]> {
@@ -232,6 +247,13 @@ export class MemoryStore implements Store {
       .filter((h) => h.projectId === projectId && Date.parse(h.at) < cutoff)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
       .slice(0, limit)
+      .map(({ id, module, at, action, from, to, byUser, actor, client }) => ({ id, module, at, action, from, to, byUser, actor, client }));
+  }
+
+  async listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]> {
+    return this.history
+      .filter((h) => h.projectId === projectId && h.at.slice(0, 10) >= fromDay && h.at.slice(0, 10) <= toDay)
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
       .map(({ id, module, at, action, from, to, byUser, actor, client }) => ({ id, module, at, action, from, to, byUser, actor, client }));
   }
 
@@ -251,13 +273,11 @@ export class MemoryStore implements Store {
       for (const slot of ['last', 'current', 'next'] as const) {
         const version = m[slot];
         if (!version) continue;
-        const mine = this.history.filter((h) => h.projectId === projectId && h.module === m.module);
         // `last` only ever gets its version through a promote, which writes from = that version.
         const found =
-          mine
-            .filter((h) => h.action !== 'rollout' && (slot === 'last' ? h.action === 'promote' && h.from === version : h.to === version))
-            .at(-1) ?? mine[0];
-        if (found && Date.parse(found.at) <= cutoff) out.push({ module: m.module, slot, version, at: found.at });
+          this.slotTimes.get(slotKey(projectId, m.module, slot === 'last' ? 'promoted' : 'served', version)) ??
+          this.slotTimes.get(slotKey(projectId, m.module, 'first', ''));
+        if (found && Date.parse(found) <= cutoff) out.push({ module: m.module, slot, version, at: found });
       }
     }
     return out;
@@ -277,10 +297,18 @@ export class MemoryStore implements Store {
       .map(({ projectId: _, ...row }) => row);
   }
 
-  async listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]> {
+  async listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]> {
     return this.archive
       .filter((a) => a.status === 'open')
       .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .filter((a) => {
+        if (!after) return true;
+        return (
+          Date.parse(a.dueAt) - Date.parse(after.dueAt) ||
+          a.createdAt.localeCompare(after.createdAt) ||
+          a.id.localeCompare(after.id)
+        ) > 0;
+      })
       .slice(0, limit)
       .map((row) => ({ ...row }));
   }
@@ -307,6 +335,10 @@ export class MemoryStore implements Store {
 
 function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, ...project }: ProjectRow): Project {
   return { ...project };
+}
+
+function slotKey(projectId: string, module: string, kind: 'served' | 'promoted' | 'first', version: string): string {
+  return `${projectId}\0${module}\0${kind}\0${version}`;
 }
 
 function stamp(entry: AuditEntry, actor: Actor, projectId: string): HistoryEntry & { projectId: string } {

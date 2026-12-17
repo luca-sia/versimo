@@ -64,6 +64,13 @@ export interface OpenArchiveRequest extends ArchiveRequest {
   projectId: string;
 }
 
+/** The last request of a page, so the next page starts after it. */
+export interface ArchiveRequestCursor {
+  dueAt: string;
+  createdAt: string;
+  id: string;
+}
+
 /** A history row as kept in the NAS archive. Ids and action metadata only, never a person's name. */
 export interface ArchivedHistoryEntry {
   id: string;
@@ -175,6 +182,8 @@ export interface Store {
   listProjectIds(): Promise<string[]>;
   /** History entries older than `before`, oldest first, with their ids and without names. */
   listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]>;
+  /** History entries between two days inclusive, oldest first, with their ids and without names. */
+  listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]>;
   /** Deletes the named history rows of one project. Returns how many were deleted. */
   deleteHistory(projectId: string, ids: string[]): Promise<number>;
   /**
@@ -185,8 +194,8 @@ export interface Store {
   staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
-  /** Open archive requests across all projects, earliest due first. */
-  listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]>;
+  /** Open archive requests across all projects, earliest due first, optionally after a cursor. */
+  listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]>;
   /** Marks one open archive request done. False when it is missing or already done. */
   completeArchiveRequest(id: string): Promise<boolean>;
   /**

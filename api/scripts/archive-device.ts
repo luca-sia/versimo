@@ -1,6 +1,7 @@
 /**
  * Runs the Versimo archive on an always-on device or a local machine.
  *
+ *   npm run archive -- init --archive-dir /mnt/nas/versimo
  *   DATABASE_URL=postgres://... npm run archive -- nightly --archive-dir /mnt/nas/versimo
  *   DATABASE_URL=postgres://... npm run archive -- move --archive-dir /mnt/nas/versimo --plan free
  *   DATABASE_URL=postgres://... npm run archive -- serve --archive-dir /mnt/nas/versimo --plans plans.json
@@ -14,20 +15,20 @@ import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 
 import type { Plan } from '../src/archive.js';
-import { moveExpiredHistory, runArchiveNightly, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
+import { initializeArchive, moveExpiredHistory, runArchiveNightly, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
 import { PgStore } from '../src/pg-store.js';
 
 export const USAGE =
-  'usage: archive-device.ts <move|serve|nightly|verify> --archive-dir <dir> [--plan free|pro|team] [--plans <json-file>]';
+  'usage: archive-device.ts <init|move|serve|nightly|verify> --archive-dir <dir> [--plan free|pro|team] [--plans <json-file>]';
 
 interface Options {
-  command: 'move' | 'serve' | 'nightly' | 'verify';
+  command: 'init' | 'move' | 'serve' | 'nightly' | 'verify';
   archiveDir: string;
   plan: Plan;
   plansFile: string | null;
 }
 
-const COMMANDS = new Set(['move', 'serve', 'nightly', 'verify']);
+const COMMANDS = new Set(['init', 'move', 'serve', 'nightly', 'verify']);
 const PLANS = new Set(['free', 'pro', 'team']);
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): Options {
@@ -72,6 +73,11 @@ async function readPlansFile(path: string | null): Promise<Record<string, Plan>>
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
+  if (options.command === 'init') {
+    const marker = await initializeArchive(options.archiveDir);
+    process.stdout.write(`${JSON.stringify(marker, null, 2)}\n`);
+    return;
+  }
   if (options.command === 'verify') {
     const result = await verifyArchive(options.archiveDir);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -92,9 +98,13 @@ async function main(): Promise<void> {
           ? await serveArchiveRequests(store, { archiveDir: options.archiveDir, planOf })
           : await runArchiveNightly(store, { archiveDir: options.archiveDir, planOf });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    if (typeof result === 'object' && result !== null && 'errors' in result && Array.isArray(result.errors) && result.errors.length > 0) {
-      process.exitCode = 1;
-    }
+    const errors =
+      options.command === 'serve'
+        ? (result as Awaited<ReturnType<typeof serveArchiveRequests>>).errors
+        : options.command === 'nightly'
+          ? (result as Awaited<ReturnType<typeof runArchiveNightly>>).serve.errors
+          : [];
+    if (errors.length > 0) process.exitCode = 1;
   } finally {
     await sql.end({ timeout: 5 });
   }

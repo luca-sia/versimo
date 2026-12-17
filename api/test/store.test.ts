@@ -373,14 +373,25 @@ function contract(name: string, make: () => Promise<Store>) {
       );
       assert.equal('by' in older[0]!, false);
       assert.equal('name' in older[0]!, false);
+      const inDays = await store.listHistoryInDays(p.id, '2025-06-01', '2025-06-01');
+      assert.deepEqual(inDays.map((h) => h.to), ['1.0.1']);
       assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 1);
       assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 0);
       assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), ['1.0.1']);
+      assert.equal(await store.servedSince(p.id, 'billing', '1.0.0'), early);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, new Date('2026-12-31T00:00:00.000Z'))).map((s) => [s.module, s.slot, s.version, s.at]),
+        [['billing', 'current', '1.0.0', early]],
+      );
 
       const later = await store.createArchiveRequest(p.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-20T00:00:00.000Z' });
       const sooner = await store.createArchiveRequest(q.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-19T00:00:00.000Z' });
       const open = await store.listOpenArchiveRequests(10);
       assert.deepEqual(open.map((r) => [r.id, r.projectId]), [[sooner.id, q.id], [later.id, p.id]]);
+      const firstPage = await store.listOpenArchiveRequests(1);
+      assert.deepEqual(firstPage.map((r) => r.id), [sooner.id]);
+      const secondPage = await store.listOpenArchiveRequests(1, { dueAt: firstPage[0]!.dueAt, createdAt: firstPage[0]!.createdAt, id: firstPage[0]!.id });
+      assert.deepEqual(secondPage.map((r) => r.id), [later.id]);
       assert.equal(await store.completeArchiveRequest(sooner.id), true);
       assert.equal(await store.completeArchiveRequest(sooner.id), false);
       assert.deepEqual((await store.listOpenArchiveRequests(10)).map((r) => r.id), [later.id]);
@@ -417,13 +428,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_slot_timestamps.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());

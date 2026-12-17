@@ -4,6 +4,7 @@ import type {
   Actor,
   AiStored,
   ArchiveRequest,
+  ArchiveRequestCursor,
   ArchivedHistoryEntry,
   AuditEntry,
   GithubLink,
@@ -297,6 +298,15 @@ export class PgStore implements Store {
     return rows.map(toArchivedEntry);
   }
 
+  async listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]> {
+    const next = new Date(Date.parse(`${toDay}T00:00:00.000Z`) + 86_400_000).toISOString();
+    const rows = await this.sql`
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      where project_id = ${projectId} and at >= ${`${fromDay}T00:00:00.000Z`}::timestamptz and at < ${next}::timestamptz
+      order by at, id`;
+    return rows.map(toArchivedEntry);
+  }
+
   async deleteHistory(projectId: string, ids: string[]): Promise<number> {
     if (ids.length === 0) return 0;
     if (!ids.every((id) => /^[0-9]+$/.test(id))) throw new Error('history ids must be digits');
@@ -306,9 +316,8 @@ export class PgStore implements Store {
 
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
     const [row] = await this.sql`
-      select at from history
-      where project_id = ${projectId} and module = ${module} and to_version = ${version} and action <> 'rollout'
-      order by id desc limit 1`;
+      select at from slot_timestamps
+      where project_id = ${projectId} and module = ${module} and kind = 'served' and version = ${version}`;
     return row ? iso(row.at) : null;
   }
 
@@ -326,20 +335,9 @@ export class PgStore implements Store {
         select module, 'next', next from modules
         where project_id = ${projectId} and next is not null and next <> ''
       ) s
-      left join lateral (
-        select at from history
-        where project_id = ${projectId} and module = s.module and action <> 'rollout'
-          and (
-            (s.slot = 'last' and action = 'promote' and from_version = s.version)
-            or (s.slot <> 'last' and to_version = s.version)
-          )
-        order by id desc limit 1
-      ) m on true
-      left join lateral (
-        select at from history
-        where project_id = ${projectId} and module = s.module
-        order by id asc limit 1
-      ) f on true
+      left join slot_timestamps m on m.project_id = ${projectId} and m.module = s.module
+        and m.version = s.version and m.kind = case when s.slot = 'last' then 'promoted' else 'served' end
+      left join slot_timestamps f on f.project_id = ${projectId} and f.module = s.module and f.kind = 'first' and f.version = ''
       cross join lateral (select coalesce(m.at, f.at) as at) h
       where h.at is not null and h.at <= ${cutoff}::timestamptz`;
     const order = { last: 0, current: 1, next: 2 };
@@ -365,11 +363,18 @@ export class PgStore implements Store {
     return rows.map(toArchiveRequest);
   }
 
-  async listOpenArchiveRequests(limit: number): Promise<OpenArchiveRequest[]> {
-    const rows = await this.sql`
-      select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
-        to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
-      where status = 'open' order by due_at, created_at, id limit ${limit}`;
+  async listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]> {
+    const rows = after
+      ? await this.sql`
+          select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
+            to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
+          where status = 'open'
+            and (due_at, created_at, id) > (${after.dueAt}::timestamptz, ${after.createdAt}::timestamptz, ${after.id}::uuid)
+          order by due_at, created_at, id limit ${limit}`
+      : await this.sql`
+          select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
+            to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
+          where status = 'open' order by due_at, created_at, id limit ${limit}`;
     return rows.map((r) => ({ ...toArchiveRequest(r), projectId: String(r.project_id) }));
   }
 
@@ -397,6 +402,22 @@ async function insertEntries(tx: postgres.TransactionSql, projectId: string, ent
     await tx`
       insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client)
       values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${actor.userId}, ${e.by}, ${actor.kind}, ${actor.client})`;
+    if (e.action !== 'rollout' && e.to !== null) {
+      await tx`
+        insert into slot_timestamps (project_id, module, kind, version, at)
+        values (${projectId}, ${e.module}, 'served', ${e.to}, ${e.at})
+        on conflict (project_id, module, kind, version) do update set at = excluded.at`;
+    }
+    if (e.action === 'promote' && e.from !== null) {
+      await tx`
+        insert into slot_timestamps (project_id, module, kind, version, at)
+        values (${projectId}, ${e.module}, 'promoted', ${e.from}, ${e.at})
+        on conflict (project_id, module, kind, version) do update set at = excluded.at`;
+    }
+    await tx`
+      insert into slot_timestamps (project_id, module, kind, version, at)
+      values (${projectId}, ${e.module}, 'first', '', ${e.at})
+      on conflict (project_id, module, kind, version) do nothing`;
   }
 }
 
