@@ -434,12 +434,12 @@ describe('archive worker', () => {
       }),
       actor(user.id),
     );
-    const original = store.deleteHistory.bind(store);
-    store.deleteHistory = async () => {
-      throw new Error('connection lost before DELETE');
+    const original = store.archiveHistory.bind(store);
+    store.archiveHistory = async () => {
+      throw new Error('connection lost before archive commit');
     };
     await assert.rejects(moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' }), /connection lost/);
-    store.deleteHistory = original;
+    store.archiveHistory = original;
     const retry = await moveExpiredHistory(store, { archiveDir: dir, now: new Date('2026-12-18T12:00:00.000Z'), planOf: () => 'free' });
     assert.equal(retry.rowsArchived, 2);
     assert.equal(retry.rowsDeleted, 2);
