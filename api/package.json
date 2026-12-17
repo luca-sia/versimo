@@ -8,7 +8,8 @@
     "test": "node --import tsx --test test/*.test.ts",
     "deploy": "npx wrangler deploy",
     "release": "tsx scripts/release.ts",
-    "migrate": "tsx scripts/migrate.ts"
+    "migrate": "tsx scripts/migrate.ts",
+    "archive": "tsx scripts/archive-device.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

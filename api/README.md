@@ -152,7 +152,27 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries`. `migrations/0010_slot_timestamps.sql` adds `slot_timestamps`, which keeps the latest transition and earliest entry times for modules after history rows are archived. `migrations/0011_archive_binding.sql` adds `archive_binding`, which records the archive id this database has bound its moved history to, and `archived_history`, which records each history row moved into the archive with its day in the same transaction that deletes it from online history.
+
+## Archive on devices
+
+History older than the plan window is copied to the NAS archive on an always-on device, checked, then removed from the online store. Open archive requests are answered from the NAS archive before their due time.
+
+| Plan | History kept online | Request answered within |
+| --- | --- | --- |
+| Free | 7 days | 30 days |
+| Pro | 90 days | 7 days |
+| Team | 1 year (365 days) | 1 hour |
+
+The archive stores ids, versions and action metadata only, never a person's name. Bundles live under `<archive-dir>/projects/<project-id>/<sha256>.json` with a SHA-256 checksum, and handoffs for owners live under `<archive-dir>/requests/<request-id>.json`. An initialized archive carries a marker file, `<archive-dir>/versimo-archive-marker.json`, with its own id and a manifest of the bundles, row counts and days expected in the archive. The database binds to the first archive id it moves history into, and records each moved row and its day in `archived_history` in the same transaction that deletes it. `move`, `serve` and `nightly` refuse a directory without that marker, a manifest whose bundles are missing, a different archive id, or an archive missing any row the database already recorded as moved, so an unmounted, empty, replaced or stale same-id snapshot of the NAS is never treated as the archive and open requests stay open. Requests are completed only when the archived rows cover every row the database recorded as moved for the requested days, compared by unique row identity. Every run verifies every bundle before it deletes or hands off anything. A corrupt bundle stops the run and leaves history and requests untouched. History rows still online for the requested days are included with the archived rows in the delivery. Overlapping bundles are read once per row, and conflicting copies are refused.
+
+    npm run archive -- init --archive-dir /mnt/nas/versimo
+    npm run archive -- nightly --archive-dir /mnt/nas/versimo
+    npm run archive -- move --archive-dir /mnt/nas/versimo --plans plans.json
+    npm run archive -- serve --archive-dir /mnt/nas/versimo --plans plans.json
+    npm run archive -- verify --archive-dir /mnt/nas/versimo
+
+Running `init` once creates the marker on a new archive (it is safe to run again on an existing one). `DATABASE_URL` is needed for `move`, `serve` and `nightly`. `--plans` reads a JSON object of project id to plan (`free`, `pro` or `team`). Projects not named use `--plan`, which defaults to `free` while plans are not stored yet. Run `nightly` on every always-on device, with a backup device ready, so the copy, check and handoff keep moving if one machine stops. A cheaper or free tier runs `nightly` on the local machine with the cloud or another device as backup. The full archive always lives on the local NAS. Slot and version timestamps used by the stale-slot report and update manifests are kept in `slot_timestamps` when history rows move to the archive.
 
 ## Tests
 
@@ -212,6 +232,8 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_slot_timestamps.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
