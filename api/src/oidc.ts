@@ -7,6 +7,10 @@ const SKEW = 60;
 const LOGOUT_MAX_AGE = 300;
 const KEYS_COOLDOWN = 30 * 1000;
 const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+const ACCOUNT_DATA_EVENT = 'https://lucasia.ai/event/account-data';
+const ACCOUNT_DATA_TYPE = 'account-data+jwt';
+export const ACCOUNT_DATA_ACTIONS = ['export', 'check', 'erase'] as const;
+export type AccountDataAction = (typeof ACCOUNT_DATA_ACTIONS)[number];
 
 export interface Endpoints {
   authorize: string;
@@ -41,9 +45,17 @@ export interface Oidc {
   identity(idToken: unknown, expected: { clientId: string; nonce: string }): Promise<{ subject: string; sid: string | null }>;
   /** The account session a back channel logout token ends, and the token's own id. Throws a short reason otherwise. */
   logoutToken(token: unknown, expected: { clientId: string }): Promise<{ sid: string; jti: string }>;
+  /**
+   * The person, the action and the token id of a token from the issuer that asks this app to export, check or erase
+   * one person's data. Throws a short reason otherwise.
+   */
+  accountDataToken(
+    token: unknown,
+    expected: { clientId: string },
+  ): Promise<{ subject: string; action: AccountDataAction; jti: string }>;
 }
 
-type Kind = 'id-token' | 'logout-token';
+type Kind = 'id-token' | 'logout-token' | 'account-data-token';
 
 function decode(part: string, kind: Kind): Record<string, unknown> {
   let value: unknown;
@@ -90,7 +102,7 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
 
   /**
    * A key id that is not in the cached set fetches the set again, so a rotated key works at once.
-   * Logout tokens come from anyone, so for them that happens at most once per cooldown.
+   * Logout and account data tokens come from anyone, so for them that happens at most once per cooldown.
    */
   async function signingKey(kid: unknown, kind: Kind): Promise<Jwk> {
     const find = (keys: Jwk[]) =>
@@ -105,7 +117,7 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
     const age = published ? Date.now() - published.at : Infinity;
     const cached = published && age < TTL ? find(published.value) : undefined;
     if (cached) return cached;
-    if (kind === 'logout-token' && Date.now() - keysAskedAt < KEYS_COOLDOWN) throw new Error(`${kind}-key`);
+    if (kind !== 'id-token' && Date.now() - keysAskedAt < KEYS_COOLDOWN) throw new Error(`${kind}-key`);
     keysAskedAt = Date.now();
     const body = await get((await endpoints()).jwks, 'jwks');
     published = { value: Array.isArray(body.keys) ? (body.keys as Jwk[]) : [], at: Date.now() };
@@ -167,5 +179,20 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
     return { sid: claims.sid, jti: claims.jti };
   }
 
-  return { endpoints, identity, logoutToken };
+  async function accountDataToken(token: unknown, expected: { clientId: string }) {
+    const { header, claims, now, iat } = await verified(token, expected.clientId, 'account-data-token');
+    // The type keeps an ID token or a logout token from passing as one.
+    if (header.typ !== ACCOUNT_DATA_TYPE) throw new Error('account-data-token-type');
+    if (iat < now - LOGOUT_MAX_AGE - SKEW) throw new Error('account-data-token-old');
+    const events = claims.events;
+    const event = typeof events === 'object' && events !== null ? (events as Record<string, unknown>)[ACCOUNT_DATA_EVENT] : undefined;
+    if (typeof event !== 'object' || event === null || Array.isArray(event)) throw new Error('account-data-token-event');
+    const action = (event as Record<string, unknown>).action;
+    if (!ACCOUNT_DATA_ACTIONS.includes(action as AccountDataAction)) throw new Error('account-data-token-action');
+    if (!isId(claims.sub)) throw new Error('account-data-token-subject');
+    if (!isId(claims.jti)) throw new Error('account-data-token-id');
+    return { subject: claims.sub, action: action as AccountDataAction, jti: claims.jti };
+  }
+
+  return { endpoints, identity, logoutToken, accountDataToken };
 }
