@@ -14,11 +14,19 @@ const DAY_MS = 86_400_000;
 const BATCH = 500;
 const ROW_KEYS = ['action', 'actor', 'at', 'byUser', 'client', 'from', 'id', 'module', 'to'].sort();
 
+export interface ArchiveMarkerBundle {
+  projectId: string;
+  sha256: string;
+  rows: number;
+  days: Record<string, number>;
+}
+
 export interface ArchiveMarker {
   format: typeof ARCHIVE_MARKER_FORMAT;
   version: 1;
   archiveId: string;
   createdAt: string;
+  bundles: ArchiveMarkerBundle[];
 }
 
 export interface ArchiveBundle {
@@ -171,6 +179,26 @@ const atomicWrite = async (path: string, text: string): Promise<void> => {
 
 const markerPath = (archiveDir: string): string => join(archiveDir, ARCHIVE_MARKER);
 
+const parseManifestBundle = (value: unknown): ArchiveMarkerBundle => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('archive marker has an invalid bundle entry');
+  const entry = value as Partial<ArchiveMarkerBundle>;
+  if (typeof entry.projectId !== 'string' || !entry.projectId) throw new Error('archive marker bundle has no project id');
+  safeId(entry.projectId);
+  if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) throw new Error('archive marker bundle has an invalid checksum');
+  if (typeof entry.rows !== 'number' || !Number.isInteger(entry.rows) || entry.rows < 0) throw new Error('archive marker bundle has an invalid row count');
+  if (typeof entry.days !== 'object' || entry.days === null || Array.isArray(entry.days)) throw new Error('archive marker bundle has no day counts');
+  const days: Record<string, number> = {};
+  let total = 0;
+  for (const [day, count] of Object.entries(entry.days as Record<string, unknown>)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('archive marker bundle has an invalid day');
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) throw new Error('archive marker bundle has an invalid day count');
+    days[day] = count;
+    total += count;
+  }
+  if (total !== entry.rows) throw new Error('archive marker bundle day counts do not add up to its rows');
+  return { projectId: entry.projectId, sha256: entry.sha256, rows: entry.rows, days };
+};
+
 const parseMarker = (text: string): ArchiveMarker => {
   let value: unknown;
   try {
@@ -183,12 +211,39 @@ const parseMarker = (text: string): ArchiveMarker => {
   if (marker.format !== ARCHIVE_MARKER_FORMAT || marker.version !== 1) throw new Error('unknown archive marker format');
   if (typeof marker.archiveId !== 'string' || !marker.archiveId) throw new Error('archive marker has no id');
   if (typeof marker.createdAt !== 'string' || Number.isNaN(Date.parse(marker.createdAt))) throw new Error('archive marker has no time');
+  if (!Array.isArray(marker.bundles)) throw new Error('archive marker has no bundle manifest');
   return {
     format: ARCHIVE_MARKER_FORMAT,
     version: 1,
     archiveId: marker.archiveId,
     createdAt: marker.createdAt,
+    bundles: marker.bundles.map(parseManifestBundle),
   };
+};
+
+const manifestFor = (projectId: string, hash: string, rows: ArchivedHistoryEntry[]): ArchiveMarkerBundle => {
+  const days: Record<string, number> = {};
+  for (const row of rows) {
+    const day = row.at.slice(0, 10);
+    days[day] = (days[day] ?? 0) + 1;
+  }
+  return { projectId, sha256: hash, rows: rows.length, days };
+};
+
+const canonicalDays = (days: Record<string, number>): string =>
+  JSON.stringify(Object.keys(days).sort().map((day) => [day, days[day]]));
+
+const mergeManifest = (bundles: ArchiveMarkerBundle[], entry: ArchiveMarkerBundle): ArchiveMarkerBundle[] => [
+  ...bundles.filter((bundle) => bundle.projectId !== entry.projectId || bundle.sha256 !== entry.sha256),
+  entry,
+].sort((a, b) => a.projectId.localeCompare(b.projectId) || a.sha256.localeCompare(b.sha256));
+
+const writeMarker = async (archiveDir: string, marker: ArchiveMarker): Promise<void> => {
+  await atomicWrite(markerPath(archiveDir), `${JSON.stringify(marker, null, 2)}\n`);
+  const back = parseMarker(await readFile(markerPath(archiveDir), 'utf8'));
+  if (back.archiveId !== marker.archiveId || JSON.stringify(back.bundles) !== JSON.stringify(marker.bundles)) {
+    throw new Error('archive marker read back does not match');
+  }
 };
 
 /** Writes the marker that identifies an archive directory. Safe to run on an existing archive. */
@@ -204,8 +259,9 @@ export async function initializeArchive(archiveDir: string, now = new Date()): P
     version: 1,
     archiveId: randomUUID(),
     createdAt: now.toISOString(),
+    bundles: [],
   };
-  await atomicWrite(markerPath(archiveDir), `${JSON.stringify(marker, null, 2)}\n`);
+  await writeMarker(archiveDir, marker);
   return parseMarker(await readFile(markerPath(archiveDir), 'utf8'));
 }
 
@@ -270,30 +326,57 @@ const jsonFiles = async (dir: string): Promise<string[]> => {
 };
 
 export async function verifyArchive(archiveDir: string): Promise<VerifyResult> {
+  let marker: ArchiveMarker;
   try {
-    await readArchiveMarker(archiveDir);
+    marker = await readArchiveMarker(archiveDir);
   } catch (err) {
     return { ok: false, bundles: 0, rows: 0, errors: [err instanceof Error ? err.message : String(err)] };
   }
   const errors: string[] = [];
+  const expected = new Map(marker.bundles.map((bundle) => [`${bundle.projectId}:${bundle.sha256}`, bundle]));
+  const found = new Set<string>();
   let bundles = 0;
   let rows = 0;
-  let dirs;
+  let dirs: string[];
   try {
     dirs = (await readdir(projectsRoot(archiveDir), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, bundles: 0, rows: 0, errors: [] };
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (expected.size > 0) errors.push(`${projectsRoot(archiveDir)}: archive projects directory is missing`);
+      dirs = [];
+    } else {
+      throw err;
+    }
   }
   for (const projectId of dirs) {
     const dir = join(projectsRoot(archiveDir), projectId);
     for (const name of await jsonFiles(dir)) {
       bundles += 1;
       const path = join(dir, name);
+      const fileHash = name.slice(0, -'.json'.length);
       const parsed = parseArchive(await readFile(path, 'utf8'), projectId);
-      if (!parsed.ok) errors.push(`${path}: ${parsed.error}`);
-      else rows += parsed.bundle.rows.length;
+      const key = `${projectId}:${fileHash}`;
+      const wanted = expected.get(key);
+      if (wanted) found.add(key);
+      if (!parsed.ok) {
+        errors.push(`${path}: ${parsed.error}`);
+        continue;
+      }
+      rows += parsed.bundle.rows.length;
+      if (parsed.bundle.sha256 !== fileHash) {
+        errors.push(`${path}: bundle checksum does not match its file name`);
+        continue;
+      }
+      if (wanted) {
+        const actual = manifestFor(projectId, parsed.bundle.sha256, parsed.bundle.rows);
+        if (actual.rows !== wanted.rows || canonicalDays(actual.days) !== canonicalDays(wanted.days)) {
+          errors.push(`${path}: bundle rows do not match the archive marker`);
+        }
+      }
     }
+  }
+  for (const [key, wanted] of expected) {
+    if (!found.has(key)) errors.push(`${bundlePath(archiveDir, wanted.projectId, wanted.sha256)}: archived bundle is missing`);
   }
   return { ok: errors.length === 0, bundles, rows, errors };
 }
@@ -327,6 +410,12 @@ export async function moveExpiredHistory(store: Store, options: MoveOptions): Pr
   const verified = await verifyArchive(options.archiveDir);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
+  const bound = await store.archiveBinding();
+  if (bound === null) {
+    if (!(await store.bindArchive(marker.archiveId))) throw new Error('archive is bound to another archive id');
+  } else if (bound !== marker.archiveId) {
+    throw new Error(`archive at ${options.archiveDir} is not the archive bound to this store`);
+  }
 
   let projects = 0;
   let bundles = 0;
@@ -366,6 +455,15 @@ export async function moveExpiredHistory(store: Store, options: MoveOptions): Pr
         }
         bundles += 1;
       }
+      const currentMarker = await readArchiveMarker(options.archiveDir);
+      if (currentMarker.archiveId !== marker.archiveId) {
+        throw new Error(`archive at ${options.archiveDir} is not the archive that started this run`);
+      }
+      const entry = manifestFor(projectId, hash, clean);
+      const manifestBundles = mergeManifest(currentMarker.bundles, entry);
+      if (JSON.stringify(manifestBundles) !== JSON.stringify(currentMarker.bundles)) {
+        await writeMarker(options.archiveDir, { ...currentMarker, bundles: manifestBundles });
+      }
       await assertArchiveMarker(options.archiveDir, marker.archiveId);
       const deleted = await store.deleteHistory(
         projectId,
@@ -404,6 +502,10 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
   const verified = await verifyArchive(options.archiveDir);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
+  const bound = await store.archiveBinding();
+  if (bound !== null && bound !== marker.archiveId) {
+    throw new Error(`archive at ${options.archiveDir} is not the archive bound to this store`);
+  }
   const handoff = options.handoff ?? defaultHandoff(options.archiveDir, marker.archiveId);
 
   const projectRows = new Map<string, ArchivedHistoryEntry[]>();
@@ -426,6 +528,25 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
           const day = row.at.slice(0, 10);
           return day >= request.fromDay && day <= request.toDay;
         });
+        const expectedDays = new Map<string, number>();
+        for (const bundle of marker.bundles) {
+          if (bundle.projectId !== request.projectId) continue;
+          for (const [day, count] of Object.entries(bundle.days)) {
+            if (day >= request.fromDay && day <= request.toDay) {
+              expectedDays.set(day, (expectedDays.get(day) ?? 0) + count);
+            }
+          }
+        }
+        const actualDays = new Map<string, number>();
+        for (const row of inRange) {
+          const day = row.at.slice(0, 10);
+          actualDays.set(day, (actualDays.get(day) ?? 0) + 1);
+        }
+        for (const [day, count] of expectedDays) {
+          if ((actualDays.get(day) ?? 0) < count) {
+            throw new Error(`archive coverage is incomplete for project ${request.projectId} on ${day}`);
+          }
+        }
         const online = await store.listHistoryInDays(request.projectId, request.fromDay, request.toDay);
         const clean = mergeRows([inRange, online]);
         const at = clock();

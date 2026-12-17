@@ -194,6 +194,10 @@ export interface Store {
   staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
+  /** The archive id this database is bound to, or null before history has been moved. */
+  archiveBinding(): Promise<string | null>;
+  /** Binds the database to an archive id. False when a different archive id is already bound. */
+  bindArchive(archiveId: string): Promise<boolean>;
   /** Open archive requests across all projects, earliest due first, optionally after a cursor. */
   listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]>;
   /** Marks one open archive request done. False when it is missing or already done. */

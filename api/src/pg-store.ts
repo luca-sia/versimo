@@ -364,18 +364,39 @@ export class PgStore implements Store {
   }
 
   async listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]> {
-    const rows = after
+    let cursor: { due_at: string; created_at: string; id: string } | undefined;
+    if (after) {
+      const [row] = await this.sql<{ due_at: string; created_at: string; id: string }[]>`
+        select due_at::text as due_at, created_at::text as created_at, id::text as id
+        from archive_requests where id = ${after.id}::uuid`;
+      cursor = row ?? { due_at: after.dueAt, created_at: after.createdAt, id: after.id };
+    }
+    const rows = cursor
       ? await this.sql`
           select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
             to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
           where status = 'open'
-            and (due_at, created_at, id) > (${after.dueAt}::timestamptz, ${after.createdAt}::timestamptz, ${after.id}::uuid)
+            and (due_at, created_at, id) > ((${cursor.due_at}::text)::timestamptz, (${cursor.created_at}::text)::timestamptz, ${cursor.id}::uuid)
           order by due_at, created_at, id limit ${limit}`
       : await this.sql`
           select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
             to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
           where status = 'open' order by due_at, created_at, id limit ${limit}`;
     return rows.map((r) => ({ ...toArchiveRequest(r), projectId: String(r.project_id) }));
+  }
+
+  async archiveBinding(): Promise<string | null> {
+    const [row] = await this.sql`select archive_id from archive_binding where id = true`;
+    return row ? String(row.archive_id) : null;
+  }
+
+  async bindArchive(archiveId: string): Promise<boolean> {
+    const rows = await this.sql`
+      insert into archive_binding (id, archive_id) values (true, ${archiveId})
+      on conflict (id) do nothing returning archive_id`;
+    if (rows.length === 1) return true;
+    const [row] = await this.sql`select archive_id from archive_binding where id = true`;
+    return row !== undefined && String(row.archive_id) === archiveId;
   }
 
   async completeArchiveRequest(id: string): Promise<boolean> {

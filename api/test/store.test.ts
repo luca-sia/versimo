@@ -315,6 +315,11 @@ function contract(name: string, make: () => Promise<Store>) {
         [u.id, '2025-01-01', '2025-03-31', '2026-11-25T10:00:00.000Z', 'open'],
       );
       const second = await store.createArchiveRequest(p.id, { ...first, fromDay: '2025-04-01', toDay: '2025-04-01' });
+      assert.equal(await store.archiveBinding(), null);
+      assert.equal(await store.bindArchive('archive-a'), true);
+      assert.equal(await store.bindArchive('archive-a'), true);
+      assert.equal(await store.bindArchive('archive-b'), false);
+      assert.equal(await store.archiveBinding(), 'archive-a');
       assert.deepEqual((await store.listArchiveRequests(p.id, 50)).map((r) => r.id), [second.id, first.id]);
       assert.deepEqual((await store.listArchiveRequests(p.id, 1)).map((r) => r.id), [second.id]);
       assert.deepEqual(await store.listArchiveRequests(other.id, 50), []);
@@ -428,13 +433,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_slot_timestamps.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_slot_timestamps.sql', '0011_archive_binding.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists archive_binding, slot_timestamps, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
@@ -447,6 +452,31 @@ if (url) {
       const p = await store.createProject(u.id, 'Shop');
       await assert.rejects(store.createModule(p.id, { ...billing, module: 'Bad Slug' }, entry('create', '1.0.0'), app(u.id)));
       await assert.rejects(store.createModule(p.id, { ...billing, rollout: 101 }, entry('create', '1.0.0'), app(u.id)));
+    });
+
+    it('pages open archive requests at microsecond precision across equal due dates', async () => {
+      const store = new PgStore(sql);
+      const u = await store.upsertUser(identity('page-micro'));
+      const p = await store.createProject(u.id, 'Shop');
+      const inserted = await sql<{ id: string }[]>`
+        insert into archive_requests (project_id, requested_by, from_day, to_day, created_at, due_at)
+        values
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.123456Z', '2026-12-19T00:00:00.000000Z'),
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.123789Z', '2026-12-19T00:00:00.000000Z'),
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.124000Z', '2026-12-19T00:00:00.000000Z')
+        returning id::text as id`;
+      const own = new Set(inserted.map((row) => row.id));
+      const seen: string[] = [];
+      let after = undefined;
+      for (;;) {
+        const page = await store.listOpenArchiveRequests(1, after);
+        if (page.length === 0) break;
+        assert.equal(page[0]!.status, 'open');
+        if (own.has(page[0]!.id)) seen.push(page[0]!.id);
+        after = { dueAt: page[0]!.dueAt, createdAt: page[0]!.createdAt, id: page[0]!.id };
+      }
+      assert.equal(seen.length, 3);
+      assert.deepEqual([...seen].sort(), [...own].sort());
     });
 
     it('applies the migration twice without error', async () => {

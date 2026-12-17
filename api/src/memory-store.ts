@@ -37,6 +37,7 @@ export class MemoryStore implements Store {
   private registries = new Map<string, RegistryRecord>();
   private history: (HistoryEntry & { projectId: string; id: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
+  private archiveId: string | null = null;
   private slotTimes = new Map<string, string>();
   private ended = new Map<string, { sid: string; at: number }>();
   private ids = 0;
@@ -295,6 +296,18 @@ export class MemoryStore implements Store {
       .reverse()
       .slice(0, limit)
       .map(({ projectId: _, ...row }) => row);
+  }
+
+  async archiveBinding(): Promise<string | null> {
+    return this.archiveId;
+  }
+
+  async bindArchive(archiveId: string): Promise<boolean> {
+    if (this.archiveId === null) {
+      this.archiveId = archiveId;
+      return true;
+    }
+    return this.archiveId === archiveId;
   }
 
   async listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]> {

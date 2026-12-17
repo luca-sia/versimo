@@ -379,4 +379,42 @@ describe('archive worker', () => {
     assert.deepEqual(second.errors, []);
     assert.equal((await store.listArchiveRequests(project.id, 10)).find((row) => row.id === late.id)!.status, 'done');
   });
+
+  it('refuses an archive whose expected bundles are missing and leaves requests open', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(29),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    await rm(join(dir, 'projects'), { recursive: true });
+    const verification = await verifyArchive(dir);
+    assert.equal(verification.ok, false);
+    assert.ok(verification.errors.some((error) => /missing/.test(error)));
+    await assert.rejects(serveArchiveRequests(store, { archiveDir: dir, now: NOW, planOf: () => 'free' }), /archive/i);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
+  });
+
+  it('refuses a different initialized empty archive for a database bound to another archive', async (t) => {
+    const dir = await tempArchive(t);
+    const other = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    const made = await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(29),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    const marker = await initializeArchive(other);
+    assert.notEqual(marker.archiveId, (await store.archiveBinding())!);
+    assert.deepEqual(await verifyArchive(other), { ok: true, bundles: 0, rows: 0, errors: [] });
+    await assert.rejects(serveArchiveRequests(store, { archiveDir: other, now: NOW, planOf: () => 'free' }), /bound/);
+    assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
+  });
 });
