@@ -11270,6 +11270,121 @@
       ]
     },
     {
+      "name": "empty available object means nothing in the app",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 10,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": "user-1",
+      "available": {},
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": null,
+          "channel": null,
+          "reason": "NOT_IN_APP",
+          "props": {}
+        }
+      ]
+    },
+    {
       "name": "no holders",
       "registry": {
         "format": 1,
