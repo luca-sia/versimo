@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkHealth, evaluateHealth, resolve, rollback, validateRecord, HEALTH_ACTOR } from '../src/index.js';
-import { makeRecord } from './helpers.js';
+import { checkHealth, evaluateHealth, resolve, rollback, validateRecord, HEALTH_ACTOR } from './index.js';
+import { makeRecord } from '../test/helpers.js';
 
 const NOW = '2026-04-01T10:00:00.000Z';
 
