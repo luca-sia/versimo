@@ -224,6 +224,104 @@ test('missing and invalid records fail before any check', async () => {
   await assert.rejects(monitor.check('broken'), (e: VersimoError) => e.code === 'INVALID_RECORD');
 });
 
+test('refuses a check URL that is not http or https, or carries userinfo', async () => {
+  const { store } = memoryStore({ billing: makeRecord() });
+  for (const url of [
+    'file:///etc/passwd',
+    'ftp://billing.test/health',
+    'https://user:pass@billing.test/health',
+    'https://user@billing.test/health',
+  ]) {
+    const { f, calls } = fakeFetch(() => new Response('ok'));
+    const monitor = createHealthMonitor({ store, checks: { billing: { url } }, fetch: f });
+    await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT');
+    assert.equal(calls.length, 0, url);
+  }
+});
+
+test('the check URL fetch does not follow redirects', async () => {
+  const { store } = memoryStore({ billing: makeRecord() });
+  const { f, calls } = fakeFetch(
+    () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/secret' } }),
+  );
+  const monitor = createHealthMonitor({ store, checks: { billing: { url: 'https://billing.test/health' } }, fetch: f });
+  const report = await monitor.check('billing');
+  assert.equal(calls[0]?.init?.redirect, 'manual');
+  assert.equal(report.observation.urlStatus, 302);
+  assert.equal(report.rolledBack, true);
+});
+
+test('an allowUrl hook can block a private check URL and let a public one through', async () => {
+  const { store } = memoryStore({ billing: makeRecord() });
+  const blocked = fakeFetch(() => new Response('ok'));
+  const monitor = createHealthMonitor({
+    store,
+    checks: { billing: { url: 'http://127.0.0.1/health' } },
+    allowUrl: (url) => !new URL(url).hostname.startsWith('127.'),
+    fetch: blocked.f,
+  });
+  await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT');
+  assert.equal(blocked.calls.length, 0);
+
+  const allowed = fakeFetch(() => new Response('ok'));
+  const ok = createHealthMonitor({
+    store,
+    checks: { billing: { url: 'https://billing.test/health' } },
+    allowUrl: (url) => new URL(url).hostname === 'billing.test',
+    fetch: allowed.f,
+  });
+  assert.equal((await ok.check('billing')).verdict.healthy, true);
+  assert.equal(allowed.calls.length, 1);
+});
+
+test('refuses an alert URL that is not http or https, or carries userinfo, before any fetch', async () => {
+  for (const alert of [
+    'file:///tmp/alert',
+    'ftp://hooks.slack.test/abc',
+    'https://user:pass@hooks.slack.test/abc',
+  ]) {
+    const { store } = memoryStore({ billing: makeRecord() });
+    const { f, calls } = fakeFetch(() => new Response('ok'));
+    const monitor = createHealthMonitor({
+      store,
+      checks: { billing: { maxLatencyMs: 1 } },
+      observe: () => ({ latencyMs: 2 }),
+      alert,
+      fetch: f,
+    });
+    await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT');
+    assert.equal(calls.length, 0, alert);
+  }
+});
+
+test('the alert fetch uses manual redirects and the allowUrl hook', async () => {
+  const { store } = memoryStore({ billing: makeRecord() });
+  const { f, calls } = fakeFetch(() => new Response('ok'));
+  const monitor = createHealthMonitor({
+    store,
+    checks: { billing: { maxLatencyMs: 1 } },
+    observe: () => ({ latencyMs: 2 }),
+    alert: 'https://hooks.slack.test/abc',
+    allowUrl: (url) => new URL(url).hostname === 'hooks.slack.test',
+    fetch: f,
+  });
+  await monitor.check('billing');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.init?.redirect, 'manual');
+
+  const blocked = fakeFetch(() => new Response('ok'));
+  const privateMonitor = createHealthMonitor({
+    store,
+    checks: { billing: { maxLatencyMs: 1 } },
+    observe: () => ({ latencyMs: 2 }),
+    alert: 'http://169.254.169.254/latest/meta-data',
+    allowUrl: (url) => new URL(url).hostname !== '169.254.169.254',
+    fetch: blocked.f,
+  });
+  await assert.rejects(privateMonitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT');
+  assert.equal(blocked.calls.length, 0);
+});
+
 test('start checks every module on a timer and reports errors without stopping', async () => {
   const { store, records } = memoryStore({ billing: makeRecord() });
   const errors: string[] = [];

@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional, Protocol, Union
 from .resolve import resolve as _resolve
 from .runtime_file import validate_runtime_file
 from .types import ModuleRecord, Resolution, RolloutSource
+from .url import require_http_url
 
 # ("unchanged", None, None) for a 304, or ("changed", file, etag).
 FetchResult = tuple[str, Any, Optional[str]]
@@ -48,6 +49,8 @@ def runtime_url(key: str, base: str = "https://versimo.dev") -> str:
 
 
 def http_runtime_source(url: str, timeout: float = 10.0) -> RuntimeSource:
+    require_http_url(url)
+
     def source(etag: Optional[str]) -> FetchResult:
         headers = {"accept": "application/json"}
         if etag:

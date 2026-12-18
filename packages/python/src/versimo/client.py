@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional, Union
 from .errors import VersimoError
 from .resolve import resolve as _resolve
 from .types import ModuleRecord, Resolution, RolloutSource
+from .url import require_http_url
 from .validate import validate_record
 
 # A source returns the record for a module, or None when there is none.
@@ -23,6 +24,7 @@ _SLUG_OK = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 def _urlopen_fetch(timeout: float) -> Fetcher:
     def fetch(url: str) -> tuple[int, bytes]:
+        require_http_url(url)
         try:
             with urllib.request.urlopen(url, timeout=timeout) as res:
                 return res.status, res.read()
@@ -76,7 +78,7 @@ class Client:
         rollout: Optional[RolloutSource] = None,
     ) -> None:
         if isinstance(source, str):
-            source = _url_source(source, fetch or _urlopen_fetch(timeout))
+            source = _url_source(require_http_url(source), fetch or _urlopen_fetch(timeout))
         self._source = source
         self._rollout = rollout
         self._ttl_ms = ttl_ms

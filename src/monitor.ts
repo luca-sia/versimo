@@ -30,6 +30,12 @@ export interface MonitorOptions {
   observe?: (module: string, record: ModuleRecord, checks: HealthChecks) => HealthObservation | Promise<HealthObservation>;
   /** A webhook URL that gets the alert as JSON (Slack works), or a function. */
   alert?: string | ((alert: HealthAlert) => void | Promise<void>);
+  /**
+   * Called before a check URL or alert webhook is fetched. Return false to refuse the URL,
+   * for example a loopback, private or metadata address. A hosted runner that takes URLs from
+   * tenants must not pass them here and must set this.
+   */
+  allowUrl?: (url: string) => boolean | Promise<boolean>;
   /** Recorded as `by` in history. Default `versimo-health`. */
   by?: string;
   /** Time out for the check URL, in milliseconds. Default 5000. */
@@ -52,11 +58,38 @@ export interface HealthMonitor {
   start(modules: string[], everyMs?: number): () => void;
 }
 
-async function urlStatus(f: typeof fetch, url: string, timeoutMs: number): Promise<number> {
+function validateUrl(value: string, what: string): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new VersimoError('INVALID_INPUT', `${what} must be an http or https URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new VersimoError('INVALID_INPUT', `${what} must be an http or https URL`);
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new VersimoError('INVALID_INPUT', `${what} must not include a username or password`);
+  }
+}
+
+function validateChecks(checks: HealthChecks): void {
+  if (checks.url !== undefined) validateUrl(checks.url, 'url');
+}
+
+async function urlStatus(
+  f: typeof fetch,
+  url: string,
+  timeoutMs: number,
+  allowUrl: MonitorOptions['allowUrl'],
+): Promise<number> {
+  if (allowUrl !== undefined && !(await allowUrl(url))) {
+    throw new VersimoError('INVALID_INPUT', `url ${url} is not allowed`);
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await f(url, { signal: ctrl.signal, redirect: 'follow' });
+    const res = await f(url, { signal: ctrl.signal, redirect: 'manual' });
     return res.status;
   } catch {
     return 0;
@@ -86,10 +119,15 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
   async function sendAlert(a: HealthAlert): Promise<void> {
     if (options.alert === undefined) return;
     if (typeof options.alert === 'function') return options.alert(a);
+    validateUrl(options.alert, 'alert');
+    if (options.allowUrl !== undefined && !(await options.allowUrl(options.alert))) {
+      throw new VersimoError('INVALID_INPUT', `alert ${options.alert} is not allowed`);
+    }
     const res = await f()(options.alert, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(a),
+      redirect: 'manual',
     });
     if (!res.ok) throw new VersimoError('SOURCE_ERROR', `Alert webhook returned ${res.status}`);
   }
@@ -101,9 +139,10 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (!valid.ok) throw new VersimoError('INVALID_RECORD', `Invalid record for "${module}": ${valid.errors.join('; ')}`);
 
     const checks = checksFor(module) ?? {};
+    validateChecks(checks);
     let observation: HealthObservation = {};
     if (checks.url !== undefined) {
-      observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000);
+      observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000, options.allowUrl);
     }
     if (options.observe) observation = { ...observation, ...(await options.observe(module, record, checks)) };
 
