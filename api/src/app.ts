@@ -226,6 +226,7 @@ const RUNTIME_CORS = {
 const REGISTRY_CORS = {
   ...RUNTIME_CORS,
   'access-control-allow-headers': 'if-none-match, versimo-user-id',
+  'access-control-expose-headers': 'etag, x-versimo-signature',
 };
 
 async function sha256(value: string): Promise<string> {
@@ -698,43 +699,63 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * The project's registry with every holder filled for one user, for an app holding the read key.
-   * The user comes from ?user= or the versimo-user-id header, and picks the module versions with the
-   * same bucketing as the router. The answer differs per user, so it is private to the caller.
+   * The project's registry for an app holding the read key. With no raw flag the answer has every
+   * holder filled for one user, from ?user= or the versimo-user-id header, with the same bucketing
+   * as the router, and is private to the caller. The raw route sends the saved record unchanged for
+   * native apps that fill it themselves with available. Both carry x-versimo-signature when the
+   * update signing key is set.
    */
-  async function publicRegistry(request: Request, file: string | undefined): Promise<Response> {
+  async function publicRegistry(request: Request, file: string | undefined, raw = false): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { ...REGISTRY_CORS, 'access-control-max-age': '86400' } });
     }
     const missing = () => json({ error: 'Not found' }, 404, REGISTRY_CORS);
-    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    const key = raw ? file : file?.endsWith('.json') ? file.slice(0, -5) : undefined;
     if (!isKey('read', key)) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
     const registry = await store.getRegistry(owner.projectId);
     if (!registry) return missing();
-    const url = new URL(request.url);
-    const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
-    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-      return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+    let text: string;
+    let cacheControl: string;
+    let vary: string | undefined;
+    if (raw) {
+      text = JSON.stringify(registry);
+      cacheControl = 'public, max-age=15';
+    } else {
+      const url = new URL(request.url);
+      const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
+      if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
+        return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+      }
+      const path = url.searchParams.get('path');
+      const answer: Record<string, unknown> = {
+        registry: registry.registry,
+        updatedAt: registry.updatedAt,
+        routes: registry.routes,
+        holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
+      };
+      if (path !== null) answer.match = matchRoute(registry, path);
+      text = JSON.stringify(answer);
+      cacheControl = 'private, max-age=15';
+      vary = 'versimo-user-id';
     }
-    const path = url.searchParams.get('path');
-    const answer: Record<string, unknown> = {
-      registry: registry.registry,
-      updatedAt: registry.updatedAt,
-      routes: registry.routes,
-      holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
-    };
-    if (path !== null) answer.match = matchRoute(registry, path);
-    const text = JSON.stringify(answer);
-    const headers = {
+    const headers: Record<string, string> = {
       ...REGISTRY_CORS,
       etag: `"${await sha256(text)}"`,
-      'cache-control': 'private, max-age=15',
-      vary: 'versimo-user-id',
+      'cache-control': cacheControl,
+      ...(vary ? { vary } : {}),
     };
+    const pem = deps.updates?.signingKey;
+    if (pem) {
+      try {
+        headers['x-versimo-signature'] = await signBody(pem, text);
+      } catch (error) {
+        logFailure('registry_sign', error);
+      }
+    }
     const sent = sentEtags(request);
-    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    if (sent.includes(headers.etag!) || sent.includes('*')) return new Response(null, { status: 304, headers });
     return new Response(text, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
   }
 
@@ -1205,9 +1226,14 @@ export function createApp(deps: Deps) {
       }
     }
 
-    if (parts[0] === 'api' && parts[1] === 'registry' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+    if (
+      parts[0] === 'api' &&
+      parts[1] === 'registry' &&
+      (parts.length === 3 || (parts.length === 4 && parts[3] === 'raw.json')) &&
+      (method === 'GET' || method === 'OPTIONS')
+    ) {
       try {
-        return await publicRegistry(request, parts[2]);
+        return await publicRegistry(request, parts[2], parts.length === 4);
       } catch (error) {
         logFailure('registry', error);
         return json({ error: 'Something went wrong' }, 500, REGISTRY_CORS);

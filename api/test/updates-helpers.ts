@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, verify } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { ChangeSettings } from '../../src/change.js';
 import { createApp } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
+import type { Store } from '../src/store.js';
 import type { ListedObject, StoredObject, UpdatesBucket } from '../src/updates.js';
 
 export class MemoryBucket implements UpdatesBucket {
@@ -164,7 +165,7 @@ export const ORIGIN = 'https://versimo.test';
 
 const hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
-/** An app on a memory store and bucket, with a project, its read and deploy keys and the given signing key. */
+/** An app on a memory store (or the store given) and bucket, with a project, its read and deploy keys and the given signing key. */
 export async function updatesApp(
   opts: {
     signingKey?: string;
@@ -173,12 +174,20 @@ export async function updatesApp(
     maxAssetBytes?: number;
     maxProjectBytes?: number;
     changeSettings?: () => Promise<ChangeSettings>;
+    store?: Store;
+    readKey?: string;
+    deployKey?: string;
   } = {},
 ) {
-  const store = new MemoryStore();
-  const project = await store.createProject('owner-1', 'Mobile');
-  await store.setKey('owner-1', project.id, 'read', hex(READ_KEY));
-  await store.setKey('owner-1', project.id, 'deploy', hex(DEPLOY_KEY));
+  const store = opts.store ?? new MemoryStore();
+  const readKey = opts.readKey ?? READ_KEY;
+  const deployKey = opts.deployKey ?? DEPLOY_KEY;
+  const ownerId = opts.store
+    ? (await store.upsertUser({ issuer: 'https://idp.test', subject: `owner-${randomUUID()}`, email: null, name: null })).id
+    : 'owner-1';
+  const project = await store.createProject(ownerId, 'Mobile');
+  await store.setKey(ownerId, project.id, 'read', hex(readKey));
+  await store.setKey(ownerId, project.id, 'deploy', hex(deployKey));
   const bucket = opts.bucket === null ? undefined : (opts.bucket ?? new MemoryBucket());
   const app = createApp({
     store,
@@ -190,11 +199,11 @@ export async function updatesApp(
     app(
       new Request(`${ORIGIN}/api/deploy${path}`, {
         method,
-        headers: { authorization: `Bearer ${DEPLOY_KEY}`, 'content-type': 'application/json', ...headers },
+        headers: { authorization: `Bearer ${deployKey}`, 'content-type': 'application/json', ...headers },
         body: body === undefined ? undefined : body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
       }),
     );
-  return { app, store, project, bucket, deploy };
+  return { app, store, project, bucket, deploy, readKey, deployKey };
 }
 
 /** The headers a stock expo-updates client sends on a manifest check. */
