@@ -18,13 +18,13 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
-| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
 | `PATCH /api/projects/:id` `{ name }` | Rename |
-| `DELETE /api/projects/:id` | Delete, with its modules and history |
+| `DELETE /api/projects/:id` | Delete, with its modules, history, update bundles and assets |
 | `POST /api/projects/:id/modules` `{ module, current, last? }` | New module |
 | `POST /api/projects/:id/modules/:module/draft` `{ version, patch? }` | Draft next at 0% |
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
@@ -116,7 +116,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - A rollback or promote only switches the record. The update date is the newer of the bundle date and the history row that last moved a channel to that version, so apps on the newer bundle go back on their next check with nothing uploaded. A rollout step or a draft of next leaves the update of users on current as it was.
 - Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache, always as `application/octet-stream` with `nosniff` and a `sandbox` content security policy, since they share the versimo.dev origin. The manifest carries each asset's real type.
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
-- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Without the bucket the update routes answer 503.
+- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, deletes them. Without the bucket the update routes answer 503.
 
 ## AI review on your own key
 
