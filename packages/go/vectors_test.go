@@ -95,6 +95,14 @@ type vectors struct {
 		Expected    map[string]any  `json:"expected"`
 		Error       string          `json:"error"`
 	} `json:"health"`
+	ReleasePlan []struct {
+		Name     string          `json:"name"`
+		Input    json.RawMessage `json:"input"`
+		Now      string          `json:"now"`
+		By       string          `json:"by"`
+		Expected map[string]any  `json:"expected"`
+		Error    string          `json:"error"`
+	} `json:"releasePlan"`
 }
 
 func loadVectors(t *testing.T) vectors {
@@ -366,5 +374,68 @@ func TestRegistryRefusesAnInvalidRecord(t *testing.T) {
 	}
 	if _, err := ParseRegistry([]byte(`{`)); !errors.As(err, &ve) || ve.Code != CodeInvalidRecord {
 		t.Errorf("bad JSON: want INVALID_RECORD, got %v", err)
+	}
+}
+
+func TestReleasePlanVectors(t *testing.T) {
+	cases := loadVectors(t).ReleasePlan
+	if len(cases) != 29 {
+		t.Fatalf("releasePlan cases = %d, want 29", len(cases))
+	}
+	for _, c := range cases {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(c.Input, &raw); err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		ruledOut := false
+		var mods []json.RawMessage
+		if err := json.Unmarshal(raw["modules"], &mods); err != nil {
+			ruledOut = true
+		} else {
+			for _, m := range mods {
+				var mo map[string]json.RawMessage
+				var mod, ver string
+				if json.Unmarshal(m, &mo) != nil || json.Unmarshal(mo["module"], &mod) != nil || json.Unmarshal(mo["version"], &ver) != nil {
+					ruledOut = true
+					break
+				}
+			}
+		}
+		var input ReleaseInput
+		if err := json.Unmarshal(c.Input, &input); err != nil {
+			ruledOut = true
+		}
+		if ruledOut {
+			if c.Error != string(CodeInvalidInput) && c.Error != string(CodeInvalidRecord) {
+				t.Errorf("%s: input the types reject should be an error case", c.Name)
+			}
+			continue
+		}
+		now, err := time.Parse(time.RFC3339Nano, c.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, _ := json.Marshal(input)
+		got, err := PlanRelease(input, TransitionOptions{By: c.By, Now: now})
+		if c.Error != "" {
+			var ve *Error
+			if !errors.As(err, &ve) || string(ve.Code) != c.Error {
+				t.Errorf("%s: want error %s, got %v", c.Name, c.Error, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+			continue
+		}
+		var gotMap map[string]any
+		bytes, _ := json.Marshal(got)
+		_ = json.Unmarshal(bytes, &gotMap)
+		if !reflect.DeepEqual(gotMap, c.Expected) {
+			t.Errorf("%s:\n got  %v\n want %v", c.Name, gotMap, c.Expected)
+		}
+		if after, _ := json.Marshal(input); string(after) != string(before) {
+			t.Errorf("%s: input was changed", c.Name)
+		}
 	}
 }

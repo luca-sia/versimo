@@ -252,4 +252,81 @@ extension VectorsTests {
             XCTAssertEqual((error as? VersimoError)?.code, .invalidRecord)
         }
     }
+
+    private func releaseRecord(_ v: JSONValue?) throws -> ModuleRecord {
+        guard let v, case .object(let o) = v else { throw TypeRuledOut() }
+        guard let module = o["module"]?.text else { throw TypeRuledOut() }
+        guard let current = o["current"]?.text else { throw TypeRuledOut() }
+        guard let updatedAt = o["updatedAt"]?.text else { throw TypeRuledOut() }
+        guard let rollout = try count(o["rollout"]) else { throw TypeRuledOut() }
+        guard let healthy = o["healthy"]?.bool else { throw TypeRuledOut() }
+        func optionalText(_ key: String) throws -> String? {
+            switch o[key] {
+            case nil, .null?: return nil
+            case .string(let s)?: return s
+            default: throw TypeRuledOut()
+            }
+        }
+        return ModuleRecord(
+            module: module, last: try optionalText("last"), current: current, next: try optionalText("next"),
+            rollout: rollout, healthy: healthy, updatedAt: updatedAt
+        )
+    }
+
+    private func releaseInts(_ v: JSONValue?) throws -> [Int]? {
+        switch v {
+        case nil, .null?: return nil
+        case .array(let values)?:
+            return try values.map { value in
+                guard case .number(let d) = value, d == d.rounded(.towardZero) else { throw TypeRuledOut() }
+                return Int(d)
+            }
+        default: throw TypeRuledOut()
+        }
+    }
+
+    private func releaseInput(_ raw: JSONValue?) throws -> ReleaseInput {
+        guard let raw, case .object(let o) = raw else { throw TypeRuledOut() }
+        guard let release = o["release"]?.text, let platform = o["platform"]?.text else { throw TypeRuledOut() }
+        guard case .array(let moduleValues)? = o["modules"] else { throw TypeRuledOut() }
+        let modules: [ReleaseModule] = try moduleValues.map { item in
+            guard case .object(let m) = item, let module = m["module"]?.text, let version = m["version"]?.text else {
+                throw TypeRuledOut()
+            }
+            return ReleaseModule(module: module, version: version)
+        }
+        guard case .array(let recordValues)? = o["records"] else { throw TypeRuledOut() }
+        let records = try recordValues.map { try releaseRecord($0) }
+        let switchAfter: Int? = try count(o["switchAfter"])
+        return ReleaseInput(
+            release: release, platform: platform, modules: modules, records: records,
+            storeSteps: try releaseInts(o["storeSteps"]), switchAfter: switchAfter,
+            switchSteps: try releaseInts(o["switchSteps"])
+        )
+    }
+
+    func testReleasePlan() throws {
+        let cases = try XCTUnwrap(loadVectors()["releasePlan"]).items
+        XCTAssertEqual(cases.count, 29)
+        for c in cases {
+            let name = c["name"]?.text ?? ""
+            let code = c["error"]?.text
+            let input: ReleaseInput
+            do {
+                input = try releaseInput(c["input"])
+            } catch is TypeRuledOut {
+                XCTAssertTrue(code == "INVALID_INPUT" || code == "INVALID_RECORD", "\(name): input the types reject should be an error case")
+                continue
+            }
+            let options = TransitionOptions(by: c["by"]?.text, now: try parseDate(try XCTUnwrap(c["now"]?.text)))
+            if let code {
+                XCTAssertThrowsError(try planRelease(input, options: options), name) { error in
+                    XCTAssertEqual((error as? VersimoError)?.code.rawValue, code, name)
+                }
+                continue
+            }
+            let plan = try planRelease(input, options: options)
+            XCTAssertEqual(plan.jsonValue, c["expected"], name)
+        }
+    }
 }

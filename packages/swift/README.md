@@ -59,7 +59,7 @@ resolve(record, userId: "user-42") // Resolution(version:channel:reason:bucket:)
 let data = try record.encoded()
 ```
 
-Records are value types. Transitions return a new one and never change the input. Saving it is your job. Set `now` in `TransitionOptions` to fix the time in tests. `ModuleRecord(data:)` parses and validates, and `validateRecord` checks any `JSONValue`.
+Records are value types. Transitions return a new one and never change the input. Saving it is your job. Set `now` in `TransitionOptions` to fix the time in tests. `ModuleRecord(data:)` parses and validates, and `validateRecord` checks any `JSONValue`. `planRelease(ReleaseInput(...))` dry runs a native release. See [docs/release-flow.md](../../docs/release-flow.md).
 
 ## Tests
 
