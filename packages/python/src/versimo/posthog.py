@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 
 from .errors import VersimoError
 from .types import RolloutSource
+from .url import require_http_url
 
 # Posts a JSON body to a URL and returns (status, body).
 Poster = Callable[[str, bytes], tuple[int, bytes]]
@@ -60,6 +61,7 @@ def rollout_from_flag(flag: Any) -> Optional[int]:
 
 def _urlopen_post(timeout: float) -> Poster:
     def post(url: str, body: bytes) -> tuple[int, bytes]:
+        require_http_url(url)
         req = urllib.request.Request(url, data=body, method="POST", headers={"content-type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as res:
@@ -91,7 +93,7 @@ class PostHogRollout:
         if not api_key:
             raise VersimoError("INVALID_INPUT", "PostHogRollout needs an api_key")
         self._api_key = api_key
-        self._url = f"{host.rstrip('/')}/flags?v=2"
+        self._url = require_http_url(f"{host.rstrip('/')}/flags?v=2")
         self._ttl_ms = ttl_ms
         self._now = now or (lambda: time.time() * 1000)
         self._post = post or _urlopen_post(timeout)

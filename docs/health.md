@@ -14,6 +14,22 @@ Each module gets its own limits. Leave one out to turn it off.
 
 A value equal to the limit passes.
 
+## URL safety
+
+The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. Both fetches use `redirect: 'manual'`, so a redirect is never followed: a 3xx answer fails the URL check and is an error for the alert.
+
+A hosted runner must not pass tenant URLs to the monitor. Check URLs and alert webhooks are operator configuration. When a URL could be influenced by anyone else, pass an `allowUrl` hook that returns false for loopback, private, link local and metadata addresses:
+
+```ts
+const monitor = createHealthMonitor({
+  store,
+  checks,
+  allowUrl: (url) => isPublicAddress(new URL(url).hostname),
+});
+```
+
+The hook runs before the check URL fetch and before the alert POST.
+
 ## What happens on a failure
 
 1. Current steps back to last. This is `rollback`: last becomes current, next and the rollout are cleared.

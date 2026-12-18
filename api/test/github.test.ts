@@ -175,6 +175,9 @@ describe('connect a repo', () => {
 
     assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'other/secret' })).status, 400);
     assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'not a repo' })).status, 400);
+    for (const repo of ['../shop', './shop', 'acme/..', 'acme/.']) {
+      assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo })).status, 400, repo);
+    }
     const put = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'ACME/shop' });
     assert.equal(put.status, 200);
     assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
@@ -228,6 +231,8 @@ describe('github webhook', () => {
       { ref: 'v1.0.0', ref_type: 'tag', repository: { full_name: 'acme/shop' }, installation: { id: 42 } },
       { ref: 'search/v1.0.0', ref_type: 'branch', repository: { full_name: 'acme/shop' }, installation: { id: 42 } },
       { ref: 'search/v2.0.0-rc.1', ref_type: 'tag', repository: { full_name: 'acme/shop' }, installation: { id: 42 } },
+      { ref: 'search/v1.0.0', ref_type: 'tag', repository: { full_name: '../shop' }, installation: { id: 42 } },
+      { ref: 'search/v1.0.0', ref_type: 'tag', repository: { full_name: 'acme/..' }, installation: { id: 42 } },
     ]) {
       assert.equal((await hook(app, 'create', payload)).status, 202);
     }
