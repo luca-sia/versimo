@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { sign } from '../src/session.js';
 import { createUpdates } from '../src/updates.js';
 import {
   expoHeaders,
   hashOf,
   keyPair,
+  MemoryBucket,
   MemoryCache,
   ORIGIN,
   SlowBucket,
@@ -260,5 +262,41 @@ describe('update manifest and asset routes', () => {
     const theirs = await (await other.missingAssets(`${project.id}-other`, { hashes: [hashOf(image)] })).json();
     assert.deepEqual(mine, { missing: [] });
     assert.deepEqual(theirs, { missing: [hashOf(image)] });
+  });
+});
+
+describe('deleting project updates', () => {
+  it('deletes every bundle and asset of one project across pages and leaves others', async () => {
+    const bucket = new MemoryBucket();
+    const updates = createUpdates({ bucket });
+    const mine = '11111111-1111-4111-8111-111111111111';
+    const other = '22222222-2222-4222-8222-222222222222';
+    for (let i = 0; i < 5; i++) await bucket.put(`updates/${mine}/assets/${'a'.repeat(43)}${i}`, 'x');
+    await bucket.put(`updates/${mine}/bundles/checkout/1.0.0/ios/1.0.0.json`, '{}');
+    await bucket.put(`updates/${other}/assets/${'b'.repeat(43)}`, 'x');
+    await bucket.put(`updates/${other}/bundles/checkout/1.0.0/ios/1.0.0.json`, '{}');
+    await updates.deleteProject(mine);
+    assert.deepEqual(
+      [...bucket.objects.keys()]
+        .filter((key) => key.startsWith(`updates/${mine}/`)),
+      [],
+    );
+    assert.equal([...bucket.objects.keys()].filter((key) => key.startsWith(`updates/${other}/`)).length, 2);
+  });
+
+  it('deletes the project and its update bundles and assets in the bucket', async () => {
+    const u = await published();
+    const other = await u.store.createProject('owner-1', 'Other');
+    await u.bucket!.put(`updates/${other.id}/assets/${'c'.repeat(43)}`, 'x');
+    const token = await sign({ uid: 'owner-1', name: 'Owner', email: null }, 's'.repeat(40), 3600);
+    const res = await u.app(
+      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
+        method: 'DELETE',
+        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
+      }),
+    );
+    assert.equal(res.status, 204);
+    assert.equal([...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).length, 0);
+    assert.equal(u.bucket!.objects.has(`updates/${other.id}/assets/${'c'.repeat(43)}`), true);
   });
 });

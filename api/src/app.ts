@@ -466,7 +466,10 @@ export function createApp(deps: Deps) {
     if (ask.action === 'check') return answer({ status: 'clear' });
     if (ask.action === 'erase') {
       const names = new Map<string, string[]>();
-      for (const p of await store.listProjects(user.id)) names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+      for (const p of await store.listProjects(user.id)) {
+        names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+        await updates.deleteProject(p.id);
+      }
       await store.eraseUser(user.id);
       for (const [id, modules] of names) await purgeRecords(id, modules);
       return answer({ status: 'erased' });
@@ -1241,6 +1244,7 @@ export function createApp(deps: Deps) {
       }
       if (method === 'DELETE') {
         const names = (await store.listModules(p.id)).map((m) => m.module);
+        await updates.deleteProject(p.id);
         await store.deleteProject(s.uid, p.id);
         await purgeRecords(p.id, names);
         tell('project_deleted');
