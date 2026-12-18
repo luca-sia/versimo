@@ -194,6 +194,19 @@ class VectorTests(unittest.TestCase):
                     }
                     self.assertEqual(got, step["expected"], f"at {step['at']}")
 
+    def test_release_plan(self):
+        for c in VECTORS["releasePlan"]:
+            with self.subTest(c["name"]):
+                before = json.dumps(c["input"], sort_keys=True)
+                kwargs = {"now": c["now"], "by": c.get("by")}
+                if "error" in c:
+                    with self.assertRaises(versimo.VersimoError) as ctx:
+                        versimo.plan_release(c["input"], **kwargs)
+                    self.assertEqual(ctx.exception.code, c["error"])
+                else:
+                    self.assertEqual(versimo.plan_release(c["input"], **kwargs), c["expected"])
+                    self.assertEqual(json.dumps(c["input"], sort_keys=True), before, "input was changed")
+
 
 if __name__ == "__main__":
     unittest.main()

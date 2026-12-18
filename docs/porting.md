@@ -9,6 +9,7 @@ The reference is the TypeScript source in `src/`. The shared test data is [spec/
 - `bucketFor`
 - `resolve` and `resolveVersion`
 - `draftNext`, `promote`, `rollback` and `setRollout`
+- `planRelease`
 - `validateRecord`
 - Semver check and compare
 - `evaluateHealth` and `checkHealth`
