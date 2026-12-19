@@ -20,6 +20,8 @@ const billing: StoredModule = {
   rollout: 0,
   healthy: true,
   updatedAt: '2026-11-25T10:00:00.000Z',
+  neverStale: false,
+  neverStaleReason: null,
 };
 
 const entry = (action: AuditEntry['action'], to: string): AuditEntry => ({
@@ -263,6 +265,47 @@ function contract(name: string, make: () => Promise<Store>) {
       ]);
     });
 
+    it('leaves a module marked never stale out of the stale report until unmarked', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('never-stale'));
+      const p = await store.createProject(u.id, 'Shop');
+      const now = new Date('2026-12-16T12:00:00.000Z');
+      const ago = (n: number) => new Date(now.getTime() - n * 86_400_000).toISOString();
+      await seedModule(store, p.id, 'kill-switch', { current: '1.0.0', at: ago(60) });
+      await seedModule(store, p.id, 'other', { current: '1.0.0', at: ago(60) });
+      const before = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      const marked = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: true, neverStaleReason: 'Kill switch' }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(marked?.neverStale, true);
+      assert.equal(marked?.neverStaleReason, 'Kill switch');
+      assert.equal(marked?.updatedAt, before.updatedAt);
+      assert.equal((await store.listHistory(p.id, 10)).length, 2);
+      const listed = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      assert.equal(listed.neverStale, true);
+      assert.equal(listed.neverStaleReason, 'Kill switch');
+      assert.equal(listed.updatedAt, before.updatedAt);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['other'],
+      );
+      const cleared = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: false, neverStaleReason: null }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(cleared?.neverStale, false);
+      assert.equal(cleared?.neverStaleReason, null);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['kill-switch', 'other'],
+      );
+    });
+
     it('records the MCP client that made a change with the deploy key', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mcp-mod'));
@@ -440,7 +483,7 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0011_never_stale.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
