@@ -233,7 +233,16 @@ async function sha256(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const toRecord = (m: StoredModule): ModuleRecord => ({ ...m, history: [] });
+const toRecord = (m: StoredModule): ModuleRecord => ({
+  module: m.module,
+  last: m.last,
+  current: m.current,
+  next: m.next,
+  rollout: m.rollout,
+  healthy: m.healthy,
+  updatedAt: m.updatedAt,
+  history: [],
+});
 
 const isStable = (v: string) => !/^[^+]*-/.test(v);
 
@@ -245,7 +254,12 @@ const fromRecord = (r: ModuleRecord): StoredModule => ({
   rollout: r.rollout,
   healthy: r.healthy,
   updatedAt: r.updatedAt,
+  neverStale: false,
+  neverStaleReason: null,
 });
+
+const MAX_NEVER_STALE_REASON = 200;
+const DEFAULT_NEVER_STALE_REASON = 'Marked never stale';
 
 export function createApp(deps: Deps) {
   const tell = (name: ProductEventName, action?: string) => {
@@ -567,7 +581,10 @@ export function createApp(deps: Deps) {
           to: h.to,
           by: h.by ?? null,
         }));
-        return { record: fromRecord(next), entries };
+        return {
+          record: { ...fromRecord(next), neverStale: stored.neverStale, neverStaleReason: stored.neverStaleReason },
+          entries,
+        };
       },
       actorOf(s),
     );
@@ -859,6 +876,33 @@ export function createApp(deps: Deps) {
     if (!found) return svg(UNKNOWN_BADGE, 60);
     const t = badgeText(toRecord(found));
     return svg(badgeSvg(t.label, t.value, t.colour), 60);
+  }
+
+  /** Marks a module never stale, or clears it, without changing its versions, rollout or updated date. */
+  async function neverStale(s: Session, projectId: string, module: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    if (typeof input.neverStale !== 'boolean') throw new HttpError(400, 'neverStale must be true or false');
+    let reason: string | null = null;
+    if (input.neverStale) {
+      if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
+        throw new HttpError(400, 'reason must be text');
+      }
+      const trimmed = typeof input.reason === 'string' ? input.reason.trim() : '';
+      if (trimmed.length > MAX_NEVER_STALE_REASON) {
+        throw new HttpError(400, `reason must be at most ${MAX_NEVER_STALE_REASON} characters`);
+      }
+      reason = trimmed || DEFAULT_NEVER_STALE_REASON;
+    } else if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
+      throw new HttpError(400, 'reason must be text');
+    }
+    const updated = await store.updateModule(
+      projectId,
+      module,
+      (stored) => ({ record: { ...stored, neverStale: input.neverStale as boolean, neverStaleReason: reason }, entries: [] }),
+      actorOf(s),
+    );
+    if (!updated) throw new HttpError(404, 'No such module');
+    return json({ module: updated });
   }
 
   async function posthogProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1265,6 +1309,14 @@ export function createApp(deps: Deps) {
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {
       return aiPatch(s, p.id, moduleName, request);
+    }
+    if (sub === 'modules' && moduleName && action === 'never-stale' && !extra && method === 'POST') {
+      return neverStale(s, p.id, moduleName, request);
+    }
+    if (sub === 'modules' && moduleName && !action && method === 'GET') {
+      const found = (await store.listModules(p.id)).find((m) => m.module === moduleName);
+      if (!found) throw new HttpError(404, 'No such module');
+      return json({ module: found });
     }
     if (sub === 'modules' && moduleName && action && !extra && method === 'POST') {
       return changeModule(s, p.id, moduleName, action, request);

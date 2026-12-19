@@ -39,7 +39,17 @@ async function person(store: MemoryStore, subject: string, name: string) {
   const entry = { module: 'checkout', at: new Date().toISOString(), action: 'create' as const, from: null, to: '1.0.0', by: name };
   await store.createModule(
     project.id,
-    { module: 'checkout', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: entry.at },
+    {
+      module: 'checkout',
+      last: null,
+      current: '1.0.0',
+      next: null,
+      rollout: 0,
+      healthy: true,
+      updatedAt: entry.at,
+      neverStale: false,
+      neverStaleReason: null,
+    },
     entry,
     { kind: 'app', userId: user.id, client: null },
   );
