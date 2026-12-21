@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import postgres from 'postgres';
 
+import { loadMigrations } from '../scripts/migrate.js';
 import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
@@ -483,8 +484,8 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0011_never_stale.sql']) {
-      await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
+    for (const m of loadMigrations(fileURLToPath(new URL('../migrations/', import.meta.url)))) {
+      await one.unsafe(m.sql).simple();
     }
     await one.end();
   };
