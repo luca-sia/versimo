@@ -38,7 +38,7 @@ export class MemoryStore implements Store {
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
   private credits = new Map<string, Map<string, number>>();
-  private creditMonths = new Map<string, number>();
+  private creditDays = new Map<string, number>();
   private ids = 0;
 
   private id(): string {
@@ -134,22 +134,25 @@ export class MemoryStore implements Store {
     return row?.ai ? { ownerId: row.ownerId, ...row.ai } : null;
   }
 
-  async takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean> {
-    const total = this.creditMonths.get(month) ?? 0;
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, day: string, units: number, dayCap: number): Promise<boolean> {
+    const total = this.creditDays.get(day) ?? 0;
     const own = this.credits.get(ownerId) ?? new Map<string, number>();
     const used = own.get(month) ?? 0;
-    if (total >= cap || used >= perPerson) return false;
-    this.creditMonths.set(month, total + 1);
+    if (total + units > dayCap || used >= perPerson) return false;
+    this.creditDays.set(day, total + units);
     this.credits.set(ownerId, own.set(month, used + 1));
     return true;
   }
 
   async returnAiCredit(ownerId: string, month: string): Promise<void> {
-    const total = this.creditMonths.get(month) ?? 0;
-    if (total > 0) this.creditMonths.set(month, total - 1);
     const own = this.credits.get(ownerId);
     const used = own?.get(month) ?? 0;
     if (used > 0) own!.set(month, used - 1);
+  }
+
+  async settleAiUnits(day: string, change: number): Promise<void> {
+    const total = this.creditDays.get(day);
+    if (total !== undefined) this.creditDays.set(day, Math.max(total + change, 0));
   }
 
   async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {

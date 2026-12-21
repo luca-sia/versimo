@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 
 import { createApp, type ProductEventName } from './app.js';
+import { FREE_NEURONS_PER_DAY, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
 import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
 import { createOidc, type Oidc } from './oidc.js';
 import {
@@ -46,10 +47,10 @@ export interface Env {
   OKMS_URL?: string;
   /** An AES service key with wrapKey and unwrapKey. */
   OKMS_KEY_ID?: string;
-  /** Lucasia's Anthropic key that pays for the free AI credits. Credits stay off unless this and the cap are set. */
-  AI_CREDITS_KEY?: string;
-  /** The most free credits everybody together may use in a calendar month. It bounds the spend. */
-  AI_CREDITS_MONTHLY_CAP?: string;
+  /** The Workers AI binding that serves the free AI credits. Credits stay off unless this and the cap are set. */
+  AI?: WorkersAiBinding;
+  /** The most neurons free calls may use in a day, never above the account's free 10,000. */
+  AI_CREDITS_DAILY_NEURONS?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -60,11 +61,11 @@ export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Km
   return okms(env.OKMS, env.OKMS_URL, env.OKMS_KEY_ID);
 }
 
-/** Free AI credits when a key and a whole number cap are both set, otherwise none. */
-export function aiCreditsFrom(env: Pick<Env, 'AI_CREDITS_KEY' | 'AI_CREDITS_MONTHLY_CAP'>): { apiKey: string; monthlyCap: number } | undefined {
-  const monthlyCap = Number(env.AI_CREDITS_MONTHLY_CAP);
-  if (!env.AI_CREDITS_KEY || !Number.isSafeInteger(monthlyCap) || monthlyCap < 1) return undefined;
-  return { apiKey: env.AI_CREDITS_KEY, monthlyCap };
+/** Free AI credits when the binding and a whole number cap are both set, otherwise none. */
+export function aiCreditsFrom(env: Pick<Env, 'AI' | 'AI_CREDITS_DAILY_NEURONS'>): { model: FreeModel; dailyCap: number } | undefined {
+  const cap = Number(env.AI_CREDITS_DAILY_NEURONS);
+  if (!env.AI || !Number.isSafeInteger(cap) || cap < 1) return undefined;
+  return { model: workersAi(env.AI), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY) };
 }
 
 /** The record edge cache: the Workers cache, signed with the update key, purged globally when the zone settings are set. */

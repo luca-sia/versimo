@@ -170,16 +170,16 @@ export class PgStore implements Store {
     return row ? { ownerId: row.owner_id, quality: row.ai_quality, sealedKey: row.ai_key } : null;
   }
 
-  async takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean> {
-    if (perPerson < 1 || cap < 1) return false;
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, day: string, units: number, dayCap: number): Promise<boolean> {
+    if (perPerson < 1 || units > dayCap) return false;
     const none = new Error('no credit left');
     try {
       await this.sql.begin(async (tx) => {
-        // The row lock on the month makes calls queue here, so neither limit can be passed.
+        // The row lock on the day makes calls queue here, so neither limit can be passed.
         const total = await tx`
-          insert into ai_credit_months as t (month, used) values (${month}, 1)
-          on conflict (month) do update set used = t.used + 1 where t.used < ${cap}
-          returning used`;
+          insert into ai_credit_days as t (day, units) values (${day}, ${units})
+          on conflict (day) do update set units = t.units + ${units} where t.units + ${units} <= ${dayCap}
+          returning units`;
         if (total.length === 0) throw none;
         const own = await tx`
           insert into ai_credits as c (owner_id, month, used) values (${ownerId}, ${month}, 1)
@@ -195,10 +195,11 @@ export class PgStore implements Store {
   }
 
   async returnAiCredit(ownerId: string, month: string): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      await tx`update ai_credit_months set used = used - 1 where month = ${month} and used > 0`;
-      await tx`update ai_credits set used = used - 1 where owner_id = ${ownerId} and month = ${month} and used > 0`;
-    });
+    await this.sql`update ai_credits set used = used - 1 where owner_id = ${ownerId} and month = ${month} and used > 0`;
+  }
+
+  async settleAiUnits(day: string, change: number): Promise<void> {
+    await this.sql`update ai_credit_days set units = greatest(units + ${change}, 0) where day = ${day}`;
   }
 
   async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {

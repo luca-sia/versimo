@@ -4,6 +4,7 @@ import { describe, it, mock } from 'node:test';
 
 import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
+import { workersAi } from '../src/free-ai.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { sign } from '../src/session.js';
 
@@ -31,8 +32,6 @@ interface Fake {
   messages: any[];
   reviews: { path: string; body: any }[];
   calls: string[];
-  /** Makes the model call fail: an error status, a dropped connection or a timeout. */
-  fail?: number | 'drop' | 'timeout';
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -60,10 +59,7 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname === '/v1/models') return Response.json({ data: [{ id: 'claude-haiku-5-5', type: 'model' }], has_more: false });
       if (url.pathname === '/v1/messages') {
         const body = JSON.parse(String(init?.body));
-        s.messages.push({ body, beta: headers.get('anthropic-beta'), timeout: headers.get('x-stainless-timeout') });
-        if (s.fail === 'drop') throw new TypeError('fetch failed');
-        if (s.fail === 'timeout') throw new DOMException('This operation was aborted', 'AbortError');
-        if (s.fail) return Response.json({ type: 'error', error: { type: 'api_error', message: 'no' } }, { status: s.fail });
+        s.messages.push({ body, beta: headers.get('anthropic-beta') });
         return Response.json({
           id: 'msg_1',
           type: 'message',
@@ -329,24 +325,6 @@ describe('AI patch drafts after a rollback', () => {
     }
   });
 
-  it('drafts a patch on a free credit', async () => {
-    const fake = fakes({ reply: fix });
-    const store = new MemoryStore();
-    const user = await store.upsertUser({ issuer: config.issuer, subject: 'free', email: 'f@example.com', name: 'Free' });
-    const project = await store.createProject(user.id, 'Shop');
-    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
-    await store.setAi(user.id, project.id, { quality: 'fast', sealedKey: null });
-    const token = await sign({ uid: user.id, name: 'Free', email: 'f@example.com' }, config.sessionSecret, 3600);
-    const app = createApp({ store, config: { ...config, aiCredits: { apiKey: GOOD_KEY, monthlyCap: 10 } }, fetch: fake.fetch });
-    const post = (path: string, body: unknown) =>
-      app(new Request(ORIGIN + path, { method: 'POST', headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-    await post(`/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
-    await post(`/api/projects/${project.id}/modules/billing/rollback`, {});
-    assert.equal(fake.state.messages[0].body.model, 'claude-haiku-5-5');
-    assert.match(fake.state.git.find((g) => g.path.endsWith('/pulls'))!.body.body, /on a free credit/);
-    assert.equal((await store.listAiCredits(user.id))[0]!.used, 1);
-  });
-
   it('skips too many changed files without calling the model', async () => {
     const changed = Array.from({ length: 21 }, (_, i) => `src/f${i}.ts`);
     const { call, project, fake } = await rolledBack({ changed }, { key: true });
@@ -388,40 +366,75 @@ describe('next patch version', () => {
   });
 });
 
+/** A stand in for the Workers AI binding. */
+function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang' } = {}) {
+  const calls: { model: string; input: any }[] = [];
+  const state = { ...over };
+  const binding = {
+    run: async (model: string, input: Record<string, unknown>) => {
+      calls.push({ model, input });
+      if (state.fail === 'error') throw new Error('upstream');
+      if (state.fail === 'hang') await new Promise(() => {});
+      return {
+        choices: [{ message: { content: state.reply ?? 'Looks good' }, finish_reason: state.finish ?? 'stop' }],
+        usage: { prompt_tokens: 10_000, completion_tokens: 1_000 },
+      };
+    },
+  };
+  return { calls, state, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
+}
+
 describe('free AI credits', () => {
-  const on = { aiCredits: { apiKey: GOOD_KEY, monthlyCap: 1000 } };
   const month = (at: Date) => `${at.toISOString().slice(0, 7)}-01`;
+  const day = () => new Date().toISOString().slice(0, 10);
   /** Today plus one calendar month, on the first, which every month has. */
   const nextMonth = () => {
     const now = new Date();
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12));
   };
 
-  async function ready(extra: Partial<Config> = on, over: Partial<Fake> = {}) {
-    const ctx = await setup(over, extra);
+  async function ready(extra?: Partial<Config>, over: Partial<Fake> = {}, ai = freeAi()) {
+    const ctx = await setup(over, extra ?? ai.aiCredits());
     await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
     const path = `/api/projects/${ctx.project.id}/ai`;
     const optIn = await ctx.call('PUT', path, { quality: 'fast' });
-    const review = async (action = 'opened') => {
-      const res = await ctx.hook('pull_request', pr({ action }));
+    const review = async (action = 'opened', body?: string) => {
+      const pull_request = body === undefined ? pr().pull_request : { ...pr().pull_request, body };
+      const res = await ctx.hook('pull_request', pr({ action, pull_request }));
       await ctx.settle();
       return res.json();
     };
-    const use = async (n: number, owner = ctx.user.id, cap = 1000) => {
-      for (let i = 0; i < n; i++) assert.ok(await ctx.store.takeAiCredit(owner, month(new Date()), 100, cap));
+    const use = async (n: number) => {
+      for (let i = 0; i < n; i++) assert.ok(await ctx.store.takeAiCredit(ctx.user.id, month(new Date()), 100, day(), 0, 10_000));
     };
     const used = async () => (await (await ctx.call('GET', path)).json()).credits.used;
-    return { ...ctx, path, optIn, review, use, used };
+    /** Neurons counted against today, found by asking what still fits. */
+    const spent = async (cap = 8000) => {
+      let low = 0;
+      while (!(await ctx.store.takeAiCredit('probe', month(new Date()), 1000, day(), cap - low, cap))) low++;
+      return low;
+    };
+    return { ...ctx, ai, path, optIn, review, use, used, spent };
+  }
+
+  async function quietly(work: () => Promise<unknown>) {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      await work();
+    } finally {
+      errors.mock.restore();
+    }
   }
 
   it('is off unless switched on: no opt in, no credits shown and nothing sent', async () => {
-    const { optIn, call, path, review, fake } = await ready({});
+    const { optIn, call, path, review, fake, ai } = await ready({});
     assert.equal(optIn.status, 400);
     const got = await (await call('GET', path)).json();
     assert.equal(got.ai, null);
     assert.ok(!('credits' in got));
     assert.deepEqual(await review(), { ignored: true });
     assert.deepEqual(fake.calls, []);
+    assert.equal(ai.calls.length, 0);
   });
 
   it('stops using a saved opt in once switched off', async () => {
@@ -433,20 +446,24 @@ describe('free AI credits', () => {
   });
 
   it('sends nothing for a project that has not asked for credits', async () => {
-    const { store, user, project, hook, fake } = await setup({}, on);
+    const ai = freeAi();
+    const { store, user, project, hook } = await setup({}, ai.aiCredits());
     await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
     assert.deepEqual(await (await hook('pull_request', pr())).json(), { ignored: true });
-    assert.deepEqual(fake.calls, []);
+    assert.equal(ai.calls.length, 0);
   });
 
-  it('reviews on fast quality within the free limits and counts one credit', async () => {
-    const { optIn, review, fake, used } = await ready();
+  it('reviews on the free model, never on Anthropic, and counts what it cost', async () => {
+    const { optIn, review, fake, ai, used, spent } = await ready();
     assert.deepEqual((await optIn.json()).ai, { quality: 'fast', keyHint: null, ownKey: false });
     assert.deepEqual(await review(), { review: 'queued' });
-    assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
-    assert.equal(fake.messages[0].body.max_tokens, 8000);
-    assert.match(fake.reviews[0]!.body.body, /on a free credit/);
+    assert.equal(ai.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
+    assert.equal(ai.calls[0]!.input.max_completion_tokens, 8000);
+    assert.equal(fake.messages.length, 0);
+    assert.match(fake.reviews[0]!.body.body, /basic quality, on a free credit/);
     assert.equal(await used(), 1);
+    // 10,000 input and 1,000 output tokens, rounded up.
+    assert.equal(await spent(), 92);
   });
 
   it('runs free credits at fast quality only', async () => {
@@ -454,111 +471,84 @@ describe('free AI credits', () => {
     assert.equal((await call('PUT', path, { quality: 'best' })).status, 400);
   });
 
-  it('does not take a credit for a change that is too big', async () => {
-    const { review, fake, used } = await ready(on, { diff: 'x'.repeat(100_001) });
-    await review();
-    assert.equal(fake.messages.length, 0);
-    assert.match(fake.reviews[0]!.body.body, /too big/);
-    assert.equal(await used(), 0);
-  });
-
-  it('counts the description towards the free size limit', async () => {
-    const { hook, settle, fake } = await ready();
-    const base = pr().pull_request;
-    await hook('pull_request', pr({ pull_request: { ...base, body: 'x'.repeat(100_000) } }));
-    await settle();
-    assert.equal(fake.messages.length, 0);
-    assert.match(fake.reviews[0]!.body.body, /too big/);
+  it('takes no credit for a change that is too big, counted in bytes', async () => {
+    for (const [body, sent] of [['漢'.repeat(30_000), 0], ['😀'.repeat(23_000), 0], ['漢'.repeat(29_000), 1]] as const) {
+      const { review, ai, used, fake } = await ready();
+      await review('opened', body);
+      assert.equal(ai.calls.length, sent);
+      assert.equal(await used(), sent);
+      if (sent) {
+        const [system, user] = ai.calls[0]!.input.messages;
+        assert.ok(Buffer.byteLength(system.content + user.content) <= 90_000);
+      } else assert.match(fake.reviews[0]!.body.body, /too big/);
+    }
   });
 
   it('stops at 100 a month, says so once per pull request and starts again next month', async () => {
-    const { review, use, fake, call, path } = await ready();
+    const { review, use, fake, ai, call, path } = await ready();
     await use(99);
     await review();
-    assert.equal(fake.messages.length, 1);
     await review('reopened');
     await review('synchronize');
-    assert.equal(fake.messages.length, 1);
+    assert.equal(ai.calls.length, 1);
     assert.equal(fake.reviews.length, 2);
-    assert.match(fake.reviews[1]!.body.body, /used up/);
+    assert.match(fake.reviews[1]!.body.body, /100 free AI credits/);
     assert.deepEqual((await (await call('GET', path)).json()).credits, { monthly: 100, used: 100, left: 0 });
 
     mock.timers.enable({ apis: ['Date'], now: nextMonth() });
     try {
       await review();
-      assert.equal(fake.messages.length, 2);
+      assert.equal(ai.calls.length, 2);
     } finally {
       mock.timers.reset();
     }
   });
 
-  it('stops quietly when everybody together reaches the cap', async () => {
-    const { review, use, fake } = await ready({ aiCredits: { apiKey: GOOD_KEY, monthlyCap: 2 } });
-    await use(2, 'somebody-else', 2);
+  it('stops at the daily cap and says so', async () => {
+    const free = freeAi();
+    const { review, fake, ai, used } = await ready(free.aiCredits(300), {}, free);
     await review();
-    assert.equal(fake.messages.length, 0);
-    assert.equal(fake.reviews.length, 0);
-  });
-
-  it('gives the credit back when the model call fails', async () => {
-    const { review, used, fake } = await ready({ aiCredits: { apiKey: 'sk-ant-api03-revoked-0123456789abcdef', monthlyCap: 5 } });
-    const errors = mock.method(console, 'error', () => {});
-    try {
-      await review();
-    } finally {
-      errors.mock.restore();
-    }
-    assert.equal(fake.reviews.length, 0);
-    assert.equal(await used(), 0);
-  });
-
-  async function quietly(work: () => Promise<unknown>) {
-    const errors = mock.method(console, 'error', () => {});
-    try {
-      await work();
-    } finally {
-      errors.mock.restore();
-    }
-  }
-
-  it('tries once and gives the credit back on an error answer', async () => {
-    const { review, used, fake } = await ready(on, { fail: 529 });
-    await quietly(review);
-    assert.equal(fake.messages.length, 1);
-    assert.equal(await used(), 0);
-  });
-
-  it('tries once and keeps the credit used when the connection drops', async () => {
-    const { review, used, fake } = await ready(on, { fail: 'drop' });
-    await quietly(review);
-    assert.equal(fake.messages.length, 1);
-    assert.equal(fake.messages[0].timeout, '22');
+    await review();
+    await review('synchronize');
+    assert.equal(ai.calls.length, 1);
+    assert.equal(fake.reviews.length, 2);
+    assert.match(fake.reviews[1]!.body.body, /Today's free AI is used up/);
     assert.equal(await used(), 1);
   });
 
-  it('keeps the credit used on a timeout and says so on the pull request', async () => {
-    const { review, used, fake } = await ready(on, { fail: 'timeout' });
+  it('gives the person their credit back when the call fails, and keeps the neurons', async () => {
+    const free = freeAi({ fail: 'error' });
+    const { review, used, fake, ai, spent } = await ready(undefined, {}, free);
+    await quietly(review);
+    assert.equal(ai.calls.length, 1);
+    assert.equal(fake.reviews.length, 0);
+    assert.equal(await used(), 0);
+    assert.ok((await spent()) >= 292);
+  });
+
+  it('stops a slow call, keeps the credit used and says so', async () => {
+    const free = freeAi({ fail: 'hang' });
+    const { review, used, fake } = await ready(free.aiCredits(8000, 5), {}, free);
     await review();
-    assert.equal(fake.messages.length, 1);
     assert.match(fake.reviews[0]!.body.body, /took too long/);
     assert.equal(await used(), 1);
   });
 
-  it('limits dense text by bytes, not characters', async () => {
-    for (const [body, sent] of [['漢'.repeat(30_000), 0], ['😀'.repeat(23_000), 0], ['漢'.repeat(29_000), 1]] as const) {
-      const { hook, settle, fake } = await ready();
-      await hook('pull_request', pr({ pull_request: { ...pr().pull_request, body } }));
+  it('drafts a patch on the free model and drops an answer that was cut off', async () => {
+    const reply = '```json\n' + JSON.stringify({ summary: 'Guard', files: [{ path: 'src/billing.ts', content: 'x\n' }] }) + '\n```';
+    for (const [finish, pulls] of [['stop', 1], ['length', 0]] as const) {
+      const free = freeAi({ reply, finish });
+      const { call, project, fake, settle, ai } = await ready(undefined, {}, free);
+      await call('POST', `/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+      await call('POST', `/api/projects/${project.id}/modules/billing/rollback`, {});
       await settle();
-      assert.equal(fake.messages.length, sent);
-      if (sent) {
-        const { system, messages } = fake.messages[0].body;
-        assert.ok(Buffer.byteLength(system + messages[0].content) <= 90_000);
-      }
+      assert.equal(ai.calls.length, 1);
+      assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, pulls);
     }
   });
 
   it('counts the note and file paths of a patch towards the limit', () => {
-    const free = { quality: 'fast' as const, apiKey: GOOD_KEY, freeFor: 'someone' };
+    const free = { quality: 'fast' as const, free: { ownerId: 'someone', model: workersAi({ run: async () => ({}) }) } };
     const input = { repo: 'acme/shop', module: 'billing', failed: '2.5.0', good: '2.4.0', note: 'n', diff: 'd', files: [{ path: 'a.ts', content: 'c' }] };
     assert.ok(patchFits(free, input));
     assert.ok(!patchFits(free, { ...input, note: '漢'.repeat(30_000) }));
@@ -566,10 +556,11 @@ describe('free AI credits', () => {
   });
 
   it('prefers the saved own key and takes no credit', async () => {
-    const { call, path, review, fake, used } = await ready();
+    const { call, path, review, fake, ai, used } = await ready();
     await call('PUT', path, { quality: 'balanced', apiKey: GOOD_KEY });
     await review();
     assert.equal(fake.messages[0].body.model, 'claude-sonnet-5-5');
+    assert.equal(ai.calls.length, 0);
     assert.equal(await used(), 0);
   });
 });

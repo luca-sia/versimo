@@ -135,12 +135,14 @@ export interface Store {
   /** The AI setting and owner of a project the GitHub webhook found by its repository. Null when it has none. */
   aiForProject(projectId: string): Promise<(AiStored & { ownerId: string }) | null>;
   /**
-   * Takes one free credit, in one step: false when the person has used `perPerson` this month
-   * or everybody together has used `cap`.
+   * Takes one free credit and reserves `units` of the day's cap, in one step: false when the person has
+   * used `perPerson` this month or the reservation would pass `dayCap`.
    */
-  takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean>;
-  /** Gives back a credit whose call failed. */
+  takeAiCredit(ownerId: string, month: string, perPerson: number, day: string, units: number, dayCap: number): Promise<boolean>;
+  /** Gives back a person's credit whose call failed. */
   returnAiCredit(ownerId: string, month: string): Promise<void>;
+  /** Corrects the day's count by `change` once a call's real cost is known. */
+  settleAiUnits(day: string, change: number): Promise<void>;
   listAiCredits(ownerId: string): Promise<AiCreditMonth[]>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
   hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null>;

@@ -1,9 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 
+import type { FreeAnswer, FreeModel } from './free-ai.js';
+
 /**
  * AI review and patch drafts (V5), on the customer's own Anthropic key or on free
  * basic credits. With their own key the person picks the quality, Anthropic bills
- * that key and no credits are used. Free credits run at fast quality only.
+ * that key and no credits are used. Free credits run on a basic model, not on Claude.
  */
 export const QUALITIES = {
   fast: { model: 'claude-haiku-5-5', effort: 'low', credits: 1 },
@@ -20,23 +22,24 @@ const BASE_URL = 'https://api.anthropic.com';
 /** About 100k tokens. A bigger diff gets a short note instead of a review, so nothing is cut silently. */
 export const MAX_DIFF_CHARS = 400_000;
 
-/** The free plan: this many fast calls per person per calendar month. */
+/** The free plan: this many basic calls per person per calendar month. */
 export const FREE_CREDITS_PER_MONTH = 100;
 /**
- * Limits of one free call, which bound what it can cost and how long it runs. The input is counted
- * in UTF-8 bytes because a token is at least one byte, so this keeps it under 100,000 tokens.
+ * Limits of one free call, which bound what it can cost. The input is counted in UTF-8 bytes
+ * because a token is at least one byte, so this also bounds the input tokens.
  */
 export const FREE_MAX_INPUT_BYTES = 90_000;
 export const FREE_MAX_TOKENS = 8000;
-/** Ends inside the 30 seconds a Worker has for work after its answer. */
-export const FREE_TIMEOUT_MS = 22_000;
+/** Tokens the model adds around the prompt, counted when a call's cost is reserved. */
+const TEMPLATE_TOKENS = 200;
 
-export interface AiLink {
-  quality: Quality;
-  apiKey: string;
-  /** Set when the call runs on a free credit: whose it is. */
-  freeFor?: string;
-}
+/** A call on the customer's own key, or a free one for the person named. */
+export type AiLink =
+  | { quality: Quality; apiKey: string; free?: undefined }
+  | { quality: 'fast'; free: { ownerId: string; model: FreeModel } };
+
+/** Told what a free call cost, when the provider says. */
+export type Spent = (units: number) => void;
 
 export interface ReviewInput {
   repo: string;
@@ -67,33 +70,36 @@ export async function checkAnthropicKey(apiKey: string, doFetch: typeof fetch): 
 
 const bytes = (text: string): number => new TextEncoder().encode(text).byteLength;
 
-/** A free call is tried once, so no call is paid for without being counted. */
-const messagesClient = (link: AiLink, doFetch: typeof fetch) =>
-  new Anthropic({
-    apiKey: link.apiKey,
-    baseURL: BASE_URL,
-    fetch: doFetch,
-    ...(link.freeFor ? { maxRetries: 0, timeout: FREE_TIMEOUT_MS } : {}),
-  });
+async function askFree(model: FreeModel, system: string, prompt: string, spent?: Spent): Promise<FreeAnswer> {
+  const answer = await model.run({ system, prompt, maxTokens: FREE_MAX_TOKENS });
+  if (answer.inputTokens !== undefined && answer.outputTokens !== undefined) spent?.(model.units(answer.inputTokens, answer.outputTokens));
+  return answer;
+}
 
-/** True when Anthropic answered with an error status, so the call was not billed. */
-export const notBilled = (error: unknown): boolean => error instanceof Anthropic.APIError && typeof error.status === 'number';
-export const timedOut = (error: unknown): boolean => error instanceof Anthropic.APIConnectionTimeoutError;
+/** The most a free call with this much text can cost. */
+const mostUnits = (model: FreeModel, text: string): number => model.units(bytes(text) + TEMPLATE_TOKENS, FREE_MAX_TOKENS);
 
 const reviewPrompt = ({ repo, title, body, diff }: ReviewInput): string =>
   `Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
 
 export const reviewFits = (link: AiLink, input: ReviewInput): boolean =>
-  link.freeFor ? bytes(SYSTEM + reviewPrompt(input)) <= FREE_MAX_INPUT_BYTES : input.diff.length <= MAX_DIFF_CHARS;
+  link.free ? bytes(SYSTEM + reviewPrompt(input)) <= FREE_MAX_INPUT_BYTES : input.diff.length <= MAX_DIFF_CHARS;
 
-export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch): Promise<ReviewResult> {
+/** What to reserve from the daily cap before a free review. */
+export const reviewUnits = (model: FreeModel, input: ReviewInput): number => mostUnits(model, SYSTEM + reviewPrompt(input));
+
+export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch, spent?: Spent): Promise<ReviewResult> {
   if (!reviewFits(link, input)) return { kind: 'too-big' };
-  const q = QUALITIES[link.quality];
-  const client = messagesClient(link, doFetch);
   const prompt = reviewPrompt(input);
+  if (link.free) {
+    const answer = await askFree(link.free.model, SYSTEM, prompt, spent);
+    return answer.text ? { kind: 'review', text: answer.text, model: 'free' } : { kind: 'refused' };
+  }
+  const q = QUALITIES[link.quality];
+  const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
   const message = await client.beta.messages.create({
     model: q.model,
-    max_tokens: link.freeFor ? FREE_MAX_TOKENS : 16000,
+    max_tokens: 16000,
     system: SYSTEM,
     output_config: { effort: q.effort },
     // Sonnet and Opus can hand a declined request to another model in the same call.
@@ -110,21 +116,25 @@ export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetc
 
 /** The comment Versimo posts on the pull request. */
 export function reviewComment(result: ReviewResult, link: AiLink): string {
-  const footer = `\n\n<sub>Versimo AI review, ${link.quality} quality, ${paidBy(link)}.</sub>`;
+  const footer = `\n\n<sub>Versimo AI review, ${qualityName(link)} quality, ${paidBy(link)}.</sub>`;
   if (result.kind === 'too-big') {
-    const over = link.freeFor
+    const over = link.free
       ? `${FREE_MAX_INPUT_BYTES.toLocaleString('en-GB')} bytes of text`
       : `${MAX_DIFF_CHARS.toLocaleString('en-GB')} characters of diff`;
-    const or = link.freeFor ? 'add your own Anthropic API key' : 'ask for a human review';
+    const or = link.free ? 'add your own Anthropic API key' : 'ask for a human review';
     return `This change is too big for one AI review (over ${over}). Split it, or ${or}.${footer}`;
   }
   if (result.kind === 'refused') return `The AI review could not be written for this change.${footer}`;
   return `${result.text}${footer}`;
 }
 
-export const paidBy = (link: AiLink): string => (link.freeFor ? 'on a free credit' : 'on your own Anthropic key');
+export const paidBy = (link: AiLink): string => (link.free ? 'on a free credit' : 'on your own Anthropic key');
+export const qualityName = (link: AiLink): string => (link.free ? 'basic' : link.quality);
 
-export const TOO_SLOW = 'The AI took too long on a free credit and was stopped. The credit is used. Add your own Anthropic API key for longer changes.';
+export const TOO_SLOW = 'The free AI took too long and was stopped. The credit is used. Add your own Anthropic API key for longer changes.';
+
+export const NONE_TODAY =
+  "Today's free AI is used up. Everyone on the free plan shares it and it starts again at midnight UTC. Add your own Anthropic API key to carry on now.";
 
 export const NO_CREDITS = `The ${FREE_CREDITS_PER_MONTH} free AI credits for this month are used up. Add your own Anthropic API key in Versimo to carry on.`;
 
@@ -191,27 +201,40 @@ const patchPrompt = (input: PatchInput): string => {
   return `Repository: ${input.repo}\nModule: ${input.module}\nFailed version: ${input.failed}\nRolled back to: ${input.good}\nWhat went wrong: ${input.note}\n\nDiff from ${input.good} to ${input.failed}:\n${input.diff}\n\nChanged files at ${input.failed}:\n${files}`;
 };
 
+/** The free model is told the shape in words, then held to it by the same checks. */
+const freePatchSystem = (): string => `${PATCH_SYSTEM}\n\nAnswer with only JSON that matches this schema:\n${JSON.stringify(PATCH_SCHEMA)}`;
+
 export const patchFits = (link: AiLink, input: PatchInput): boolean =>
-  link.freeFor
-    ? bytes(PATCH_SYSTEM + JSON.stringify(PATCH_SCHEMA) + patchPrompt(input)) <= FREE_MAX_INPUT_BYTES
+  link.free
+    ? bytes(freePatchSystem() + patchPrompt(input)) <= FREE_MAX_INPUT_BYTES
     : input.diff.length + input.files.reduce((n, f) => n + f.content.length, 0) <= MAX_PATCH_INPUT_CHARS;
 
-export async function draftPatch(link: AiLink, input: PatchInput, doFetch: typeof fetch): Promise<PatchResult> {
+export const patchUnits = (model: FreeModel, input: PatchInput): number => mostUnits(model, freePatchSystem() + patchPrompt(input));
+
+export async function draftPatch(link: AiLink, input: PatchInput, doFetch: typeof fetch, spent?: Spent): Promise<PatchResult> {
   if (!patchFits(link, input)) return { kind: 'too-big' };
-  const q = QUALITIES[link.quality];
-  const client = messagesClient(link, doFetch);
   const prompt = patchPrompt(input);
-  const message = await client.beta.messages.create({
-    model: q.model,
-    max_tokens: link.freeFor ? FREE_MAX_TOKENS : 16000,
-    system: PATCH_SYSTEM,
-    output_config: { effort: q.effort, format: { type: 'json_schema', schema: PATCH_SCHEMA } },
-    ...(link.quality === 'fast' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
-    messages: [{ role: 'user', content: prompt }],
-  });
-  if (message.stop_reason === 'refusal') return { kind: 'refused' };
-  if (message.stop_reason === 'max_tokens') return { kind: 'none', reason: 'The fix was too long for one patch.' };
-  const text = message.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  const tooLong = { kind: 'none', reason: 'The fix was too long for one patch.' } as const;
+  let text: string;
+  if (link.free) {
+    const answer = await askFree(link.free.model, freePatchSystem(), prompt, spent);
+    if (answer.cutOff) return tooLong;
+    text = answer.text.replace(/^```(?:json)?\s*|\s*```$/g, '');
+  } else {
+    const q = QUALITIES[link.quality];
+    const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
+    const message = await client.beta.messages.create({
+      model: q.model,
+      max_tokens: 16000,
+      system: PATCH_SYSTEM,
+      output_config: { effort: q.effort, format: { type: 'json_schema', schema: PATCH_SCHEMA } },
+      ...(link.quality === 'fast' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
+      messages: [{ role: 'user', content: prompt }],
+    });
+    if (message.stop_reason === 'refusal') return { kind: 'refused' };
+    if (message.stop_reason === 'max_tokens') return tooLong;
+    text = message.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  }
   let parsed: { summary?: unknown; files?: unknown };
   try {
     parsed = JSON.parse(text);

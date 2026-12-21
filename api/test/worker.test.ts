@@ -34,11 +34,13 @@ describe('worker', () => {
 });
 
 describe('free AI credits setting', () => {
-  it('needs both a key and a whole number cap', () => {
+  const AI = { run: async () => ({}) };
+  it('needs both the binding and a whole number cap, and never passes the free daily amount', () => {
     assert.equal(aiCreditsFrom({}), undefined);
-    assert.equal(aiCreditsFrom({ AI_CREDITS_KEY: 'k' }), undefined);
-    assert.equal(aiCreditsFrom({ AI_CREDITS_MONTHLY_CAP: '10' }), undefined);
-    for (const cap of ['0', '-1', '1.5', 'many']) assert.equal(aiCreditsFrom({ AI_CREDITS_KEY: 'k', AI_CREDITS_MONTHLY_CAP: cap }), undefined);
-    assert.deepEqual(aiCreditsFrom({ AI_CREDITS_KEY: 'k', AI_CREDITS_MONTHLY_CAP: '2000' }), { apiKey: 'k', monthlyCap: 2000 });
+    assert.equal(aiCreditsFrom({ AI }), undefined);
+    assert.equal(aiCreditsFrom({ AI_CREDITS_DAILY_NEURONS: '10' }), undefined);
+    for (const cap of ['0', '-1', '1.5', 'many']) assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: cap }), undefined);
+    assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000' })!.dailyCap, 8000);
+    assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '50000' })!.dailyCap, 10_000);
   });
 });

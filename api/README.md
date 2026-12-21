@@ -142,14 +142,16 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Free AI credits
 
-Off unless the Worker has both the secret `AI_CREDITS_KEY` (an Anthropic key Lucasia pays for) and `AI_CREDITS_MONTHLY_CAP` (the most credits everybody together may use in a month). Migration `0013_ai_credits.sql` must run first.
+Off unless the Worker has both the Workers AI binding `AI` and the var `AI_CREDITS_DAILY_NEURONS` (see `wrangler.jsonc`). Migration `0013_ai_credits.sql` must run first. No key is needed.
 
-- Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on Claude Haiku 5.5 at low effort.
-- A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. Nothing is sent to Anthropic for a project that has not asked. A saved own key always wins.
-- A free call sends at most 90,000 bytes of prompt, which is under 100,000 tokens in any language, and writes at most 8,000 tokens, so it costs at most about 0.015 US dollars at Haiku 5.5 prices. The cap times that is the most a month can cost.
-- A free call is tried once. Its credit comes back only when Anthropic answers with an error. A change too big to send takes none.
-- A free call is stopped after 22 seconds, inside the 30 seconds a Worker has after its answer. The credit stays used and the pull request gets a note. A call that drops, or that the Worker cuts off, also keeps its credit used, because Anthropic may bill it.
-- When a person's 100 are used up, a new pull request gets a note to add a key. When the overall cap is reached, nothing is posted.
+- Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on a basic model (GLM 4.7 Flash on Cloudflare Workers AI), not on Claude. Cloudflare does not train on the prompts or keep them.
+- A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. No code is sent to the free model for a project that has not asked. A saved own key always wins.
+- Everyone on the free plan shares a daily cap in neurons, never above the 10,000 a day that Cloudflare gives free. A call first reserves the most it could cost, then settles to what it did cost. About 80 ordinary reviews fit in 8,000 neurons (an estimate), and about 10 at the size limit.
+- A free call sends at most 90,000 bytes of prompt and asks for at most 8,000 tokens. A change too big to send takes no credit.
+- A call that fails gives the person's credit back. Its neurons stay counted, because Cloudflare may have used them.
+- A free call is stopped after 22 seconds, inside the 30 seconds a Worker has after its answer. The credit stays used and the pull request gets a note.
+- When a person's 100 are used up, or the day's cap is reached, a new pull request gets a note that says which.
+- Another provider only has to fit `FreeModel` in `src/free-ai.ts`.
 
 ## Keys in the KMS
 
@@ -163,7 +165,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_months` (the total per month).
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_days` (what free calls cost each day).
 
 ## Tests
 

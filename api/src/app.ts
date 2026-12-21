@@ -29,17 +29,21 @@ import {
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
   NO_CREDITS,
-  notBilled,
+  NONE_TODAY,
   paidBy,
   patchFits,
+  patchUnits,
+  qualityName,
   QUALITIES,
   reviewComment,
   reviewFits,
   reviewPullRequest,
-  timedOut,
+  reviewUnits,
   TOO_SLOW,
   type AiLink,
+  type Spent,
 } from './ai.js';
+import { FREE_NEURONS_PER_DAY, FreeTimeout, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
@@ -68,8 +72,8 @@ export interface Config {
   github?: GithubConfig;
   /** The KMS that seals customer keys. Without it they are sealed with SESSION_SECRET (v1). */
   kms?: Kms;
-  /** Free AI credits on Lucasia's own Anthropic key, at most `monthlyCap` calls a month in all. Without it there are none. */
-  aiCredits?: { apiKey: string; monthlyCap: number };
+  /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
+  aiCredits?: { model: FreeModel; dailyCap: number };
 }
 
 export interface Deps {
@@ -138,9 +142,9 @@ const AI_PURPOSE = 'anthropic-key';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 /** A push to an open pull request does not repeat the note that the credits are used up. */
 const CREDIT_NOTE_ACTIONS = new Set(['opened', 'reopened', 'ready_for_review']);
-const NO_CREDITS_NOW = 'Free AI credits are not available right now. Add your own Anthropic API key, or try next month.';
 /** The first day of this calendar month, UTC. */
 const thisMonth = () => `${new Date().toISOString().slice(0, 7)}-01`;
+const today = () => new Date().toISOString().slice(0, 10);
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
@@ -1006,28 +1010,40 @@ export function createApp(deps: Deps) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
         if (apiKey) return { quality: stored.quality, apiKey };
       } else if (config.aiCredits) {
-        free ??= { quality: 'fast', apiKey: config.aiCredits.apiKey, freeFor: stored.ownerId };
+        free ??= { quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } };
       }
     }
     return free;
   }
 
   /**
-   * Makes one model call. A free call takes a credit first and gives it back only when Anthropic
-   * answered with an error. With none left, or on a timeout, it returns why instead of a result.
+   * Makes one model call. A free call first takes a credit and reserves the most it can cost from today's
+   * cap, then settles to what it did cost. A failed call gives the credit back and keeps the reservation.
+   * With none left, or on a timeout, it returns why instead of a result.
    */
-  async function onCredit<T>(link: AiLink, call: () => Promise<T>): Promise<{ result: T } | { used: boolean } | { slow: true }> {
-    if (!link.freeFor || !config.aiCredits) return { result: await call() };
+  async function onCredit<T>(
+    link: AiLink,
+    units: (model: FreeModel) => number,
+    call: (spent?: Spent) => Promise<T>,
+  ): Promise<{ result: T } | { used: boolean } | { slow: true }> {
+    if (!link.free || !config.aiCredits) return { result: await call() };
+    const { ownerId, model } = link.free;
     const month = thisMonth();
-    if (!(await store.takeAiCredit(link.freeFor, month, FREE_CREDITS_PER_MONTH, config.aiCredits.monthlyCap))) {
-      return { used: (await creditsOf(link.freeFor))?.left === 0 };
+    const day = today();
+    const reserved = units(model);
+    const cap = Math.min(config.aiCredits.dailyCap, FREE_NEURONS_PER_DAY);
+    if (!(await store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, reserved, cap))) {
+      return { used: (await creditsOf(ownerId))?.left === 0 };
     }
+    let cost = reserved;
     try {
-      return { result: await call() };
+      return { result: await call((n) => (cost = n)) };
     } catch (error) {
-      if (timedOut(error)) return { slow: true };
-      if (notBilled(error)) await store.returnAiCredit(link.freeFor, month);
+      if (error instanceof FreeTimeout) return { slow: true };
+      await store.returnAiCredit(ownerId, month);
       throw error;
+    } finally {
+      if (cost !== reserved) await store.settleAiUnits(day, cost - reserved);
     }
   }
 
@@ -1039,11 +1055,14 @@ export function createApp(deps: Deps) {
     const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
     const input = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff };
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
-    const call = await onCredit(link, () => reviewPullRequest(link, input, doFetch));
+    const call = await onCredit(
+      link,
+      (model) => reviewUnits(model, input),
+      (spent) => reviewPullRequest(link, input, doFetch, spent),
+    );
     if ('result' in call) return post(reviewComment(call.result, link));
     if ('slow' in call) return post(TOO_SLOW);
-    // Only the person's own limit is posted on their pull request, never the overall cap.
-    if (call.used && CREDIT_NOTE_ACTIONS.has(action)) return post(NO_CREDITS);
+    if (CREDIT_NOTE_ACTIONS.has(action)) return post(call.used ? NO_CREDITS : NONE_TODAY);
   }
 
   /**
@@ -1074,9 +1093,13 @@ export function createApp(deps: Deps) {
     );
     const input = { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources };
     if (!patchFits(job.link, input)) return { kind: 'too-big' };
-    const call = await onCredit(job.link, () => draftPatch(job.link, input, doFetch));
+    const call = await onCredit(
+      job.link,
+      (model) => patchUnits(model, input),
+      (spent) => draftPatch(job.link, input, doFetch, spent),
+    );
     if ('slow' in call) return { kind: 'none', reason: TOO_SLOW };
-    if (!('result' in call)) return { kind: 'none', reason: call.used ? NO_CREDITS : NO_CREDITS_NOW };
+    if (!('result' in call)) return { kind: 'none', reason: call.used ? NO_CREDITS : NONE_TODAY };
     const { result } = call;
     if (result.kind !== 'patch') return result;
     const version = nextPatch(job.failed);
@@ -1092,7 +1115,7 @@ export function createApp(deps: Deps) {
         '',
         `Changed: ${result.files.map((f) => `\`${f.path}\``).join(', ')}`,
         '',
-        `<sub>Versimo AI patch draft, ${job.link.quality} quality, ${paidBy(job.link)}.</sub>`,
+        `<sub>Versimo AI patch draft, ${qualityName(job.link)} quality, ${paidBy(job.link)}.</sub>`,
       ].join('\n'),
       files: result.files,
     });

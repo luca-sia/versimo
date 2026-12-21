@@ -40,20 +40,24 @@ function contract(name: string, make: () => Promise<Store>) {
       const store = await make();
       const a = await store.upsertUser(identity('credits-a'));
       const b = await store.upsertUser(identity('credits-b'));
-      const today = new Date();
+      const now = new Date();
       // Next month, which starts with nothing used.
-      const month = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
-      const first = await Promise.all(Array.from({ length: 5 }, () => store.takeAiCredit(a.id, month, 3, 4)));
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+      const take = (owner: string, units = 10) => store.takeAiCredit(owner, month, 3, month, units, 40);
+      const first = await Promise.all(Array.from({ length: 5 }, () => take(a.id)));
       assert.equal(first.filter(Boolean).length, 3);
-      assert.equal(await store.takeAiCredit(b.id, month, 3, 4), true);
-      assert.equal(await store.takeAiCredit(b.id, month, 3, 4), false);
+      assert.equal(await take(b.id), true);
+      assert.equal(await take(b.id, 1), false);
+      // A settled call frees what it did not use, and a returned credit frees the person only.
+      await store.settleAiUnits(month, -5);
       await store.returnAiCredit(a.id, month);
-      assert.equal(await store.takeAiCredit(b.id, month, 3, 4), true);
-      assert.deepEqual(await store.listAiCredits(a.id), [{ month, used: 2 }]);
+      assert.equal(await take(a.id, 6), false);
+      assert.equal(await take(a.id, 5), true);
+      assert.deepEqual(await store.listAiCredits(a.id), [{ month, used: 3 }]);
       await store.eraseUser(a.id);
       assert.deepEqual(await store.listAiCredits(a.id), []);
-      // The overall count stays.
-      assert.equal(await store.takeAiCredit(b.id, month, 3, 4), false);
+      // The day's count stays.
+      assert.equal(await take(b.id, 1), false);
     });
 
     it('keeps one user per issuer and subject', async () => {
@@ -466,7 +470,7 @@ if (url) {
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists ai_credits, ai_credit_months, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists ai_credits, ai_credit_days, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
