@@ -44,6 +44,7 @@ import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from '.
 import { seal, unseal, type Kms } from './seal.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
+import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -125,6 +126,7 @@ const GITHUB_STATE_TTL = 15 * 60;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
+const SLACK_PURPOSE = 'slack-webhook';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
@@ -485,6 +487,7 @@ export function createApp(deps: Deps) {
         // The sealed keys and key hashes stay out of the file: a person's own export is not a way to read them.
         posthog: posthog && { region: posthog.region, projectId: posthog.projectId },
         ai: ai && { quality: ai.quality },
+        slack: (await store.getSlack(user.id, p.id)) !== null,
         keys: {
           read: (await store.hasKey(user.id, p.id, 'read')) === true,
           deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
@@ -554,6 +557,7 @@ export function createApp(deps: Deps) {
           throw new HttpError(404, 'Not found');
       }
     };
+    let released: AuditEntry[] = [];
     const updated = await store.updateModule(
       projectId,
       module,
@@ -567,12 +571,14 @@ export function createApp(deps: Deps) {
           to: h.to,
           by: h.by ?? null,
         }));
+        released = entries.filter((e) => e.action === 'promote' || e.action === 'rollback');
         return { record: fromRecord(next), entries };
       },
       actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
     await purgeRecords(projectId, [module]);
+    await alertSlack(s.uid, projectId, released);
     tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
@@ -588,6 +594,58 @@ export function createApp(deps: Deps) {
       }
     }
     return json({ module: updated, posthog });
+  }
+
+  /** Posts releases and rollbacks to the project's Slack. A failure is logged and never undoes the change. */
+  async function alertSlack(uid: string, projectId: string, entries: AuditEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const failed = (error: unknown) => logFailure('slack_alert', error);
+    try {
+      // Read before answering, while the database is open. Only the POSTs run after.
+      const sealed = await store.getSlack(uid, projectId);
+      if (!sealed) return;
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      if (!url) throw new Error('slack-unreadable');
+      const name = (await store.getProject(uid, projectId))?.name ?? '';
+      const work = (async () => {
+        for (const e of entries) {
+          const did = e.action === 'promote' ? 'promoted' : 'rolled back';
+          const text = `Versimo: ${name} / ${e.module} ${did} from ${e.from} to ${e.to} by ${e.by ?? 'unknown'}.`;
+          await postSlack(url, slackText(text), doFetch);
+        }
+      })().catch(failed);
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  async function slackProject(s: Session, projectId: string, projectTitle: string, request: Request): Promise<Response> {
+    const method = request.method;
+    const answer = (url: string) => json({ slack: { hint: url.slice(-4) } });
+    if (method === 'DELETE') {
+      await store.setSlack(s.uid, projectId, null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET') {
+      const sealed = await store.getSlack(s.uid, projectId);
+      if (!sealed) return json({ slack: null });
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      return url ? answer(url) : json({ slack: null, error: 'The saved webhook can no longer be read. Add it again.' });
+    }
+    if (method === 'PUT') {
+      const url = (await body(request)).webhookUrl;
+      if (!isSlackWebhook(url)) throw new HttpError(400, 'webhookUrl must be a Slack incoming webhook (https://hooks.slack.com/services/...)');
+      try {
+        await postSlack(url, slackText(`Versimo: alerts for ${projectTitle} will arrive here.`), doFetch);
+      } catch {
+        throw new HttpError(400, 'Slack did not accept a message on that webhook.');
+      }
+      await store.setSlack(s.uid, projectId, await seal(url, config.sessionSecret, SLACK_PURPOSE, config.kms));
+      return answer(url);
+    }
+    throw new HttpError(405, 'Method not allowed');
   }
 
   /** The project's PostHog with its key opened, 'off' when not connected, null when the key cannot be opened. */
@@ -1255,6 +1313,7 @@ export function createApp(deps: Deps) {
     if (sub === 'github' && !moduleName) return githubProject(s, p.id, request);
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
+    if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
