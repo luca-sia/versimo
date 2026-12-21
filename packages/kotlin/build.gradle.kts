@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.versimo"
-version = "0.3.0"
+version = "0.5.0"
 
 repositories {
     mavenCentral()
@@ -42,6 +42,18 @@ publishing {
         create<MavenPublication>("maven") {
             artifactId = "versimo"
             from(components["java"])
+        }
+    }
+    // GitHub Packages takes the release workflow's own token. Maven Central needs a signing key
+    // and a Central Portal account, which are not set up yet.
+    repositories {
+        maven {
+            name = "GitHubPackages"
+            url = uri("https://maven.pkg.github.com/luca-sia/versimo")
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                password = System.getenv("GITHUB_TOKEN")
+            }
         }
     }
 }

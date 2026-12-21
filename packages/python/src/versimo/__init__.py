@@ -14,7 +14,7 @@ from .transitions import draft_next, promote, rollback, set_rollout
 from .types import ModuleRecord, Resolution, RolloutSource
 from .validate import ValidationResult, validate_record
 
-__version__ = "0.3.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "Client",

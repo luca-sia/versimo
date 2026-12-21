@@ -6,7 +6,7 @@ Versimo is a release model with no staging. See the [main README](../../README.m
 
 ## Install
 
-The library is not on Maven Central or JitPack yet. Build it from source and publish it to your local Maven repository:
+Each GitHub release publishes the library to GitHub Packages (`https://maven.pkg.github.com/luca-sia/versimo`, group `dev.versimo`), which needs a GitHub token to read. It is not on Maven Central yet. To use a checkout instead, publish it to your local Maven repository:
 
 ```sh
 cd packages/kotlin
@@ -17,7 +17,7 @@ Then add it to your project:
 
 ```kotlin
 repositories { mavenLocal() }
-dependencies { implementation("dev.versimo:versimo:0.3.0") }
+dependencies { implementation("dev.versimo:versimo:0.5.0") }
 ```
 
 ## Quick start

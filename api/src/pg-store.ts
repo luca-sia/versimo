@@ -5,6 +5,9 @@ import type {
   AiCreditMonth,
   AiStored,
   ArchiveRequest,
+  ArchiveRequestCursor,
+  ArchivedHistoryEntry,
+  ArchivedHistoryRef,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -12,6 +15,7 @@ import type {
   KeyKind,
   KeyOwner,
   NewArchiveRequest,
+  OpenArchiveRequest,
   PosthogStored,
   Project,
   StaleSlot,
@@ -42,6 +46,8 @@ const toModule = (r: postgres.Row): StoredModule => ({
   rollout: r.rollout,
   healthy: r.healthy,
   updatedAt: iso(r.updated_at),
+  neverStale: r.never_stale === true,
+  neverStaleReason: r.never_stale_reason ?? null,
 });
 
 const toEntry = (r: postgres.Row): HistoryEntry => ({
@@ -65,6 +71,20 @@ const toArchiveRequest = (r: postgres.Row): ArchiveRequest => ({
   dueAt: iso(r.due_at),
   status: r.status,
 });
+
+const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
+  id: String(r.id),
+  module: r.module,
+  at: iso(r.at),
+  action: r.action,
+  from: r.from_version,
+  to: r.to_version,
+  byUser: r.by_user,
+  actor: r.actor_kind,
+  client: r.actor_client,
+});
+
+const ARCHIVE_LOCK_KEY = 760_402_685;
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
@@ -92,6 +112,11 @@ export class PgStore implements Store {
       insert into projects (owner_id, name) values (${ownerId}, ${name})
       returning id, name, created_at, updated_at`;
     return toProject(row!);
+  }
+
+  async listProjectIds(): Promise<string[]> {
+    const rows = await this.sql`select id from projects order by created_at, id`;
+    return rows.map((r) => String(r.id));
   }
 
   async getProject(ownerId: string, projectId: string): Promise<Project | null> {
@@ -170,16 +195,16 @@ export class PgStore implements Store {
     return row ? { ownerId: row.owner_id, quality: row.ai_quality, sealedKey: row.ai_key } : null;
   }
 
-  async takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean> {
-    if (perPerson < 1 || cap < 1) return false;
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, day: string, units: number, dayCap: number): Promise<boolean> {
+    if (perPerson < 1 || units > dayCap) return false;
     const none = new Error('no credit left');
     try {
       await this.sql.begin(async (tx) => {
-        // The row lock on the month makes calls queue here, so neither limit can be passed.
+        // The row lock on the day makes calls queue here, so neither limit can be passed.
         const total = await tx`
-          insert into ai_credit_months as t (month, used) values (${month}, 1)
-          on conflict (month) do update set used = t.used + 1 where t.used < ${cap}
-          returning used`;
+          insert into ai_credit_days as t (day, units) values (${day}, ${units})
+          on conflict (day) do update set units = t.units + ${units} where t.units + ${units} <= ${dayCap}
+          returning units`;
         if (total.length === 0) throw none;
         const own = await tx`
           insert into ai_credits as c (owner_id, month, used) values (${ownerId}, ${month}, 1)
@@ -195,10 +220,11 @@ export class PgStore implements Store {
   }
 
   async returnAiCredit(ownerId: string, month: string): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      await tx`update ai_credit_months set used = used - 1 where month = ${month} and used > 0`;
-      await tx`update ai_credits set used = used - 1 where owner_id = ${ownerId} and month = ${month} and used > 0`;
-    });
+    await this.sql`update ai_credits set used = used - 1 where owner_id = ${ownerId} and month = ${month} and used > 0`;
+  }
+
+  async settleAiUnits(day: string, change: number): Promise<void> {
+    await this.sql`update ai_credit_days set units = greatest(units + ${change}, 0) where day = ${day}`;
   }
 
   async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {
@@ -223,6 +249,21 @@ export class PgStore implements Store {
     return rows.length;
   }
 
+  async getSlack(ownerId: string, projectId: string): Promise<string | null> {
+    const [row] = await this.sql`
+      select slack_webhook from projects
+      where id = ${projectId} and owner_id = ${ownerId} and slack_webhook is not null`;
+    return row ? row.slack_webhook : null;
+  }
+
+  async setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set slack_webhook = ${sealedUrl}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
+  }
+
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {
     const [row] = await this.sql`
       select ${this.sql(KEY_COLUMN[kind])} is not null as has_key from projects
@@ -245,7 +286,7 @@ export class PgStore implements Store {
 
   async listModules(projectId: string): Promise<StoredModule[]> {
     const rows = await this.sql`
-      select module, last, current, next, rollout, healthy, updated_at from modules
+      select module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason from modules
       where project_id = ${projectId} order by module`;
     return rows.map(toModule);
   }
@@ -253,8 +294,8 @@ export class PgStore implements Store {
   async createModule(projectId: string, m: StoredModule, entry: AuditEntry, actor: Actor): Promise<boolean> {
     return this.sql.begin(async (tx) => {
       const rows = await tx`
-        insert into modules (project_id, module, last, current, next, rollout, healthy, updated_at)
-        values (${projectId}, ${m.module}, ${m.last}, ${m.current}, ${m.next}, ${m.rollout}, ${m.healthy}, ${m.updatedAt})
+        insert into modules (project_id, module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason)
+        values (${projectId}, ${m.module}, ${m.last}, ${m.current}, ${m.next}, ${m.rollout}, ${m.healthy}, ${m.updatedAt}, ${m.neverStale}, ${m.neverStaleReason})
         on conflict do nothing
         returning module`;
       if (rows.length === 0) return false;
@@ -272,14 +313,15 @@ export class PgStore implements Store {
   ): Promise<StoredModule | null> {
     return this.sql.begin(async (tx) => {
       const [row] = await tx`
-        select module, last, current, next, rollout, healthy, updated_at from modules
+        select module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason from modules
         where project_id = ${projectId} and module = ${module}
         for update`;
       if (!row) return null;
       const { record: m, entries } = change(toModule(row));
       await tx`
         update modules set last = ${m.last}, current = ${m.current}, next = ${m.next},
-          rollout = ${m.rollout}, healthy = ${m.healthy}, updated_at = ${m.updatedAt}
+          rollout = ${m.rollout}, healthy = ${m.healthy}, updated_at = ${m.updatedAt},
+          never_stale = ${m.neverStale}, never_stale_reason = ${m.neverStaleReason}
         where project_id = ${projectId} and module = ${module}`;
       await insertEntries(tx, projectId, entries, actor);
       await touch(tx, projectId);
@@ -309,11 +351,66 @@ export class PgStore implements Store {
     return rows.map(toEntry);
   }
 
+  async listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]> {
+    const rows = await this.sql`
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      where project_id = ${projectId} and at < ${before}::timestamptz
+      order by at, id limit ${limit}`;
+    return rows.map(toArchivedEntry);
+  }
+
+  async listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]> {
+    const next = new Date(Date.parse(`${toDay}T00:00:00.000Z`) + 86_400_000).toISOString();
+    const rows = await this.sql`
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      where project_id = ${projectId} and at >= ${`${fromDay}T00:00:00.000Z`}::timestamptz and at < ${next}::timestamptz
+      order by at, id`;
+    return rows.map(toArchivedEntry);
+  }
+
+  async deleteHistory(projectId: string, ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    if (!ids.every((id) => /^[0-9]+$/.test(id))) throw new Error('history ids must be digits');
+    const rows = await this.sql.unsafe(`delete from history where project_id = $1 and id in (${ids.join(',')}) returning id`, [projectId]);
+    return rows.length;
+  }
+
+  async archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    if (!rows.every((row) => /^[0-9]+$/.test(row.id))) throw new Error('history ids must be digits');
+    const ids = rows.map((row) => row.id);
+    return this.sql.begin(async (tx) => {
+      for (const row of rows) {
+        await tx`
+          insert into archived_history (project_id, history_id, day)
+          values (${projectId}, ${row.id}, ${row.at.slice(0, 10)})
+          on conflict (project_id, history_id) do nothing`;
+      }
+      const deleted = await tx.unsafe(`delete from history where project_id = $1 and id in (${ids.join(',')}) returning id`, [projectId]);
+      if (deleted.length !== rows.length) {
+        throw new Error(`archived ${rows.length} rows but deleted ${deleted.length} for project ${projectId}`);
+      }
+      return deleted.length;
+    }) as Promise<number>;
+  }
+
+  async archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]> {
+    const rows =
+      fromDay !== undefined && toDay !== undefined
+        ? await this.sql`
+            select history_id, day from archived_history
+            where project_id = ${projectId} and day >= ${fromDay} and day <= ${toDay}
+            order by day, history_id`
+        : await this.sql`
+            select history_id, day from archived_history
+            where project_id = ${projectId} order by day, history_id`;
+    return rows.map((row) => ({ id: String(row.history_id), day: String(row.day) }));
+  }
+
   async servedSince(projectId: string, module: string, version: string): Promise<string | null> {
     const [row] = await this.sql`
-      select at from history
-      where project_id = ${projectId} and module = ${module} and to_version = ${version} and action <> 'rollout'
-      order by id desc limit 1`;
+      select at from slot_timestamps
+      where project_id = ${projectId} and module = ${module} and kind = 'served' and version = ${version}`;
     return row ? iso(row.at) : null;
   }
 
@@ -323,28 +420,17 @@ export class PgStore implements Store {
       select s.module, s.slot, s.version, h.at
       from (
         select module, 'last' as slot, last as version from modules
-        where project_id = ${projectId} and last is not null and last <> ''
+        where project_id = ${projectId} and not never_stale and last is not null and last <> ''
         union all
         select module, 'current', current from modules
-        where project_id = ${projectId} and current is not null and current <> ''
+        where project_id = ${projectId} and not never_stale and current is not null and current <> ''
         union all
         select module, 'next', next from modules
-        where project_id = ${projectId} and next is not null and next <> ''
+        where project_id = ${projectId} and not never_stale and next is not null and next <> ''
       ) s
-      left join lateral (
-        select at from history
-        where project_id = ${projectId} and module = s.module and action <> 'rollout'
-          and (
-            (s.slot = 'last' and action = 'promote' and from_version = s.version)
-            or (s.slot <> 'last' and to_version = s.version)
-          )
-        order by id desc limit 1
-      ) m on true
-      left join lateral (
-        select at from history
-        where project_id = ${projectId} and module = s.module
-        order by id asc limit 1
-      ) f on true
+      left join slot_timestamps m on m.project_id = ${projectId} and m.module = s.module
+        and m.version = s.version and m.kind = case when s.slot = 'last' then 'promoted' else 'served' end
+      left join slot_timestamps f on f.project_id = ${projectId} and f.module = s.module and f.kind = 'first' and f.version = ''
       cross join lateral (select coalesce(m.at, f.at) as at) h
       where h.at is not null and h.at <= ${cutoff}::timestamptz`;
     const order = { last: 0, current: 1, next: 2 };
@@ -368,6 +454,69 @@ export class PgStore implements Store {
         created_at, due_at, status from archive_requests
       where project_id = ${projectId} order by created_at desc, id limit ${limit}`;
     return rows.map(toArchiveRequest);
+  }
+
+  async listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]> {
+    let cursor: { due_at: string; created_at: string; id: string } | undefined;
+    if (after) {
+      const [row] = await this.sql<{ due_at: string; created_at: string; id: string }[]>`
+        select due_at::text as due_at, created_at::text as created_at, id::text as id
+        from archive_requests where id = ${after.id}::uuid`;
+      cursor = row ?? { due_at: after.dueAt, created_at: after.createdAt, id: after.id };
+    }
+    const rows = cursor
+      ? await this.sql`
+          select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
+            to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
+          where status = 'open'
+            and (due_at, created_at, id) > ((${cursor.due_at}::text)::timestamptz, (${cursor.created_at}::text)::timestamptz, ${cursor.id}::uuid)
+          order by due_at, created_at, id limit ${limit}`
+      : await this.sql`
+          select id, project_id, requested_by, to_char(from_day, 'YYYY-MM-DD') as from_day,
+            to_char(to_day, 'YYYY-MM-DD') as to_day, created_at, due_at, status from archive_requests
+          where status = 'open' order by due_at, created_at, id limit ${limit}`;
+    return rows.map((r) => ({ ...toArchiveRequest(r), projectId: String(r.project_id) }));
+  }
+
+  async archiveBinding(): Promise<string | null> {
+    const [row] = await this.sql`select archive_id from archive_binding where id = true`;
+    return row ? String(row.archive_id) : null;
+  }
+
+  async bindArchive(archiveId: string): Promise<boolean> {
+    const rows = await this.sql`
+      insert into archive_binding (id, archive_id) values (true, ${archiveId})
+      on conflict (id) do nothing returning archive_id`;
+    if (rows.length === 1) return true;
+    const [row] = await this.sql`select archive_id from archive_binding where id = true`;
+    return row !== undefined && String(row.archive_id) === archiveId;
+  }
+
+  async withArchiveLock<T>(run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    // A session lock, so it needs one connection for the whole run and another for the work.
+    const held = await this.sql.reserve();
+    try {
+      const [row] = await held`select pg_try_advisory_lock(${ARCHIVE_LOCK_KEY}) as locked`;
+      if (row?.locked !== true) return { ran: false };
+      try {
+        return { ran: true, value: await run() };
+      } finally {
+        await held`select pg_advisory_unlock(${ARCHIVE_LOCK_KEY})`;
+      }
+    } finally {
+      held.release();
+    }
+  }
+
+  async listErasedProjects(): Promise<string[]> {
+    const rows = await this.sql`select project_id from erased_projects`;
+    return rows.map((r) => String(r.project_id));
+  }
+
+  async completeArchiveRequest(id: string): Promise<boolean> {
+    const rows = await this.sql`
+      update archive_requests set status = 'done' where id = ${id} and status = 'open' returning id`;
+    return rows.length === 1;
   }
 
   async endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean> {

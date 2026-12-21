@@ -116,6 +116,16 @@ class PostHogTests(unittest.TestCase):
         self.assertEqual(json.loads(body), {"api_key": "phc_test", "distinct_id": POSTHOG_DISTINCT_ID})
         self.assertNotIn(b"sealed-client-user-7", body)
 
+    def test_host_allows_http_and_https_only(self):
+        from unittest.mock import patch
+
+        with patch("urllib.request.OpenerDirector.open") as open_url:
+            for host in ["file:///tmp", "ftp://example.test", "data:text/plain,hi"]:
+                with self.assertRaises(VersimoError) as ctx:
+                    PostHogRollout("phc_test", host=host)
+                self.assertEqual(ctx.exception.code, "INVALID_INPUT", host)
+            open_url.assert_not_called()
+
     def test_default_host_is_eu(self):
         fake = FakePostHog({})
         PostHogRollout("phc_test", post=fake)("billing")
