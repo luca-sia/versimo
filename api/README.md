@@ -30,6 +30,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
 | `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
+| `GET /api/projects/:id/modules/:module` | One module's detail, including `neverStale` and `neverStaleReason` |
+| `POST /api/projects/:id/modules/:module/never-stale` `{ neverStale, reason? }` | Admin: mark the module never stale, or clear it with `neverStale: false`. Why it is exempt is kept in `neverStaleReason` (1 to 200 characters; `Marked never stale` when no reason is given, null when cleared). Leaves its versions, rollout, `updatedAt` and the public record unchanged, so nothing is redeployed, and the stale report leaves it out |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
 | `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first. `?limit=` up to 500, default 50 |
 | `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
@@ -61,7 +63,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
 | `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` carries the project's required change fields next to the record's keys, as every change does. No history line yet (LV-3079) |
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
-| `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, dated from the change that put it there: the latest history entry for current and next, the latest promote for last, and the module's first entry when none matches (a last given at create time, an import). `days` is 1 to 365, default 30, anything else answers 400 |
+| `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, dated from the change that put it there: the latest history entry for current and next, the latest promote for last, and the module's first entry when none matches (a last given at create time, an import). Modules marked never stale are left out. `days` is 1 to 365, default 30, anything else answers 400 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/deploy/assets/missing` `{ hashes }` | CI: the bundle asset hashes this project has not uploaded yet, at most 2000 |
 | `PUT /api/deploy/assets/:hash` | CI: one asset, raw bytes, stored once under its base64url SHA-256. 201 stored, 200 already there, 400 when the bytes do not match, 413 past 50 MB or past the project's 2 GB of update storage |
@@ -168,7 +170,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0011_never_stale.sql` adds `never_stale` and `never_stale_reason` to `modules`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`.
 
 ## Tests
 
@@ -230,6 +232,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0011_never_stale.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0012_slack_alerts.sql
 
    Keep the connection string in your secret store.

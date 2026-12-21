@@ -75,7 +75,7 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
   let keysAskedAt = -Infinity;
 
   async function get(url: string, what: string): Promise<Record<string, unknown>> {
-    const res = await doFetch(url, { headers: { accept: 'application/json' } });
+    const res = await doFetch(url, { headers: { accept: 'application/json' }, redirect: 'manual' });
     if (!res.ok) throw new Error(`${what}-${res.status}`);
     return (await res.json()) as Record<string, unknown>;
   }
@@ -84,9 +84,17 @@ export function createOidc(issuer: string, doFetch: typeof fetch): Oidc {
     if (discovered && discovered.until > Date.now()) return discovered.value;
     const doc = await get(`${issuer}/.well-known/openid-configuration`, 'discovery');
     if (doc.issuer !== issuer) throw new Error('discovery-issuer');
+    const issuerOrigin = new URL(issuer).origin;
     const url = (key: string) => {
       const value = doc[key];
       if (typeof value !== 'string' || !value.startsWith('https://')) throw new Error(`discovery-${key}`);
+      let parsed: URL;
+      try {
+        parsed = new URL(value);
+      } catch {
+        throw new Error(`discovery-${key}`);
+      }
+      if (parsed.origin !== issuerOrigin) throw new Error(`discovery-${key}`);
       return value;
     };
     const value: Endpoints = {
