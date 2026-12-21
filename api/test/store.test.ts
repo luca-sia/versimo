@@ -39,6 +39,30 @@ const app = (userId: string): Actor => ({ kind: 'app', userId, client: null });
 /** The same contract for every Store, so the memory one in tests behaves like Postgres. */
 function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
+    it('takes AI credits up to each limit, exactly, and gives them back', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('credits-a'));
+      const b = await store.upsertUser(identity('credits-b'));
+      const now = new Date();
+      // Next month, which starts with nothing used.
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+      const take = (owner: string, units = 10) => store.takeAiCredit(owner, month, 3, month, units, 40);
+      const first = await Promise.all(Array.from({ length: 5 }, () => take(a.id)));
+      assert.equal(first.filter(Boolean).length, 3);
+      assert.equal(await take(b.id), true);
+      assert.equal(await take(b.id, 1), false);
+      // A settled call frees what it did not use, and a returned credit frees the person only.
+      await store.settleAiUnits(month, -5);
+      await store.returnAiCredit(a.id, month);
+      assert.equal(await take(a.id, 6), false);
+      assert.equal(await take(a.id, 5), true);
+      assert.deepEqual(await store.listAiCredits(a.id), [{ month, used: 3 }]);
+      await store.eraseUser(a.id);
+      assert.deepEqual(await store.listAiCredits(a.id), []);
+      // The day's count stays.
+      assert.equal(await take(b.id, 1), false);
+    });
+
     it('keeps one user per issuer and subject', async () => {
       const store = await make();
       const first = await store.upsertUser(identity('same'));
@@ -158,7 +182,7 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.setAi(a.id, p.id, link), true);
       assert.deepEqual(await store.getAi(a.id, p.id), link);
       assert.equal(await store.getAi(b.id, p.id), null);
-      assert.deepEqual(await store.aiForProject(p.id), link);
+      assert.deepEqual(await store.aiForProject(p.id), { ...link, ownerId: a.id });
       assert.deepEqual(await store.getProject(a.id, p.id).then((x) => Object.keys(x!).sort()), ['createdAt', 'id', 'name', 'updatedAt']);
       assert.equal(await store.setAi(a.id, p.id, null), true);
       assert.equal(await store.aiForProject(p.id), null);
@@ -610,7 +634,7 @@ if (url) {
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists ai_credits, ai_credit_days, erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());

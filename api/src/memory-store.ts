@@ -1,5 +1,6 @@
 import type {
   Actor,
+  AiCreditMonth,
   AiStored,
   ArchiveRequest,
   ArchiveRequestCursor,
@@ -46,6 +47,8 @@ export class MemoryStore implements Store {
   private archiveLocked = false;
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
+  private credits = new Map<string, Map<string, number>>();
+  private creditDays = new Map<string, number>();
   private ids = 0;
 
   private id(): string {
@@ -132,9 +135,34 @@ export class MemoryStore implements Store {
     return true;
   }
 
-  async aiForProject(projectId: string): Promise<AiStored | null> {
+  async aiForProject(projectId: string): Promise<(AiStored & { ownerId: string }) | null> {
     const row = this.projects.get(projectId);
-    return row?.ai ? { ...row.ai } : null;
+    return row?.ai ? { ownerId: row.ownerId, ...row.ai } : null;
+  }
+
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, day: string, units: number, dayCap: number): Promise<boolean> {
+    const total = this.creditDays.get(day) ?? 0;
+    const own = this.credits.get(ownerId) ?? new Map<string, number>();
+    const used = own.get(month) ?? 0;
+    if (total + units > dayCap || used >= perPerson) return false;
+    this.creditDays.set(day, total + units);
+    this.credits.set(ownerId, own.set(month, used + 1));
+    return true;
+  }
+
+  async returnAiCredit(ownerId: string, month: string): Promise<void> {
+    const own = this.credits.get(ownerId);
+    const used = own?.get(month) ?? 0;
+    if (used > 0) own!.set(month, used - 1);
+  }
+
+  async settleAiUnits(day: string, change: number): Promise<void> {
+    const total = this.creditDays.get(day);
+    if (total !== undefined) this.creditDays.set(day, Math.max(total + change, 0));
+  }
+
+  async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {
+    return [...(this.credits.get(ownerId) ?? [])].map(([month, used]) => ({ month, used })).sort((a, b) => a.month.localeCompare(b.month));
   }
 
   async projectsForRepo(installationId: number, repo: string): Promise<string[]> {
@@ -416,6 +444,7 @@ export class MemoryStore implements Store {
     const key = [...this.users].find(([, u]) => u.id === userId)?.[0];
     if (key === undefined) return false;
     this.users.delete(key);
+    this.credits.delete(userId);
     for (const [id, p] of [...this.projects]) {
       if (p.ownerId !== userId) continue;
       this.dropProject(id);
