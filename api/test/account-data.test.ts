@@ -134,13 +134,15 @@ describe('the account-data address', () => {
     await store.setKey(user.id, project.id, 'read', 'hash-of-a-read-key');
     await store.setAi(user.id, project.id, { quality: 'best', sealedKey: 'sealed-anthropic-key' });
     await store.setPosthog(user.id, project.id, { region: 'eu', projectId: 7, sealedKey: 'sealed-posthog-key' });
+    await store.setSlack(user.id, project.id, 'sealed-slack-webhook');
     await store.setGithub(user.id, project.id, { installationId: 5, repo: 'acme/shop' });
     const answer = (await (await post(app, await idp.accountDataToken('export'))).json()) as Answer;
     const text = JSON.stringify(answer);
-    for (const secret of ['hash-of-a-read-key', 'sealed-anthropic-key', 'sealed-posthog-key']) assert.ok(!text.includes(secret));
+    for (const secret of ['hash-of-a-read-key', 'sealed-anthropic-key', 'sealed-posthog-key', 'sealed-slack-webhook']) assert.ok(!text.includes(secret));
     const p = answer.data!.projects[0];
     assert.equal(p.github.repo, 'acme/shop');
     assert.equal(p.posthog.projectId, 7);
+    assert.equal(p.slack, true);
     assert.equal(p.ai.quality, 'best');
     assert.equal(p.keys.read, true);
   });
