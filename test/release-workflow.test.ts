@@ -37,6 +37,20 @@ test('release publishes Kotlin to Maven after its tests', () => {
   assert.match(maven, /packages: write/);
 });
 
+// Change this when the first PyPI release is live.
+test('the Python README installs from the repository until PyPI has the package', () => {
+  const install = read('packages/python/README.md').match(/## Install\n[\s\S]*?```sh\n([\s\S]*?)```/)?.[1];
+  assert.match(install ?? '', /pip install "git\+https:\/\/github\.com\/luca-sia\/versimo#subdirectory=packages\/python"/);
+  assert.doesNotMatch(install ?? '', /pip install versimo/);
+});
+
+test('CONTRIBUTING names the PyPI trusted publisher setup', () => {
+  const releases = read('CONTRIBUTING.md').match(/## Releases\n([\s\S]*?)\n## /)?.[1] ?? '';
+  for (const value of ['trusted publisher', '`luca-sia/versimo`', '`release.yml`', '`pypi`']) {
+    assert.ok(releases.includes(value), value);
+  }
+});
+
 test('every publish job runs only on a published release', () => {
   assert.match(workflow, /on:\n {2}release:\n {4}types: \[published\]/);
   assert.doesNotMatch(workflow, /workflow_dispatch/);
