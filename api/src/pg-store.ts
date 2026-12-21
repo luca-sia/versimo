@@ -41,6 +41,8 @@ const toModule = (r: postgres.Row): StoredModule => ({
   rollout: r.rollout,
   healthy: r.healthy,
   updatedAt: iso(r.updated_at),
+  neverStale: r.never_stale === true,
+  neverStaleReason: r.never_stale_reason ?? null,
 });
 
 const toEntry = (r: postgres.Row): HistoryEntry => ({
@@ -221,7 +223,7 @@ export class PgStore implements Store {
 
   async listModules(projectId: string): Promise<StoredModule[]> {
     const rows = await this.sql`
-      select module, last, current, next, rollout, healthy, updated_at from modules
+      select module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason from modules
       where project_id = ${projectId} order by module`;
     return rows.map(toModule);
   }
@@ -229,8 +231,8 @@ export class PgStore implements Store {
   async createModule(projectId: string, m: StoredModule, entry: AuditEntry, actor: Actor): Promise<boolean> {
     return this.sql.begin(async (tx) => {
       const rows = await tx`
-        insert into modules (project_id, module, last, current, next, rollout, healthy, updated_at)
-        values (${projectId}, ${m.module}, ${m.last}, ${m.current}, ${m.next}, ${m.rollout}, ${m.healthy}, ${m.updatedAt})
+        insert into modules (project_id, module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason)
+        values (${projectId}, ${m.module}, ${m.last}, ${m.current}, ${m.next}, ${m.rollout}, ${m.healthy}, ${m.updatedAt}, ${m.neverStale}, ${m.neverStaleReason})
         on conflict do nothing
         returning module`;
       if (rows.length === 0) return false;
@@ -248,14 +250,15 @@ export class PgStore implements Store {
   ): Promise<StoredModule | null> {
     return this.sql.begin(async (tx) => {
       const [row] = await tx`
-        select module, last, current, next, rollout, healthy, updated_at from modules
+        select module, last, current, next, rollout, healthy, updated_at, never_stale, never_stale_reason from modules
         where project_id = ${projectId} and module = ${module}
         for update`;
       if (!row) return null;
       const { record: m, entries } = change(toModule(row));
       await tx`
         update modules set last = ${m.last}, current = ${m.current}, next = ${m.next},
-          rollout = ${m.rollout}, healthy = ${m.healthy}, updated_at = ${m.updatedAt}
+          rollout = ${m.rollout}, healthy = ${m.healthy}, updated_at = ${m.updatedAt},
+          never_stale = ${m.neverStale}, never_stale_reason = ${m.neverStaleReason}
         where project_id = ${projectId} and module = ${module}`;
       await insertEntries(tx, projectId, entries, actor);
       await touch(tx, projectId);
@@ -299,13 +302,13 @@ export class PgStore implements Store {
       select s.module, s.slot, s.version, h.at
       from (
         select module, 'last' as slot, last as version from modules
-        where project_id = ${projectId} and last is not null and last <> ''
+        where project_id = ${projectId} and not never_stale and last is not null and last <> ''
         union all
         select module, 'current', current from modules
-        where project_id = ${projectId} and current is not null and current <> ''
+        where project_id = ${projectId} and not never_stale and current is not null and current <> ''
         union all
         select module, 'next', next from modules
-        where project_id = ${projectId} and next is not null and next <> ''
+        where project_id = ${projectId} and not never_stale and next is not null and next <> ''
       ) s
       left join lateral (
         select at from history

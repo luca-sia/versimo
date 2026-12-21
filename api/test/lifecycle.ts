@@ -32,7 +32,7 @@ export async function seedModule(
   };
   const stored = (r: ModuleRecord): StoredModule => {
     const { history: _history, $schema: _schema, ...rest } = r;
-    return rest;
+    return { ...rest, neverStale: false, neverStaleReason: null };
   };
   const audit = (r: ModuleRecord): AuditEntry => {
     const e = r.history!.at(-1)!;
