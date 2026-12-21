@@ -1,6 +1,6 @@
 # Versimo for Kotlin
 
-Resolve the last, current and next version of a module for each user. No dependencies. It runs on the JVM and on Android (Java 8 bytecode, `HttpURLConnection` for fetching).
+Resolve the last, current and next version of a module for each user. No dependencies beyond the Kotlin standard library. It needs Kotlin 2.2 or newer and runs on the JVM and on Android (Java 8 bytecode, `HttpURLConnection` for fetching).
 
 Versimo is a release model with no staging. See the [main README](../../README.md) for the idea.
 
