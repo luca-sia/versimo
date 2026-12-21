@@ -172,8 +172,16 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     const checks = checksFor(module) ?? {};
     validateChecks(checks);
     let observation: HealthObservation = {};
+    // A refused URL or redirect is a configuration error. It is thrown after the other checks,
+    // so a bad `url` never stops an error rate or latency rollback.
+    let urlError: VersimoError | undefined;
     if (checks.url !== undefined) {
-      observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000, options.allowUrl);
+      try {
+        observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000, options.allowUrl);
+      } catch (err) {
+        if (!(err instanceof VersimoError)) throw err;
+        urlError = err;
+      }
     }
     if (options.observe) observation = { ...observation, ...(await options.observe(module, record, checks)) };
 
@@ -182,7 +190,8 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (result.rolledBack) await options.store.write(result.record);
 
     if (result.verdict.healthy) {
-      alerted.delete(module);
+      // Without the URL check we cannot tell that the version has recovered.
+      if (urlError === undefined) alerted.delete(module);
     } else if (result.rolledBack || alerted.get(module) !== record.current) {
       alerted.set(module, record.current);
       const base = {
@@ -195,6 +204,7 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
       };
       await sendAlert({ ...base, text: alertText(base) });
     }
+    if (urlError !== undefined) throw urlError;
     return { ...result, module, observation };
   }
 

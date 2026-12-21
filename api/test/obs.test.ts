@@ -53,7 +53,7 @@ describe('obs', () => {
       }),
       false,
     );
-    assert.deepEqual(healthBody(true), { status: 'ok', db: 'ok' });
-    assert.deepEqual(healthBody(false), { status: 'error', db: 'error' });
+    assert.deepEqual(healthBody(true, true), { status: 'ok', db: 'ok', read: 'ok' });
+    assert.deepEqual(healthBody(false, false), { status: 'error', db: 'error', read: 'error' });
   });
 });

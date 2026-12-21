@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { COMMANDS, findCommand, inputSchema, parseArgs, runCommand, usageLine, type CommandContext } from '../src/commands.js';
 import type { ChangeSettings } from '../src/change.js';
 import type { DeployClient } from '../src/deploy.js';
+import { VersimoError } from '../src/types.js';
 
 function fakeContext(required: ChangeSettings['required'] = [], files: Record<string, string> = {}) {
   const calls: unknown[][] = [];
@@ -150,6 +151,17 @@ test('describes every command the same way for the CLI and the MCP', () => {
     additionalProperties: false,
   });
   assert.deepEqual(Object.keys((inputSchema(findCommand('list')!) as { properties: object }).properties), []);
+});
+
+test('refuses a release file that is not a JSON object with a Versimo error', async () => {
+  for (const body of ['', '  ', '{', 'null', '[]', '"text"']) {
+    const { context } = fakeContext([], { 'versimo.release.json': body });
+    await assert.rejects(
+      runCommand(context, 'release-plan', {}),
+      (e: unknown) => e instanceof VersimoError && e.code === 'INVALID_INPUT' && /release/.test(e.message),
+      body,
+    );
+  }
 });
 
 test('dry runs a native release from a file, with the records in it or from the API', async () => {

@@ -16,7 +16,7 @@ A value equal to the limit passes.
 
 ## URL safety
 
-The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. A redirect from the check `url` (up to 20) is followed only when its target passes the same checks, and the final status decides the check. A redirect to a refused target is a configuration error: `check` throws `INVALID_INPUT` naming the target, `start` passes it to `onError`, and nothing is rolled back. Fix the `url` or `allowUrl`, because no health check runs for that module until then. The alert webhook never follows a redirect: a 3xx answer is an error.
+The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. A redirect from the check `url` (up to 20) is followed only when its target passes the same checks, and the final status decides the check. A redirect to a refused target is a configuration error: `check` throws `INVALID_INPUT` naming the target, `start` passes it to `onError`, and the redirect alone rolls nothing back. The error rate and latency checks still run first, and can still roll back and alert. Fix the `url` or `allowUrl`, because the URL is not checked until then. A `url` that `allowUrl` refuses is treated the same way. The alert webhook never follows a redirect: a 3xx answer is an error.
 
 A hosted runner must not pass tenant URLs to the monitor. Check URLs and alert webhooks are operator configuration. When a URL could be influenced by anyone else, pass an `allowUrl` hook that returns false for loopback, private, link local and metadata addresses:
 
