@@ -166,8 +166,8 @@ Off unless the Worker has both the Workers AI binding `AI` and the var `AI_CREDI
 - A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. No code is sent to the free model for a project that has not asked. A saved own key always wins.
 - Everyone on the free plan shares a daily cap in neurons, never above the 10,000 a day that Cloudflare gives free. A call first reserves the most it could cost, then settles to what it did cost. About 80 ordinary reviews fit in 8,000 neurons (an estimate), and about 10 at the size limit.
 - A free call sends at most 90,000 bytes of prompt and asks for at most 8,000 tokens. A change too big to send takes no credit.
-- A call that fails gives the person's credit back. Its neurons stay counted, because Cloudflare may have used them.
-- A free call is stopped after 22 seconds, inside the 30 seconds a Worker has after its answer. The credit stays used and the pull request gets a note.
+- A call that fails, or answers with nothing readable, gives the person's credit back. Its neurons stay counted, because Cloudflare may have used them.
+- A free job has 22 seconds, reading from GitHub included, inside the 30 seconds a Worker has after its answer. A call still running then is stopped. The credit stays used and the pull request gets a note.
 - When a person's 100 are used up, or the day's cap is reached, a new pull request gets a note that says which.
 - Another provider only has to fit `FreeModel` in `src/free-ai.ts`.
 
@@ -177,7 +177,12 @@ Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two sett
 
 - Only its free models, through `openrouter/free`, and every request asks for zero data retention, no data collection and a price of nothing. With no model that qualifies, the call fails.
 - A backup call takes one of the person's credits and no neurons. If it fails, the credit is given back and the pull request gets a note to try later or use an own key.
-- Before setting the secret, give the key a credit limit of zero and set the OpenRouter account to zero data retention endpoints only.
+- `zdr: true` still allows OpenRouter's Safety Retention endpoints unless the account is set to zero data retention endpoints only.
+- Before setting the secret: set the account to zero data retention endpoints only, keep no balance and no default plugins on it, give the key a credit limit of zero, and make one test call. OpenRouter's documentation does not say whether a key with a limit of zero is still served free models, or whether `openrouter/free` obeys `provider`.
+
+### Checking the model
+
+The `AI check` workflow (Actions, Run workflow) sends one short made up change to the Cloudflare model with the deploy token, through the same code as a review, and fails unless text comes back. It reads no database and no customer data. The token needs the Workers AI permission.
 
 ## Keys in the KMS
 
