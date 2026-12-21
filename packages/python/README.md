@@ -60,7 +60,7 @@ record = promote(record, by="alex")
 resolve(record, "user-42")  # Resolution(version=..., channel=..., reason=..., bucket=...)
 ```
 
-These functions never change the dict you pass in. They return a new one with a history entry. Saving it is your job. Pass `now=` (a `datetime`, an ISO string or milliseconds) to fix the time in tests.
+These functions never change the dict you pass in. They return a new one with a history entry. Saving it is your job. Pass `now=` (a `datetime`, an ISO string or milliseconds) to fix the time in tests. `plan_release` dry runs a native release and returns the store steps, the switch on, and each module's rollback and warnings. See [docs/release-flow.md](../../docs/release-flow.md).
 
 ## API
 
@@ -70,6 +70,7 @@ These functions never change the dict you pass in. They return a new one with a 
 | `resolve(record, user_id=None)` | A `Resolution` with version, channel, reason and bucket |
 | `resolve_version(record, user_id=None)` | The version string |
 | `draft_next`, `promote`, `rollback`, `set_rollout` | Pure record changes |
+| `plan_release(input, now=None, by=None, reason=None)` | Dry run of a native store release |
 | `validate_record(value)` | `ValidationResult(ok, errors)`, never raises |
 | `compare_semver`, `is_semver`, `parse_semver` | Semver helpers |
 | `Client(source, ttl_ms=30000, now=None, fetch=None, timeout=10.0)` | `record`, `resolve`, `version`, `clear` |

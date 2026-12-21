@@ -184,6 +184,21 @@ export class PgStore implements Store {
     return rows.length;
   }
 
+  async getSlack(ownerId: string, projectId: string): Promise<string | null> {
+    const [row] = await this.sql`
+      select slack_webhook from projects
+      where id = ${projectId} and owner_id = ${ownerId} and slack_webhook is not null`;
+    return row ? row.slack_webhook : null;
+  }
+
+  async setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set slack_webhook = ${sealedUrl}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
+  }
+
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {
     const [row] = await this.sql`
       select ${this.sql(KEY_COLUMN[kind])} is not null as has_key from projects
@@ -340,6 +355,24 @@ export class PgStore implements Store {
 
   async sessionEnded(sid: string): Promise<boolean> {
     const rows = await this.sql`select 1 from ended_sessions where sid = ${sid} limit 1`;
+    return rows.length === 1;
+  }
+
+  async findUser(issuer: string, subject: string): Promise<User | null> {
+    const [row] = await this.sql`select id, email, name from users where issuer = ${issuer} and subject = ${subject}`;
+    return row ? { id: row.id, email: row.email, name: row.name } : null;
+  }
+
+  async eraseUser(userId: string): Promise<boolean> {
+    // Projects, modules, history, registries and archive requests go with the person by cascade.
+    const rows = await this.sql`delete from users where id = ${userId} returning id`;
+    return rows.length === 1;
+  }
+
+  async useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean> {
+    await this.sql`delete from account_data_tokens where used_at <= now() - make_interval(secs => ${keepSeconds})`;
+    const rows = await this.sql`
+      insert into account_data_tokens (jti) values (${jti}) on conflict (jti) do nothing returning jti`;
     return rows.length === 1;
   }
 }

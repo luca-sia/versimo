@@ -81,6 +81,8 @@ res := versimo.Resolve(rec, "user-42") // Version, Channel, Reason, Bucket
 
 These functions return a new record and never change the one you pass in. Saving it is your job. Set `Now` in `TransitionOptions` to fix the time in tests. `ValidateRecord` takes decoded JSON or a `ModuleRecord`, and `ParseRecord` decodes and validates bytes.
 
+`PlanRelease(input, options)` dry runs a native release and returns a `ReleasePlan` with the store steps, the switch on, and each module's rollback and warnings. See [docs/release-flow.md](../../docs/release-flow.md).
+
 ## Module registry and router
 
 ```go

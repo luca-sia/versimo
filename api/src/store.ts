@@ -128,6 +128,10 @@ export interface Store {
   setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean>;
   /** The AI key of a project the GitHub webhook found by its repository. Null when it has none. */
   aiForProject(projectId: string): Promise<AiStored | null>;
+  /** The sealed Slack webhook URL. Null when the project has none, does not exist or belongs to someone else. */
+  getSlack(ownerId: string, projectId: string): Promise<string | null>;
+  /** Saves or, with null, removes the webhook. False when the project is not the owner's. */
+  setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
   hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null>;
   /** Stores the hash of a new key or, with null, removes it. False when the project is not the owner's. */
@@ -167,4 +171,13 @@ export interface Store {
    */
   endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean>;
   sessionEnded(sid: string): Promise<boolean>;
+  /** The person this issuer knows by this subject, or null when they never signed in or were erased. */
+  findUser(issuer: string, subject: string): Promise<User | null>;
+  /** Removes the person with their projects, modules, history and requests. False when there was no such person. */
+  eraseUser(userId: string): Promise<boolean>;
+  /**
+   * Records that an account data token was used, once per token id, and drops records older than keepSeconds.
+   * False when that token id was already recorded.
+   */
+  useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean>;
 }

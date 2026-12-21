@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 import { createApp, type ProductEventName } from './app.js';
-import { healthBody, pingDb, type Ping } from './health.js';
+import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
 import { createOidc, type Oidc } from './oidc.js';
 import {
   captureBody,
@@ -127,9 +127,10 @@ export function createWorker(connect: Connect = postgres) {
         const url = new URL(request.url);
         let res: Response;
         if (request.method === 'GET' && url.pathname === '/api/health') {
-          const up = await pingDb(sql as unknown as Ping);
-          res = Response.json(healthBody(up, env.CF_VERSION_METADATA?.id), {
-            status: up ? 200 : 503,
+          const db = await pingDb(sql as unknown as Ping);
+          const read = db && (await readAppPath(sql as unknown as Read));
+          res = Response.json(healthBody(db, read, env.CF_VERSION_METADATA?.id), {
+            status: db && read ? 200 : 503,
             headers: { 'cache-control': 'no-store' },
           });
         } else {

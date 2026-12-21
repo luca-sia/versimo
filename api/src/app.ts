@@ -44,6 +44,7 @@ import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from '.
 import { seal, unseal, type Kms } from './seal.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
+import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -116,6 +117,7 @@ const SIGN_IN = 'versimo_signin';
 const ID_TOKEN = 'versimo_id_token';
 const LOGOUT = '/api/auth/logout';
 const LOGOUT_BODY_MAX = 16 * 1024;
+const EXPORT_HISTORY_MAX = 1_000_000;
 const SESSION_TTL = 7 * 24 * 3600;
 const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
@@ -124,10 +126,41 @@ const GITHUB_STATE_TTL = 15 * 60;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
+const SLACK_PURPOSE = 'slack-webhook';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
+
+/** Reads a request body up to `max` bytes, cancelling the stream as soon as it goes over. */
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 interface PatchJob {
   installationId: number;
@@ -195,6 +228,7 @@ const RUNTIME_CORS = {
 const REGISTRY_CORS = {
   ...RUNTIME_CORS,
   'access-control-allow-headers': 'if-none-match, versimo-user-id',
+  'access-control-expose-headers': 'etag, x-versimo-signature',
 };
 
 async function sha256(value: string): Promise<string> {
@@ -390,8 +424,8 @@ export function createApp(deps: Deps) {
     const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/x-www-form-urlencoded') return invalid();
     if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
-    const body = await request.text();
-    if (body.length > LOGOUT_BODY_MAX) return invalid();
+    const body = await cappedText(request, LOGOUT_BODY_MAX);
+    if (body === null) return invalid();
     const tokens = new URLSearchParams(body).getAll('logout_token');
     if (tokens.length !== 1) return invalid();
     let ended: { sid: string; jti: string };
@@ -404,6 +438,68 @@ export function createApp(deps: Deps) {
     // The record outlives every session it could refuse.
     if (!(await store.endSession(ended.sid, ended.jti, SESSION_TTL))) return invalid();
     return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+  }
+
+  /**
+   * Lucasia ID asks here, with a signed token, to export, check or erase one person's data. The token is the proof,
+   * so there is no session or Origin check, and nothing is read or changed before it verifies. A token acts once.
+   * Every bad request gets the same plain 400.
+   */
+  async function accountData(request: Request): Promise<Response> {
+    const invalid = () => json({ error: 'invalid_request' }, 400, { 'cache-control': 'no-store' });
+    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+      return invalid();
+    }
+    if (Number(request.headers.get('content-length') ?? 0) > LOGOUT_BODY_MAX) return invalid();
+    const text = await cappedText(request, LOGOUT_BODY_MAX);
+    if (text === null) return invalid();
+    const tokens = new URLSearchParams(text).getAll('account_data_token');
+    if (tokens.length !== 1) return invalid();
+    let ask: Awaited<ReturnType<Oidc['accountDataToken']>>;
+    try {
+      ask = await oidc.accountDataToken(tokens[0], { clientId: config.clientId });
+    } catch (error) {
+      logFailure('account_data', error);
+      return invalid();
+    }
+    if (!(await store.useAccountDataToken(ask.jti, SESSION_TTL))) return invalid();
+    const answer = (body: Record<string, unknown>) => json(body, 200, { 'cache-control': 'no-store' });
+    const user = await store.findUser(config.issuer, ask.subject);
+    if (!user) return answer({ status: 'none' });
+    if (ask.action === 'check') return answer({ status: 'clear' });
+    if (ask.action === 'erase') {
+      const names = new Map<string, string[]>();
+      for (const p of await store.listProjects(user.id)) {
+        names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+        await updates.deleteProject(p.id);
+      }
+      await store.eraseUser(user.id);
+      for (const [id, modules] of names) await purgeRecords(id, modules);
+      return answer({ status: 'erased' });
+    }
+    const projects = [];
+    for (const p of await store.listProjects(user.id)) {
+      const github = await store.getGithub(user.id, p.id);
+      const posthog = await store.getPosthog(user.id, p.id);
+      const ai = await store.getAi(user.id, p.id);
+      projects.push({
+        ...p,
+        github,
+        // The sealed keys and key hashes stay out of the file: a person's own export is not a way to read them.
+        posthog: posthog && { region: posthog.region, projectId: posthog.projectId },
+        ai: ai && { quality: ai.quality },
+        slack: (await store.getSlack(user.id, p.id)) !== null,
+        keys: {
+          read: (await store.hasKey(user.id, p.id, 'read')) === true,
+          deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
+        },
+        modules: await store.listModules(p.id),
+        registry: await store.getRegistry(p.id),
+        history: await store.listHistory(p.id, EXPORT_HISTORY_MAX),
+        archiveRequests: await store.listArchiveRequests(p.id, EXPORT_HISTORY_MAX),
+      });
+    }
+    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -462,6 +558,7 @@ export function createApp(deps: Deps) {
           throw new HttpError(404, 'Not found');
       }
     };
+    let released: AuditEntry[] = [];
     const updated = await store.updateModule(
       projectId,
       module,
@@ -475,12 +572,14 @@ export function createApp(deps: Deps) {
           to: h.to,
           by: h.by ?? null,
         }));
+        released = entries.filter((e) => e.action === 'promote' || e.action === 'rollback');
         return { record: fromRecord(next), entries };
       },
       actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
     await purgeRecords(projectId, [module]);
+    await alertSlack(s.uid, projectId, released);
     tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
@@ -496,6 +595,58 @@ export function createApp(deps: Deps) {
       }
     }
     return json({ module: updated, posthog });
+  }
+
+  /** Posts releases and rollbacks to the project's Slack. A failure is logged and never undoes the change. */
+  async function alertSlack(uid: string, projectId: string, entries: AuditEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const failed = (error: unknown) => logFailure('slack_alert', error);
+    try {
+      // Read before answering, while the database is open. Only the POSTs run after.
+      const sealed = await store.getSlack(uid, projectId);
+      if (!sealed) return;
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      if (!url) throw new Error('slack-unreadable');
+      const name = (await store.getProject(uid, projectId))?.name ?? '';
+      const work = (async () => {
+        for (const e of entries) {
+          const did = e.action === 'promote' ? 'promoted' : 'rolled back';
+          const text = `Versimo: ${name} / ${e.module} ${did} from ${e.from} to ${e.to} by ${e.by ?? 'unknown'}.`;
+          await postSlack(url, slackText(text), doFetch);
+        }
+      })().catch(failed);
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  async function slackProject(s: Session, projectId: string, projectTitle: string, request: Request): Promise<Response> {
+    const method = request.method;
+    const answer = (url: string) => json({ slack: { hint: url.slice(-4) } });
+    if (method === 'DELETE') {
+      await store.setSlack(s.uid, projectId, null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET') {
+      const sealed = await store.getSlack(s.uid, projectId);
+      if (!sealed) return json({ slack: null });
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      return url ? answer(url) : json({ slack: null, error: 'The saved webhook can no longer be read. Add it again.' });
+    }
+    if (method === 'PUT') {
+      const url = (await body(request)).webhookUrl;
+      if (!isSlackWebhook(url)) throw new HttpError(400, 'webhookUrl must be a Slack incoming webhook (https://hooks.slack.com/services/...)');
+      try {
+        await postSlack(url, slackText(`Versimo: alerts for ${projectTitle} will arrive here.`), doFetch);
+      } catch {
+        throw new HttpError(400, 'Slack did not accept a message on that webhook.');
+      }
+      await store.setSlack(s.uid, projectId, await seal(url, config.sessionSecret, SLACK_PURPOSE, config.kms));
+      return answer(url);
+    }
+    throw new HttpError(405, 'Method not allowed');
   }
 
   /** The project's PostHog with its key opened, 'off' when not connected, null when the key cannot be opened. */
@@ -606,43 +757,63 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * The project's registry with every holder filled for one user, for an app holding the read key.
-   * The user comes from ?user= or the versimo-user-id header, and picks the module versions with the
-   * same bucketing as the router. The answer differs per user, so it is private to the caller.
+   * The project's registry for an app holding the read key. With no raw flag the answer has every
+   * holder filled for one user, from ?user= or the versimo-user-id header, with the same bucketing
+   * as the router, and is private to the caller. The raw route sends the saved record unchanged for
+   * native apps that fill it themselves with available. Both carry x-versimo-signature when the
+   * update signing key is set.
    */
-  async function publicRegistry(request: Request, file: string | undefined): Promise<Response> {
+  async function publicRegistry(request: Request, file: string | undefined, raw = false): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { ...REGISTRY_CORS, 'access-control-max-age': '86400' } });
     }
     const missing = () => json({ error: 'Not found' }, 404, REGISTRY_CORS);
-    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    const key = raw ? file : file?.endsWith('.json') ? file.slice(0, -5) : undefined;
     if (!isKey('read', key)) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
     const registry = await store.getRegistry(owner.projectId);
     if (!registry) return missing();
-    const url = new URL(request.url);
-    const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
-    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-      return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+    let text: string;
+    let cacheControl: string;
+    let vary: string | undefined;
+    if (raw) {
+      text = JSON.stringify(registry);
+      cacheControl = 'public, max-age=15';
+    } else {
+      const url = new URL(request.url);
+      const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
+      if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
+        return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+      }
+      const path = url.searchParams.get('path');
+      const answer: Record<string, unknown> = {
+        registry: registry.registry,
+        updatedAt: registry.updatedAt,
+        routes: registry.routes,
+        holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
+      };
+      if (path !== null) answer.match = matchRoute(registry, path);
+      text = JSON.stringify(answer);
+      cacheControl = 'private, max-age=15';
+      vary = 'versimo-user-id';
     }
-    const path = url.searchParams.get('path');
-    const answer: Record<string, unknown> = {
-      registry: registry.registry,
-      updatedAt: registry.updatedAt,
-      routes: registry.routes,
-      holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
-    };
-    if (path !== null) answer.match = matchRoute(registry, path);
-    const text = JSON.stringify(answer);
-    const headers = {
+    const headers: Record<string, string> = {
       ...REGISTRY_CORS,
       etag: `"${await sha256(text)}"`,
-      'cache-control': 'private, max-age=15',
-      vary: 'versimo-user-id',
+      'cache-control': cacheControl,
+      ...(vary ? { vary } : {}),
     };
+    const pem = deps.updates?.signingKey;
+    if (pem) {
+      try {
+        headers['x-versimo-signature'] = await signBody(pem, text);
+      } catch (error) {
+        logFailure('registry_sign', error);
+      }
+    }
     const sent = sentEtags(request);
-    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    if (sent.includes(headers.etag!) || sent.includes('*')) return new Response(null, { status: 304, headers });
     return new Response(text, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
   }
 
@@ -1085,6 +1256,8 @@ export function createApp(deps: Deps) {
     if (url.pathname === '/api/auth/login' && method === 'GET') return login(url);
     // The issuer signs its logout tokens, so this sits before the session and Origin checks.
     if (url.pathname === '/api/auth/back-channel-logout' && method === 'POST') return backChannelLogout(request);
+    // The issuer signs its account data tokens too, so this sits before the session and Origin checks.
+    if (url.pathname === '/api/auth/account-data' && method === 'POST') return accountData(request);
     if (url.pathname === LOGOUT && method === 'POST') return logout(request);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.
@@ -1111,9 +1284,14 @@ export function createApp(deps: Deps) {
       }
     }
 
-    if (parts[0] === 'api' && parts[1] === 'registry' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+    if (
+      parts[0] === 'api' &&
+      parts[1] === 'registry' &&
+      (parts.length === 3 || (parts.length === 4 && parts[3] === 'raw.json')) &&
+      (method === 'GET' || method === 'OPTIONS')
+    ) {
       try {
-        return await publicRegistry(request, parts[2]);
+        return await publicRegistry(request, parts[2], parts.length === 4);
       } catch (error) {
         logFailure('registry', error);
         return json({ error: 'Something went wrong' }, 500, REGISTRY_CORS);
@@ -1150,6 +1328,7 @@ export function createApp(deps: Deps) {
       }
       if (method === 'DELETE') {
         const names = (await store.listModules(p.id)).map((m) => m.module);
+        await updates.deleteProject(p.id);
         await store.deleteProject(s.uid, p.id);
         await purgeRecords(p.id, names);
         tell('project_deleted');
@@ -1160,6 +1339,7 @@ export function createApp(deps: Deps) {
     if (sub === 'github' && !moduleName) return githubProject(s, p.id, request);
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
+    if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
