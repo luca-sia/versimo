@@ -112,8 +112,9 @@ export async function stableUuid(...parts: string[]): Promise<string> {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
+const projectPrefix = (projectId: string) => `updates/${projectId}/`;
 const assetKey = (projectId: string, hash: string) => `${assetPrefix(projectId)}${hash}`;
-const assetPrefix = (projectId: string) => `updates/${projectId}/assets/`;
+const assetPrefix = (projectId: string) => `${projectPrefix(projectId)}assets/`;
 const bundleKey = (projectId: string, module: string, version: string, platform: Platform, runtime: string) =>
   `updates/${projectId}/bundles/${module}/${version}/${platform}/${encodeURIComponent(runtime)}.json`;
 
@@ -463,5 +464,22 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     return res;
   }
 
-  return { manifest, asset, missingAssets, putAsset, publishBundle };
+  /** Deletes every bundle and asset stored for one project. */
+  async function deleteProject(projectId: string): Promise<void> {
+    if (!deps.bucket) return;
+    const b = deps.bucket;
+    const prefix = projectPrefix(projectId);
+    const keys: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await b.list({ prefix, cursor });
+      keys.push(...page.objects.map((o) => o.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    for (let i = 0; i < keys.length; i += 100) {
+      await Promise.all(keys.slice(i, i + 100).map((key) => b.delete(key)));
+    }
+  }
+
+  return { manifest, asset, missingAssets, putAsset, publishBundle, deleteProject };
 }

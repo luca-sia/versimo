@@ -66,6 +66,9 @@ func segmentsOf(path string) []string {
 	if path == "/" {
 		return nil
 	}
+	if path == "" {
+		return []string{""}
+	}
 	return strings.Split(path[1:], "/")
 }
 
@@ -124,6 +127,15 @@ func ValidateRegistry(value any) ValidationResult {
 	case nil:
 		return ValidationResult{false, []string{"registry must be an object"}}
 	default:
+		if r, ok := v.(RegistryRecord); ok {
+			if r.Routes == nil {
+				r.Routes = []RegistryRoute{}
+			}
+			if r.Holders == nil {
+				r.Holders = []RegistryHolder{}
+			}
+			v = r
+		}
 		raw, err := json.Marshal(v)
 		if err != nil || json.Unmarshal(raw, &rec) != nil || rec == nil {
 			return ValidationResult{false, []string{"registry must be an object"}}
@@ -291,6 +303,13 @@ routes:
 	return nil
 }
 
+func copyStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	return Ptr(*p)
+}
+
 func fillHolder(h RegistryHolder, record *ModuleRecord, userID string, available map[string][]string) FilledHolder {
 	inApp := func(v string) bool {
 		if available == nil {
@@ -308,7 +327,7 @@ func fillHolder(h RegistryHolder, record *ModuleRecord, userID string, available
 		if props == nil {
 			props = map[string]any{}
 		}
-		return FilledHolder{Holder: h.Holder, Module: h.Module, Version: version, Channel: channel, Reason: reason, Props: props}
+		return FilledHolder{Holder: h.Holder, Module: h.Module, Version: copyStringPtr(version), Channel: copyStringPtr(channel), Reason: reason, Props: props}
 	}
 
 	if h.Version != nil {

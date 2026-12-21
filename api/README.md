@@ -18,12 +18,13 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
 | `PATCH /api/projects/:id` `{ name }` | Rename |
-| `DELETE /api/projects/:id` | Delete, with its modules and history |
+| `DELETE /api/projects/:id` | Delete, with its modules, history, update bundles and assets |
 | `POST /api/projects/:id/modules` `{ module, current, last? }` | New module |
 | `POST /api/projects/:id/modules/:module/draft` `{ version, patch? }` | Draft next at 0% |
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
@@ -40,6 +41,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
 | `PUT /api/projects/:id/posthog` `{ region, projectId, apiKey }` | Connect your PostHog (`eu` or `us`, the project number, a personal API key with feature flag read and write). The key is checked with PostHog, sealed, saved, and every module's flag is written |
 | `DELETE /api/projects/:id/posthog` | Disconnect. The flags stay in PostHog |
+| `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
+| `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
+| `DELETE /api/projects/:id/slack` | Stop the alerts |
 | `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality |
 | `DELETE /api/projects/:id/ai` | Remove the key. Reviews stop |
@@ -48,7 +52,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
 | `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds in the app and, when the edge cache is on, up to 60 seconds at the edge (see [Edge cache for records](#edge-cache-for-records)). `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. Any miss is a 404 |
 | `GET /api/runtime/:readKey.json` | Every module of the project in one runtime file for the app runtime. No session, CORS open, cached for 15 seconds. A strong `ETag` and `If-None-Match` give a 304 when nothing changed. `app` is a hash of the project id, not the id. Any miss is a 404 |
-| `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. Not signed yet (LV-3078). CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
+| `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
+| `GET /api/registry/:readKey/raw.json` | The saved registry record unchanged for Swift and Kotlin apps that pass `available` and fill it themselves. `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. CORS open, `public` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
 | `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
 | `GET`, `POST`, `DELETE /api/projects/:id/deploy-key` | The same for the deploy key, `{ deployKey: "vdk_..." }` |
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
@@ -92,6 +97,18 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 
 A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
 
+## Slack alerts
+
+With a webhook saved, every promote and rollback posts one line, from the app or from CI with the deploy key:
+
+> Versimo: Shop / billing rolled back from 2.4.0 to 2.3.0 by Deploy key.
+
+- A draft or a rollout step posts nothing.
+- A Slack failure never blocks or undoes a change. It is logged.
+- Only `https://hooks.slack.com/services/...` is accepted. The URL is sealed like the PostHog key (purpose `slack-webhook`).
+
+Email alerts are not built. Health check alerts from your own monitor are separate, see [docs/health.md](../docs/health.md#alerts).
+
 ## PostHog flags
 
 A project can drive flags in its owner's own PostHog. Once connected, every module change (new module, draft, rollout, promote, rollback) writes the module's share to the flag `versimo-<module>`: released to 100%, payload `{"rollout": n}`. Apps that read flags with `postHogRollout` from the `versimo` package then follow the slider within their cache TTL, with no deploy. See [PostHog flags drive next](../docs/usage.md#posthog-flags-drive-next).
@@ -115,7 +132,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - A rollback or promote only switches the record. The update date is the newer of the bundle date and the history row that last moved a channel to that version, so apps on the newer bundle go back on their next check with nothing uploaded. A rollout step or a draft of next leaves the update of users on current as it was.
 - Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache, always as `application/octet-stream` with `nosniff` and a `sandbox` content security policy, since they share the versimo.dev origin. The manifest carries each asset's real type.
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
-- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Without the bucket the update routes answer 503.
+- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, deletes them. Without the bucket the update routes answer 503.
 
 ## AI review on your own key
 
@@ -151,7 +168,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`.
 
 ## Tests
 
@@ -172,7 +189,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
     npm run release -- promote            # next to 100%, then checks /api/health
     npm run release -- rollback           # next off again, or current back to last
 
-- If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up, served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
+- If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up and a real read path (the projects and modules tables), served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
 - If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
 - The automatic return runs only during `promote`. A failure later needs `rollback`. Wrangler only lists the last 10 versions, so an older last needs a manual `npx wrangler rollback`.
 - Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
@@ -200,7 +217,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
 
 ## First deploy
 
-1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
+1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` (Lucasia ID asks `https://versimo.dev/api/auth/account-data` for export and delete from it, so deploy migration 0010 and this route before the address is registered on live accounts) and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
 2. **Make the database.** On the Postgres 18 server, create a `versimo` database and a `versimo_app` role that owns it, then run the migration:
 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0001_init.sql
@@ -211,6 +228,9 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0012_slack_alerts.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

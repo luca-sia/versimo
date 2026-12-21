@@ -71,7 +71,7 @@ resolve(record, "user-42") // Resolution(version, channel, reason, bucket)
 record.toJson()
 ```
 
-Records are immutable data classes. Transitions return a new one and never change the input. Saving it is your job. Set `nowMillis` in `TransitionOptions` to fix the time in tests. `ModuleRecord.fromJson` parses and validates, and `validateRecord` checks any parsed JSON value.
+Records are immutable data classes. Transitions return a new one and never change the input. Saving it is your job. Set `nowMillis` in `TransitionOptions` to fix the time in tests. `ModuleRecord.fromJson` parses and validates, and `validateRecord` checks any parsed JSON value. `planRelease(ReleaseInput(...))` dry runs a native release. See [docs/release-flow.md](../../docs/release-flow.md).
 
 ## On demand feature modules
 

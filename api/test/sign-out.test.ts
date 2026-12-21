@@ -210,6 +210,37 @@ describe('POST /api/auth/back-channel-logout', () => {
     assert.equal(asked, 1);
   });
 
+  it('refuses a chunked body over the limit without reading it all', async () => {
+    const { app } = setUp();
+    let chunks = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks >= 64) {
+          controller.close();
+          return;
+        }
+        chunks += 1;
+        controller.enqueue(new Uint8Array(1024).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request(BACK_CHANNEL, {
+      method: 'POST',
+      headers: { 'content-type': FORM },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    assert.equal(request.headers.get('content-length'), null);
+    const res = await app(request);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: 'invalid_request' });
+    assert.equal(cancelled, true);
+    assert.ok(chunks <= 18, `read ${chunks} chunks`);
+  });
+
   it('is a POST only', async () => {
     const { app } = setUp();
     assert.notEqual((await app(new Request(BACK_CHANNEL))).status, 200);

@@ -22,6 +22,7 @@ interface ProjectRow extends Project {
   ownerId: string;
   github?: GithubLink | null;
   posthog?: PosthogStored | null;
+  slack?: string | null;
   ai?: AiStored | null;
   keys?: Partial<Record<KeyKind, string | null>>;
 }
@@ -35,6 +36,7 @@ export class MemoryStore implements Store {
   private history: (HistoryEntry & { projectId: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private ended = new Map<string, { sid: string; at: number }>();
+  private usedTokens = new Map<string, number>();
   private ids = 0;
 
   private id(): string {
@@ -265,9 +267,49 @@ export class MemoryStore implements Store {
   async sessionEnded(sid: string): Promise<boolean> {
     return [...this.ended.values()].some((row) => row.sid === sid);
   }
+
+  async getSlack(ownerId: string, projectId: string): Promise<string | null> {
+    const row = this.projects.get(projectId);
+    return row && row.ownerId === ownerId ? (row.slack ?? null) : null;
+  }
+
+  async setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean> {
+    const row = this.projects.get(projectId);
+    if (!row || row.ownerId !== ownerId) return false;
+    row.slack = sealedUrl;
+    row.updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  async findUser(issuer: string, subject: string): Promise<User | null> {
+    return this.users.get(`${issuer} ${subject}`) ?? null;
+  }
+
+  async eraseUser(userId: string): Promise<boolean> {
+    const key = [...this.users].find(([, u]) => u.id === userId)?.[0];
+    if (key === undefined) return false;
+    this.users.delete(key);
+    for (const [id, p] of [...this.projects]) {
+      if (p.ownerId !== userId) continue;
+      this.projects.delete(id);
+      this.modules.delete(id);
+      this.registries.delete(id);
+      this.history = this.history.filter((h) => h.projectId !== id);
+      this.archive = this.archive.filter((a) => a.projectId !== id);
+    }
+    return true;
+  }
+
+  async useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean> {
+    const cutoff = Date.now() - keepSeconds * 1000;
+    for (const [id, at] of this.usedTokens) if (at <= cutoff) this.usedTokens.delete(id);
+    if (this.usedTokens.has(jti)) return false;
+    this.usedTokens.set(jti, Date.now());
+    return true;
+  }
 }
 
-function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, ...project }: ProjectRow): Project {
+function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, slack: ______, ...project }: ProjectRow): Project {
   return { ...project };
 }
 
