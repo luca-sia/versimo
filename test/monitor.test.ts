@@ -239,6 +239,50 @@ test('refuses a check URL that is not http or https, or carries userinfo', async
   }
 });
 
+test('an invalid check URL still lets the metric checks roll back, then reports the error', async () => {
+  for (const url of ['ftp://b.test/h', 'https://user:pass@b.test/h']) {
+    const { store, records } = memoryStore({ billing: makeRecord() });
+    const alerts: HealthAlert[] = [];
+    const { f, calls } = fakeFetch(() => new Response('ok'));
+    const monitor = createHealthMonitor({
+      store,
+      checks: { billing: { url, maxLatencyMs: 1 } },
+      observe: () => ({ latencyMs: 2 }),
+      alert: (a) => void alerts.push(a),
+      fetch: f,
+    });
+    await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.code === 'INVALID_INPUT', url);
+    assert.equal(calls.length, 0, url);
+    assert.equal(records.billing?.current, '2.3.1', url);
+    assert.equal(alerts.length, 1, url);
+    assert.equal(alerts[0]?.rolledBack, true, url);
+    assert.deepEqual(alerts[0]?.failures.map((x) => x.check), ['latency'], url);
+  }
+});
+
+test('an allowUrl hook that throws still lets the metric checks roll back, then reports the error', async () => {
+  const { store, records } = memoryStore({ billing: makeRecord() });
+  const alerts: HealthAlert[] = [];
+  const failure = new Error('DNS lookup failed');
+  const { f, calls } = fakeFetch(() => new Response('ok'));
+  const monitor = createHealthMonitor({
+    store,
+    checks: { billing: { url: 'https://billing.test/health', maxLatencyMs: 1 } },
+    observe: () => ({ latencyMs: 2 }),
+    allowUrl: () => {
+      throw failure;
+    },
+    alert: (a) => void alerts.push(a),
+    fetch: f,
+  });
+  await assert.rejects(monitor.check('billing'), (e: unknown) => e === failure);
+  assert.equal(calls.length, 0);
+  assert.equal(records.billing?.current, '2.3.1');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]?.rolledBack, true);
+  assert.deepEqual(alerts[0]?.failures.map((x) => x.check), ['latency']);
+});
+
 const redirectTo = (status: number, location: string) => new Response(null, { status, headers: { location } });
 
 test('a redirect to an allowed URL is followed, checked and does not roll back', async () => {

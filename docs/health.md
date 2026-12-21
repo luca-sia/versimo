@@ -16,7 +16,7 @@ A value equal to the limit passes.
 
 ## URL safety
 
-The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. A redirect from the check `url` (up to 20) is followed only when its target passes the same checks, and the final status decides the check. A redirect to a refused target is a configuration error: `check` throws `INVALID_INPUT` naming the target, `start` passes it to `onError`, and the redirect alone rolls nothing back. The error rate and latency checks still run first, and can still roll back and alert. Fix the `url` or `allowUrl`, because the URL is not checked until then. A `url` that `allowUrl` refuses is treated the same way. The alert webhook never follows a redirect: a 3xx answer is an error.
+The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. A redirect from the check `url` (up to 20) is followed only when its target passes the same checks, and the final status decides the check. A check `url` that breaks these rules, a redirect to a target that breaks them or that `allowUrl` refuses, and a `url` that `allowUrl` refuses are configuration errors: the URL is never fetched, `check` throws `INVALID_INPUT` (naming the target for a bad redirect), and `start` passes it to `onError`. The error rate and latency checks still run first, and can still roll back and alert. Fix the `url` or `allowUrl`, because the URL is not checked until then. An `allowUrl` hook that throws, for example because a DNS lookup fails, fails closed the same way: the URL is never fetched, the error rate and latency checks still run first and can still roll back and alert, and `check` throws the hook error at the end. The alert webhook never follows a redirect: a 3xx answer is an error.
 
 A hosted runner must not pass tenant URLs to the monitor. Check URLs and alert webhooks are operator configuration. When a URL could be influenced by anyone else, pass an `allowUrl` hook that returns false for loopback, private, link local and metadata addresses:
 
@@ -28,7 +28,7 @@ const monitor = createHealthMonitor({
 });
 ```
 
-The hook runs before the check URL fetch, before each redirect target and before the alert POST.
+The hook runs before the check URL fetch, before each redirect target and before the alert POST. If it throws, nothing is fetched.
 
 ## What happens on a failure
 
