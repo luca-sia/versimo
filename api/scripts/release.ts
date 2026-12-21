@@ -157,15 +157,16 @@ export async function rollback(deps: ReleaseDeps) {
 }
 
 /**
- * GET /api/health: 200 with the database up, and when versionId is given, served by that Worker
- * version. A promote is checked against the version it promoted, not just any healthy one.
+ * GET /api/health: 200 with the database up and a real read path (projects and modules), and
+ * when versionId is given, served by that Worker version. A promote is checked against the
+ * version it promoted, not just any healthy answer.
  */
 export async function answersHealthy(doFetch: typeof fetch, base: string, versionId?: string): Promise<boolean> {
   try {
     const res = await doFetch(`${base}/api/health`, { signal: AbortSignal.timeout(5000), headers: { 'cache-control': 'no-store' } });
     if (!res.ok) return false;
-    const body = (await res.json()) as { status?: string; db?: string; version?: string };
-    if (body.status !== 'ok' || body.db !== 'ok') return false;
+    const body = (await res.json()) as { status?: string; db?: string; read?: string; version?: string };
+    if (body.status !== 'ok' || body.db !== 'ok' || body.read !== 'ok') return false;
     return !versionId || body.version === versionId;
   } catch {
     return false;

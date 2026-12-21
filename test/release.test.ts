@@ -180,6 +180,35 @@ test('malformed modules and records are refused with a Versimo error, never a ra
   refused({ ...base, records: [rec('billing', { current: '2.4.0' }), rec('billing', { current: '2.4.1' })] }, 'INVALID_INPUT', /billing twice/);
 });
 
+test('an empty release input is refused with a Versimo error, never a raw TypeError', () => {
+  refused(null as never, 'INVALID_INPUT', /release/);
+  refused(undefined as never, 'INVALID_INPUT', /release/);
+  refused([] as never, 'INVALID_INPUT', /release/);
+});
+
+test('an unchanged module that is already unhealthy warns that the empty holder is in force from day one', () => {
+  const own = [rec('sign-in', { healthy: false })];
+  const plan = planRelease({ release: '4.2.0', platform: 'ios', modules: [{ module: 'sign-in', version: '1.1.0' }], records: own }, { now: NOW });
+  const [signIn] = plan.modules;
+  assert.deepEqual(signIn!.warnings, ['LAST_NOT_IN_APP_ALREADY']);
+  const registry: RegistryRecord = {
+    format: 1,
+    registry: 'shop-app',
+    updatedAt: NOW,
+    routes: [{ path: '/sign-in', holder: 'sign-in' }],
+    holders: [{ holder: 'sign-in', module: 'sign-in' }],
+  };
+  const ctx = { userId: 'u1', available: { 'sign-in': signIn!.ship } };
+  const [resolved] = resolveRegistry(registry, plan.records, ctx);
+  assert.deepEqual([resolved!.version, resolved!.reason], [null, 'NOT_IN_APP']);
+});
+
+test('a changed module that is already unhealthy during the switch warns that the empty holder is in force from day one', () => {
+  const own = [rec('billing', { last: '2.3.1', current: '2.4.0', healthy: false })];
+  const plan = planRelease({ release: '4.2.0', platform: 'ios', modules: [{ module: 'billing', version: '2.5.0' }], records: own }, { now: NOW });
+  assert.deepEqual(plan.modules[0]!.warnings, ['LAST_NOT_IN_APP_ALREADY']);
+});
+
 test('fields a record may carry from the API are ignored', () => {
   const plan = planRelease({ ...base, records: [{ ...rec('billing', { last: '2.3.1', current: '2.4.0' }), app: 'shop' } as never] }, { now: NOW });
   assert.equal(plan.modules[0]!.to, '2.5.0');
