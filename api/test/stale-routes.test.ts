@@ -77,7 +77,7 @@ describe('stale records route', () => {
     await seedModule(store, project.id, 'fresh', { current: '2.0.0', at: freshAt });
     const ci = (path: string, key = deployKey) =>
       app(new Request(ORIGIN + path, { headers: key ? { authorization: `Bearer ${key}` } : {} }));
-    return { app, store, project, deployKey, readKey, ci, lastAt, currentAt, nextAt, freshAt };
+    return { app, store, session, project, deployKey, readKey, ci, lastAt, currentAt, nextAt, freshAt };
   };
 
   it('needs a deploy key', async () => {
@@ -118,4 +118,26 @@ describe('stale records route', () => {
     });
     assert.deepEqual(await (await ci('/api/deploy/stale?days=60')).json(), { stale: [] });
   });
-});
+
+  it('leaves a module marked never stale out of the report until unmarked', async () => {
+    const { app, session, project, ci, lastAt, currentAt, freshAt } = await setup();
+    const base = `/api/projects/${project.id}/modules`;
+    const marked = await call(app, session, 'POST', `${base}/billing/never-stale`, {
+      neverStale: true,
+      reason: 'Kill switch',
+    });
+    assert.equal(marked.status, 200);
+    assert.deepEqual(await (await ci('/api/deploy/stale')).json(), { stale: [] });
+    assert.deepEqual(await (await ci('/api/deploy/stale?days=1')).json(), {
+      stale: [{ module: 'fresh', slot: 'current', version: '2.0.0', at: freshAt }],
+    });
+    const cleared = await call(app, session, 'POST', `${base}/billing/never-stale`, { neverStale: false });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(await (await ci('/api/deploy/stale')).json(), {
+      stale: [
+        { module: 'billing', slot: 'last', version: '1.0.0', at: lastAt },
+        { module: 'billing', slot: 'current', version: '1.1.0', at: currentAt },
+      ],
+    });
+  });
+})

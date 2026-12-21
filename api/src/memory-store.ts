@@ -26,6 +26,7 @@ interface ProjectRow extends Project {
   ownerId: string;
   github?: GithubLink | null;
   posthog?: PosthogStored | null;
+  slack?: string | null;
   ai?: AiStored | null;
   keys?: Partial<Record<KeyKind, string | null>>;
 }
@@ -294,6 +295,7 @@ export class MemoryStore implements Store {
     const out: StaleSlot[] = [];
     const modules = [...(this.modules.get(projectId)?.values() ?? [])].sort((a, b) => a.module.localeCompare(b.module));
     for (const m of modules) {
+      if (m.neverStale) continue;
       for (const slot of ['last', 'current', 'next'] as const) {
         const version = m[slot];
         if (!version) continue;
@@ -393,6 +395,19 @@ export class MemoryStore implements Store {
     return [...this.ended.values()].some((row) => row.sid === sid);
   }
 
+  async getSlack(ownerId: string, projectId: string): Promise<string | null> {
+    const row = this.projects.get(projectId);
+    return row && row.ownerId === ownerId ? (row.slack ?? null) : null;
+  }
+
+  async setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean> {
+    const row = this.projects.get(projectId);
+    if (!row || row.ownerId !== ownerId) return false;
+    row.slack = sealedUrl;
+    row.updatedAt = new Date().toISOString();
+    return true;
+  }
+
   async findUser(issuer: string, subject: string): Promise<User | null> {
     return this.users.get(`${issuer} ${subject}`) ?? null;
   }
@@ -417,7 +432,7 @@ export class MemoryStore implements Store {
   }
 }
 
-function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, ...project }: ProjectRow): Project {
+function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, slack: ______, ...project }: ProjectRow): Project {
   return { ...project };
 }
 
