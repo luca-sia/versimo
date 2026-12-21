@@ -177,6 +177,16 @@ class ClientTests(unittest.TestCase):
             Client("https://example.test", fetch=lambda url: (200, b"<html>")).record("billing")
         self.assertEqual(ctx.exception.code, "SOURCE_ERROR")
 
+    def test_url_source_allows_http_and_https_only(self):
+        from unittest.mock import patch
+
+        with patch("urllib.request.OpenerDirector.open") as open_url:
+            for url in ["file:///etc/passwd", "ftp://example.test/records", "data:text/plain,hi"]:
+                with self.assertRaises(VersimoError) as ctx:
+                    Client(url)
+                self.assertEqual(ctx.exception.code, "INVALID_INPUT", url)
+            open_url.assert_not_called()
+
     def test_url_source_over_http(self):
         import json
         from http.server import BaseHTTPRequestHandler, HTTPServer
