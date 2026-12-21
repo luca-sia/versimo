@@ -170,16 +170,17 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (!valid.ok) throw new VersimoError('INVALID_RECORD', `Invalid record for "${module}": ${valid.errors.join('; ')}`);
 
     const checks = checksFor(module) ?? {};
-    validateChecks(checks);
     let observation: HealthObservation = {};
-    // A refused URL or redirect is a configuration error. It is thrown after the other checks,
-    // so a bad `url` never stops an error rate or latency rollback.
-    let urlError: VersimoError | undefined;
+    // A refused or invalid URL, or a throwing `allowUrl` hook, fails closed without a fetch.
+    // Its error is thrown after the other checks, so it never stops an error rate or latency rollback.
+    let urlError: unknown = undefined;
+    let urlFailed = false;
     if (checks.url !== undefined) {
       try {
+        validateChecks(checks);
         observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000, options.allowUrl);
       } catch (err) {
-        if (!(err instanceof VersimoError)) throw err;
+        urlFailed = true;
         urlError = err;
       }
     }
@@ -190,8 +191,8 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (result.rolledBack) await options.store.write(result.record);
 
     if (result.verdict.healthy) {
-      // Without the URL check we cannot tell that the version has recovered.
-      if (urlError === undefined) alerted.delete(module);
+      // Without a completed URL check we cannot tell that the version has recovered.
+      if (!urlFailed) alerted.delete(module);
     } else if (result.rolledBack || alerted.get(module) !== record.current) {
       alerted.set(module, record.current);
       const base = {
@@ -204,7 +205,7 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
       };
       await sendAlert({ ...base, text: alertText(base) });
     }
-    if (urlError !== undefined) throw urlError;
+    if (urlFailed) throw urlError;
     return { ...result, module, observation };
   }
 
