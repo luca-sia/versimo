@@ -221,4 +221,81 @@ class VectorsTest {
         val ex = assertFailsWith<VersimoException> { RegistryRecord.fromJson("{\"format\":2}") }
         assertEquals(ErrorCode.INVALID_RECORD, ex.code)
     }
+
+    private fun releaseRecord(v: Any?): ModuleRecord {
+        if (v !is Map<*, *>) throw TypeRuledOut()
+        val module = v["module"] as? String ?: throw TypeRuledOut()
+        val current = v["current"] as? String ?: throw TypeRuledOut()
+        val updatedAt = v["updatedAt"] as? String ?: throw TypeRuledOut()
+        val rollout = (v["rollout"] as? Number)?.toInt() ?: throw TypeRuledOut()
+        val healthy = v["healthy"] as? Boolean ?: throw TypeRuledOut()
+        val last = when (val x = v["last"]) {
+            null -> null
+            is String -> x
+            else -> throw TypeRuledOut()
+        }
+        val next = when (val x = v["next"]) {
+            null -> null
+            is String -> x
+            else -> throw TypeRuledOut()
+        }
+        return ModuleRecord(module, last, current, next, rollout, healthy, updatedAt)
+    }
+
+    private fun releaseInts(v: Any?): List<Int>? = when (v) {
+        null -> null
+        is List<*> -> v.map { (it as? Number)?.toInt() ?: throw TypeRuledOut() }
+        else -> throw TypeRuledOut()
+    }
+
+    private fun releaseInput(raw: Any?): ReleaseInput {
+        if (raw !is Map<*, *>) throw TypeRuledOut()
+        val release = raw["release"] as? String ?: throw TypeRuledOut()
+        val platform = raw["platform"] as? String ?: throw TypeRuledOut()
+        val modules = (raw["modules"] as? List<*> ?: throw TypeRuledOut()).map { m ->
+            if (m !is Map<*, *>) throw TypeRuledOut()
+            val module = m["module"] as? String ?: throw TypeRuledOut()
+            val version = m["version"] as? String ?: throw TypeRuledOut()
+            ReleaseModule(module, version)
+        }
+        val records = (raw["records"] as? List<*> ?: throw TypeRuledOut()).map { releaseRecord(it) }
+        val switchAfter = when (val x = raw["switchAfter"]) {
+            null -> null
+            is Number -> x.toInt()
+            else -> throw TypeRuledOut()
+        }
+        return ReleaseInput(
+            release,
+            platform,
+            modules,
+            records,
+            releaseInts(raw["storeSteps"]),
+            switchAfter,
+            releaseInts(raw["switchSteps"]),
+        )
+    }
+
+    @Test
+    fun releasePlan() {
+        val cases = list("releasePlan")
+        assertEquals(33, cases.size)
+        for (c in cases) {
+            val name = c["name"] as String
+            val error = c["error"] as String?
+            val input = try {
+                releaseInput(c["input"])
+            } catch (e: TypeRuledOut) {
+                assertEquals(true, error == "INVALID_INPUT" || error == "INVALID_RECORD", "$name: input the types reject should be an error case")
+                continue
+            }
+            val opts = TransitionOptions(c["by"] as String?, Instant.parse(c["now"] as String).toEpochMilli())
+            if (error != null) {
+                val ex = assertFailsWith<VersimoException>(name) { planRelease(input, opts) }
+                assertEquals(error, ex.code.name, name)
+            } else {
+                val plan = planRelease(input, opts)
+                assertEquals(c["expected"], Json.parse(Json.stringify(plan.toMap())), name)
+            }
+        }
+    }
 }
