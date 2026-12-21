@@ -154,7 +154,7 @@ test('describes every command the same way for the CLI and the MCP', () => {
 });
 
 test('refuses a release file that is not a JSON object with a Versimo error', async () => {
-  for (const body of ['null', '[]', '"text"']) {
+  for (const body of ['', '  ', '{', 'null', '[]', '"text"']) {
     const { context } = fakeContext([], { 'versimo.release.json': body });
     await assert.rejects(
       runCommand(context, 'release-plan', {}),
