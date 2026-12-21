@@ -34,6 +34,7 @@ type ReleaseInput struct {
 type ReleaseWarning string
 
 const (
+	WarningLastNotInAppAlready      ReleaseWarning = "LAST_NOT_IN_APP_ALREADY"
 	WarningLastNotInApp             ReleaseWarning = "LAST_NOT_IN_APP"
 	WarningLastNotInAppDuringSwitch ReleaseWarning = "LAST_NOT_IN_APP_DURING_SWITCH"
 	WarningNextNotInApp             ReleaseWarning = "NEXT_NOT_IN_APP"
@@ -223,17 +224,18 @@ func PlanRelease(input ReleaseInput, o TransitionOptions) (ReleasePlan, error) {
 			dropLast = record.Last
 		}
 		warnings := []ReleaseWarning{}
-		if changed {
-			if record.Last != nil {
+		if record.Last != nil {
+			switch {
+			case !record.Healthy:
+				warnings = append(warnings, WarningLastNotInAppAlready)
+			case changed:
 				warnings = append(warnings, WarningLastNotInAppDuringSwitch)
-			}
-		} else {
-			if record.Last != nil {
+			default:
 				warnings = append(warnings, WarningLastNotInApp)
 			}
-			if record.Next != nil {
-				warnings = append(warnings, WarningNextNotInApp)
-			}
+		}
+		if !changed && record.Next != nil {
+			warnings = append(warnings, WarningNextNotInApp)
 		}
 		var rollback *ReleaseRollback
 		if after.Last != nil {

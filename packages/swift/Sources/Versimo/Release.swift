@@ -6,6 +6,7 @@ public let switchOnSteps: [Int] = [10, 50, 100]
 
 /// A risk the release plan shows for one module.
 public enum ReleaseWarning: String, Equatable, Sendable {
+    case lastNotInAppAlready = "LAST_NOT_IN_APP_ALREADY"
     case lastNotInApp = "LAST_NOT_IN_APP"
     case lastNotInAppDuringSwitch = "LAST_NOT_IN_APP_DURING_SWITCH"
     case nextNotInApp = "NEXT_NOT_IN_APP"
@@ -230,12 +231,10 @@ public func planRelease(_ input: ReleaseInput, options: TransitionOptions = Tran
             records[recordIndex[module]!] = after
         }
         var warnings: [ReleaseWarning] = []
-        if changed {
-            if record.last != nil { warnings.append(.lastNotInAppDuringSwitch) }
-        } else {
-            if record.last != nil { warnings.append(.lastNotInApp) }
-            if record.next != nil { warnings.append(.nextNotInApp) }
+        if record.last != nil {
+            warnings.append(!record.healthy ? .lastNotInAppAlready : changed ? .lastNotInAppDuringSwitch : .lastNotInApp)
         }
+        if !changed && record.next != nil { warnings.append(.nextNotInApp) }
         modules.append(ReleaseModulePlan(
             module: module,
             from: record.current,

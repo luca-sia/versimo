@@ -48,4 +48,4 @@ A release file whose content is not a JSON object is refused with `INVALID_INPUT
 
 In code, `planRelease(input, { now, by })` gives the same plan. The input records are not changed. A module the release does not name is left alone. The dry run is the only phase Versimo runs for the store: the store steps are made in App Store Connect and Play Console.
 
-The same cases are in `releasePlan` in [spec/vectors.json](../spec/vectors.json). TypeScript passes them. The Swift, Kotlin, Python and Go ports follow.
+The same cases are in `releasePlan` in [spec/vectors.json](../spec/vectors.json). TypeScript, Swift, Kotlin, Python and Go pass them.

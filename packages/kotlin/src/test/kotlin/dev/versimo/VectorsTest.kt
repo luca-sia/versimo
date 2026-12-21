@@ -278,7 +278,7 @@ class VectorsTest {
     @Test
     fun releasePlan() {
         val cases = list("releasePlan")
-        assertEquals(29, cases.size)
+        assertEquals(33, cases.size)
         for (c in cases) {
             val name = c["name"] as String
             val error = c["error"] as String?

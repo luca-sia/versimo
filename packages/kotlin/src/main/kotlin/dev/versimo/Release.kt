@@ -133,12 +133,16 @@ fun planRelease(input: ReleaseInput, options: TransitionOptions = TransitionOpti
             records[index.getValue(module)] = after
         }
         val warnings = mutableListOf<String>()
-        if (changed) {
-            if (record.last != null) warnings.add("LAST_NOT_IN_APP_DURING_SWITCH")
-        } else {
-            if (record.last != null) warnings.add("LAST_NOT_IN_APP")
-            if (record.next != null) warnings.add("NEXT_NOT_IN_APP")
+        if (record.last != null) {
+            warnings.add(
+                when {
+                    !record.healthy -> "LAST_NOT_IN_APP_ALREADY"
+                    changed -> "LAST_NOT_IN_APP_DURING_SWITCH"
+                    else -> "LAST_NOT_IN_APP"
+                },
+            )
         }
+        if (!changed && record.next != null) warnings.add("NEXT_NOT_IN_APP")
         ReleaseModulePlan(
             module = module,
             from = record.current,

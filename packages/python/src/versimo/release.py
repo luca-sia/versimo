@@ -134,12 +134,14 @@ def plan_release(
                 after = set_rollout(after, step, by=by, now=now, reason=reason)
             after = promote(after, by=by, now=now, reason=reason)
             records[next(i for i, item in enumerate(input_records) if item is record)] = after
-        if changed:
-            warnings = [] if record["last"] is None else ["LAST_NOT_IN_APP_DURING_SWITCH"]
-        else:
-            warnings = ([] if record["last"] is None else ["LAST_NOT_IN_APP"]) + (
-                [] if record["next"] is None else ["NEXT_NOT_IN_APP"]
-            )
+        warnings = []
+        if record["last"] is not None:
+            if not record["healthy"]:
+                warnings.append("LAST_NOT_IN_APP_ALREADY")
+            else:
+                warnings.append("LAST_NOT_IN_APP_DURING_SWITCH" if changed else "LAST_NOT_IN_APP")
+        if not changed and record["next"] is not None:
+            warnings.append("NEXT_NOT_IN_APP")
         modules.append(
             {
                 "module": module,
