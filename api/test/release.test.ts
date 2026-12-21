@@ -203,16 +203,18 @@ describe('API release through Versimo', () => {
 
 describe('answersHealthy', () => {
   const reply = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
-  it('needs 200, status ok and db ok', async () => {
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test'), true);
-    assert.equal(await answersHealthy(reply(503, { status: 'error', db: 'error' }), 'https://v.test'), false);
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'error' }), 'https://v.test'), false);
+  it('needs 200, status ok, db ok and the real read path ok', async () => {
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'ok' }), 'https://v.test'), true);
+    assert.equal(await answersHealthy(reply(503, { status: 'error', db: 'error', read: 'error' }), 'https://v.test'), false);
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'error', read: 'ok' }), 'https://v.test'), false);
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test'), false, 'a bare db ok without proof of the read path is not healthy');
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'error' }), 'https://v.test'), false);
   });
   it('with a version id, needs that version to be the one answering', async () => {
-    const live = reply(200, { status: 'ok', db: 'ok', version: 'cf-v1.1.0' });
+    const live = reply(200, { status: 'ok', db: 'ok', read: 'ok', version: 'cf-v1.1.0' });
     assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.1.0'), true);
     assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.2.0'), false);
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test', 'cf-v1.1.0'), false);
+    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'ok' }), 'https://v.test', 'cf-v1.1.0'), false);
   });
   it('a network error is unhealthy, not a crash', async () => {
     const broken = (async () => {
