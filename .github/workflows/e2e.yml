@@ -18,6 +18,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            api/package-lock.json
       - run: npm ci
+      # The journey runs the real API, so it needs the API's dependencies too.
+      - run: npm ci --prefix api
+      - name: Typecheck end-to-end tests
+        run: npx tsc -p e2e/tsconfig.json
       - name: Run end-to-end tests
         run: node --import tsx --test e2e/*.test.ts
