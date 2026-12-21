@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 
 import { parseArgs } from '../scripts/archive-device.js';
 import { KEEP_DAYS, type Plan } from '../src/archive.js';
-import { initializeArchive, moveExpiredHistory, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
+import { initializeArchive, moveExpiredHistory, runArchiveNightly, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { Actor, ArchiveRequest, ArchivedHistoryEntry } from '../src/store.js';
 
@@ -483,4 +483,79 @@ describe('archive worker', () => {
     await assert.rejects(serveArchiveRequests(store, { archiveDir: other, now: NOW, planOf: () => 'free' }), /bound/);
     assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'open');
   });
+
+  for (const between of ['listHistoryInDays', 'archivedHistory'] as const) {
+    it(`keeps a row that another device moves right after ${between} is read`, async (t) => {
+      const dir = await tempArchive(t);
+      const store = new MemoryStore();
+      const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+      const made = await store.createArchiveRequest(project.id, {
+        requestedBy: user.id,
+        fromDay: dayAgo(31),
+        toDay: dayAgo(29),
+        dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+      });
+      const real = store[between].bind(store) as (...args: unknown[]) => Promise<unknown>;
+      let moved = false;
+      (store as unknown as Record<string, unknown>)[between] = async (...args: unknown[]) => {
+        const result = await real(...args);
+        // Only the read for the request's own days, not the whole-archive check.
+        if (!moved && args.length > 1) {
+          moved = true;
+          const lock = store.withArchiveLock;
+          store.withArchiveLock = async (run) => ({ ran: true, value: await run() });
+          await moveExpiredHistory(store, { archiveDir: dir, now: NOW });
+          store.withArchiveLock = lock;
+        }
+        return result;
+      };
+      let delivered: (string | null)[] = [];
+      const served = await serveArchiveRequests(store, {
+        archiveDir: dir,
+        now: NOW,
+        handoff: async (delivery) => {
+          delivered = delivery.rows.map((row) => row.to);
+        },
+      });
+      assert.equal(moved, true);
+      assert.deepEqual(served.errors, []);
+      assert.deepEqual(delivered, ['1.0.0']);
+      assert.equal((await store.listArchiveRequests(project.id, 10)).find((r) => r.id === made.id)!.status, 'done');
+    });
+  }
+
+  it('lets one of two runs at the same time do the work and the other leave cleanly', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    const results = await Promise.all([
+      runArchiveNightly(store, { archiveDir: dir, now: NOW }),
+      runArchiveNightly(store, { archiveDir: dir, now: NOW }),
+    ]);
+    assert.deepEqual(results.map((r) => r.move.rowsArchived).sort(), [0, 1]);
+    assert.deepEqual(results.map((r) => r.move.skipped ?? false).sort(), [false, true]);
+  });
+
+  for (const how of ['deleting the project', 'erasing the account'] as const) {
+    it(`removes the bundles and deliveries of a project after ${how}`, async (t) => {
+      const dir = await tempArchive(t);
+      const store = new MemoryStore();
+      const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+      await store.createArchiveRequest(project.id, {
+        requestedBy: user.id,
+        fromDay: dayAgo(31),
+        toDay: dayAgo(29),
+        dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+      });
+      await runArchiveNightly(store, { archiveDir: dir, now: NOW });
+      assert.equal((await filesUnder(dir)).length, 3); // marker, bundle, delivery
+      if (how === 'deleting the project') await store.deleteProject(user.id, project.id);
+      else await store.eraseUser(user.id);
+      await runArchiveNightly(store, { archiveDir: dir, now: NOW });
+      assert.deepEqual(await filesUnder(dir), [join(dir, 'versimo-archive-marker.json')]);
+      const marker = await initializeArchive(dir);
+      assert.deepEqual(marker.bundles, []);
+      assert.deepEqual(await verifyArchive(dir, store), { ok: true, bundles: 0, rows: 0, errors: [] });
+    });
+  }
 });

@@ -216,6 +216,10 @@ export interface Store {
   listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]>;
   /** Marks one open archive request done. False when it is missing or already done. */
   completeArchiveRequest(id: string): Promise<boolean>;
+  /** Runs `run` while holding the one archive lock. Does not run it, or wait, when another device holds it. */
+  withArchiveLock<T>(run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
+  /** Projects deleted or erased, whose files must not stay in the archive. */
+  listErasedProjects(): Promise<string[]>;
   /**
    * Records that the account session ended, once per logout token id, and drops records older than
    * keepSeconds. False when that token id was already recorded.

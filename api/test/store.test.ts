@@ -440,6 +440,18 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.archivedHistory(p.id), archivedBefore);
     });
 
+    it('remembers which projects were deleted or erased', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('erased-projects'));
+      const deleted = await store.createProject(u.id, 'Deleted');
+      const erased = await store.createProject(u.id, 'Erased');
+      await store.deleteProject(u.id, deleted.id);
+      await store.eraseUser(u.id);
+      const ids = await store.listErasedProjects();
+      assert.ok(ids.includes(deleted.id));
+      assert.ok(ids.includes(erased.id));
+    });
+
     it('records an ended session once per token id', async () => {
       const store = await make();
       const sid = `sid-${crypto.randomUUID()}`;
@@ -533,13 +545,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0010_slot_timestamps.sql', '0011_archive_binding.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0014_slot_timestamps.sql', '0015_archive_binding.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
@@ -577,6 +589,29 @@ if (url) {
       }
       assert.equal(seen.length, 3);
       assert.deepEqual([...seen].sort(), [...own].sort());
+    });
+
+    it('dates slots for history written by code that knows nothing of slot_timestamps', async () => {
+      const store = new PgStore(sql);
+      const u = await store.upsertUser(identity('old-code'));
+      const p = await store.createProject(u.id, 'Shop');
+      await sql`
+        insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind)
+        values (${p.id}, 'billing', '2025-01-01T10:00:00Z', 'promote', '1.0.0', '1.1.0', ${u.id}, 'Old', 'app')`;
+      assert.equal(await store.servedSince(p.id, 'billing', '1.1.0'), '2025-01-01T10:00:00.000Z');
+      const rows = await sql<{ kind: string; version: string }[]>`
+        select kind, version from slot_timestamps where project_id = ${p.id} order by kind`;
+      assert.deepEqual(rows.map((r) => [r.kind, r.version]), [['first', ''], ['promoted', '1.0.0'], ['served', '1.1.0']]);
+    });
+
+    it('lets only one device hold the archive lock', async () => {
+      const otherSql = postgres(url, { onnotice: () => {} });
+      const first = new PgStore(sql);
+      const second = new PgStore(otherSql);
+      const outer = await first.withArchiveLock(async () => second.withArchiveLock(async () => 'second ran'));
+      assert.deepEqual(outer, { ran: true, value: { ran: false } });
+      assert.deepEqual(await second.withArchiveLock(async () => 'free again'), { ran: true, value: 'free again' });
+      await otherSql.end();
     });
 
     it('applies the migration twice without error', async () => {

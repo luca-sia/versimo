@@ -81,6 +81,8 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
   client: r.actor_client,
 });
 
+const ARCHIVE_LOCK_KEY = 760_402_685;
+
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
   constructor(private sql: Sql) {}
@@ -432,6 +434,27 @@ export class PgStore implements Store {
     return row !== undefined && String(row.archive_id) === archiveId;
   }
 
+  async withArchiveLock<T>(run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    // A session lock, so it needs one connection for the whole run and another for the work.
+    const held = await this.sql.reserve();
+    try {
+      const [row] = await held`select pg_try_advisory_lock(${ARCHIVE_LOCK_KEY}) as locked`;
+      if (row?.locked !== true) return { ran: false };
+      try {
+        return { ran: true, value: await run() };
+      } finally {
+        await held`select pg_advisory_unlock(${ARCHIVE_LOCK_KEY})`;
+      }
+    } finally {
+      held.release();
+    }
+  }
+
+  async listErasedProjects(): Promise<string[]> {
+    const rows = await this.sql`select project_id from erased_projects`;
+    return rows.map((r) => String(r.project_id));
+  }
+
   async completeArchiveRequest(id: string): Promise<boolean> {
     const rows = await this.sql`
       update archive_requests set status = 'done' where id = ${id} and status = 'open' returning id`;
@@ -474,22 +497,6 @@ async function insertEntries(tx: postgres.TransactionSql, projectId: string, ent
     await tx`
       insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client)
       values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${actor.userId}, ${e.by}, ${actor.kind}, ${actor.client})`;
-    if (e.action !== 'rollout' && e.to !== null) {
-      await tx`
-        insert into slot_timestamps (project_id, module, kind, version, at)
-        values (${projectId}, ${e.module}, 'served', ${e.to}, ${e.at})
-        on conflict (project_id, module, kind, version) do update set at = excluded.at`;
-    }
-    if (e.action === 'promote' && e.from !== null) {
-      await tx`
-        insert into slot_timestamps (project_id, module, kind, version, at)
-        values (${projectId}, ${e.module}, 'promoted', ${e.from}, ${e.at})
-        on conflict (project_id, module, kind, version) do update set at = excluded.at`;
-    }
-    await tx`
-      insert into slot_timestamps (project_id, module, kind, version, at)
-      values (${projectId}, ${e.module}, 'first', '', ${e.at})
-      on conflict (project_id, module, kind, version) do nothing`;
   }
 }
 

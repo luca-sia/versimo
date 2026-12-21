@@ -15,7 +15,7 @@ import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 
 import type { Plan } from '../src/archive.js';
-import { initializeArchive, moveExpiredHistory, runArchiveNightly, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
+import { erasedLeftovers, initializeArchive, moveExpiredHistory, runArchiveNightly, serveArchiveRequests, verifyArchive } from '../src/archive-worker.js';
 import { PgStore } from '../src/pg-store.js';
 
 export const USAGE =
@@ -80,6 +80,18 @@ async function main(): Promise<void> {
   }
   if (options.command === 'verify') {
     const result = await verifyArchive(options.archiveDir);
+    // With a database, also report files left over from deleted or erased projects.
+    if (process.env.DATABASE_URL) {
+      const db = postgres(process.env.DATABASE_URL, { onnotice: () => {}, max: 1 });
+      try {
+        for (const path of await erasedLeftovers(new PgStore(db), options.archiveDir)) {
+          result.errors.push(`${path}: belongs to an erased project`);
+        }
+      } finally {
+        await db.end({ timeout: 5 });
+      }
+      result.ok = result.errors.length === 0;
+    }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (!result.ok) process.exitCode = 1;
     return;

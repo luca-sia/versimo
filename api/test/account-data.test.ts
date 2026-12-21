@@ -5,6 +5,7 @@ import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
 import { ACCOUNT_DATA_EVENT, fakeIdp, ISSUER, LOGOUT_EVENT, newKey, type FakeIdp, type Tamper } from './idp.js';
+import { MemoryBucket } from './updates-helpers.js';
 
 const config: Config = {
   issuer: ISSUER,
@@ -164,6 +165,25 @@ describe('the account-data address', () => {
     // Asking again, as accounts does to finish a half done delete, finds nothing.
     assert.deepEqual(await (await post(app, await idp.accountDataToken('erase'))).json(), { status: 'none' });
     assert.deepEqual(await (await post(app, await idp.accountDataToken('export'))).json(), { status: 'none' });
+  });
+
+  it('erases the update bundles and assets in the bucket, and only theirs', async () => {
+    const idp = fakeIdp('test-user', 'Test User');
+    const store = new MemoryStore();
+    const bucket = new MemoryBucket();
+    const app = createApp({ store, config, fetch: idp.fetch, updates: { bucket } });
+    const mine = await person(store, 'test-user', 'Test User');
+    const other = await person(store, 'someone-else', 'Someone Else');
+    const mineKeys = [
+      `updates/${mine.project.id}/assets/${'a'.repeat(43)}`,
+      `updates/${mine.project.id}/bundles/checkout/1.0.0/ios/1.0.0.json`,
+    ];
+    const otherKey = `updates/${other.project.id}/assets/${'b'.repeat(43)}`;
+    for (const key of [...mineKeys, otherKey]) await bucket.put(key, 'x');
+    const res = await post(app, await idp.accountDataToken('erase'));
+    assert.deepEqual(await res.json(), { status: 'erased' });
+    for (const key of mineKeys) assert.equal(bucket.objects.has(key), false, key);
+    assert.equal(bucket.objects.has(otherKey), true);
   });
 
   it('acts on a token once', async () => {

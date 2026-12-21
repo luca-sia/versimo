@@ -18,13 +18,13 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
-| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
 | `PATCH /api/projects/:id` `{ name }` | Rename |
-| `DELETE /api/projects/:id` | Delete, with its modules and history |
+| `DELETE /api/projects/:id` | Delete, with its modules, history, update bundles and assets |
 | `POST /api/projects/:id/modules` `{ module, current, last? }` | New module |
 | `POST /api/projects/:id/modules/:module/draft` `{ version, patch? }` | Draft next at 0% |
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
@@ -116,7 +116,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - A rollback or promote only switches the record. The update date is the newer of the bundle date and the history row that last moved a channel to that version, so apps on the newer bundle go back on their next check with nothing uploaded. A rollout step or a draft of next leaves the update of users on current as it was.
 - Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache, always as `application/octet-stream` with `nosniff` and a `sandbox` content security policy, since they share the versimo.dev origin. The manifest carries each asset's real type.
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
-- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Without the bucket the update routes answer 503.
+- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, deletes them. Without the bucket the update routes answer 503.
 
 ## AI review on your own key
 
@@ -152,7 +152,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries`. `migrations/0010_slot_timestamps.sql` adds `slot_timestamps`, which keeps the latest transition and earliest entry times for modules after history rows are archived. `migrations/0011_archive_binding.sql` adds `archive_binding`, which records the archive id this database has bound its moved history to, and `archived_history`, which records each history row moved into the archive with its day in the same transaction that deletes it from online history.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries`. `migrations/0014_slot_timestamps.sql` adds `slot_timestamps`, which keeps the latest transition and earliest entry times for modules after history rows are archived, written by a trigger on `history`. `migrations/0015_archive_binding.sql` adds `erased_projects` (the ids of deleted projects, written by a trigger on `projects`), `archive_binding`, which records the archive id this database has bound its moved history to, and `archived_history`, which records each history row moved into the archive with its day in the same transaction that deletes it from online history.
 
 ## Archive on devices
 
@@ -172,7 +172,7 @@ The archive stores ids, versions and action metadata only, never a person's name
     npm run archive -- serve --archive-dir /mnt/nas/versimo --plans plans.json
     npm run archive -- verify --archive-dir /mnt/nas/versimo
 
-Running `init` once creates the marker on a new archive (it is safe to run again on an existing one). `DATABASE_URL` is needed for `move`, `serve` and `nightly`. `--plans` reads a JSON object of project id to plan (`free`, `pro` or `team`). Projects not named use `--plan`, which defaults to `free` while plans are not stored yet. Run `nightly` on every always-on device, with a backup device ready, so the copy, check and handoff keep moving if one machine stops. A cheaper or free tier runs `nightly` on the local machine with the cloud or another device as backup. The full archive always lives on the local NAS. Slot and version timestamps used by the stale-slot report and update manifests are kept in `slot_timestamps` when history rows move to the archive.
+Running `init` once creates the marker on a new archive (it is safe to run again on an existing one). `DATABASE_URL` is needed for `move`, `serve` and `nightly`. `--plans` reads a JSON object of project id to plan (`free`, `pro` or `team`). Projects not named use `--plan`, which defaults to `free` while plans are not stored yet. Run `nightly` on every always-on device, with a backup device ready, so the copy, check and handoff keep moving if one machine stops. A database lock lets one device work at a time, and another that starts meanwhile does nothing and exits cleanly. The Team plan promises an answer within 1 hour, so also run `serve` every 15 minutes, for example from cron. A cheaper or free tier runs `nightly` on the local machine with the cloud or another device as backup. The full archive always lives on the local NAS. Deleting a project or a Lucasia account does not reach the NAS at once: the next `move`, `serve` or `nightly` run removes that project's bundles and deliveries, and `verify` with `DATABASE_URL` set reports any still there. Slot and version timestamps used by the stale-slot report and update manifests are kept in `slot_timestamps` when history rows move to the archive.
 
 ## Tests
 
@@ -193,7 +193,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
     npm run release -- promote            # next to 100%, then checks /api/health
     npm run release -- rollback           # next off again, or current back to last
 
-- If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up, served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
+- If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up and a real read path (the projects and modules tables), served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
 - If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
 - The automatic return runs only during `promote`. A failure later needs `rollback`. Wrangler only lists the last 10 versions, so an older last needs a manual `npx wrangler rollback`.
 - Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
@@ -233,7 +233,9 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
-       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_slot_timestamps.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0014_slot_timestamps.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0015_archive_binding.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
