@@ -149,7 +149,7 @@ class RuntimeTests(unittest.TestCase):
     def test_http_source_allows_http_and_https_only(self):
         from unittest.mock import patch
 
-        with patch("urllib.request.urlopen") as open_url:
+        with patch("urllib.request.OpenerDirector.open") as open_url:
             for url in ["file:///tmp/runtime.json", "ftp://example.test/runtime.json", "data:application/json,{}"]:
                 with self.assertRaises(versimo.VersimoError) as ctx:
                     versimo.http_runtime_source(url)

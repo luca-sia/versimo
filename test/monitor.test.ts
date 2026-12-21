@@ -239,15 +239,76 @@ test('refuses a check URL that is not http or https, or carries userinfo', async
   }
 });
 
-test('the check URL fetch does not follow redirects', async () => {
+const redirectTo = (status: number, location: string) => new Response(null, { status, headers: { location } });
+
+test('a redirect to an allowed URL is followed, checked and does not roll back', async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    const { store } = memoryStore({ billing: makeRecord() });
+    const { f, calls } = fakeFetch((url) => (url.endsWith('/health') ? redirectTo(status, '/health/') : new Response('ok')));
+    const seen: string[] = [];
+    const monitor = createHealthMonitor({
+      store,
+      checks: { billing: { url: 'http://billing.test/health' } },
+      allowUrl: (url) => {
+        seen.push(url);
+        return true;
+      },
+      fetch: f,
+    });
+    const report = await monitor.check('billing');
+    assert.equal(report.observation.urlStatus, 200, String(status));
+    assert.equal(report.rolledBack, false);
+    assert.deepEqual(seen, ['http://billing.test/health', 'http://billing.test/health/']);
+    assert.deepEqual(calls.map((c) => c.url), seen);
+    assert.ok(calls.every((c) => c.init?.redirect === 'manual'));
+  }
+});
+
+test('a redirect to a refused URL is not fetched, names the target and does not roll back', async () => {
+  for (const location of [
+    'http://127.0.0.1/secret',
+    'ftp://billing.test/health',
+    'file:///etc/passwd',
+    'https://user:pass@billing.test/health',
+    'http://[bad',
+  ]) {
+    const { store, records } = memoryStore({ billing: makeRecord() });
+    const before = records.billing?.current;
+    const { f, calls } = fakeFetch(() => redirectTo(302, location));
+    const monitor = createHealthMonitor({
+      store,
+      checks: { billing: { url: 'https://billing.test/health' } },
+      allowUrl: (url) => new URL(url).hostname === 'billing.test',
+      fetch: f,
+    });
+    await assert.rejects(
+      monitor.check('billing'),
+      (e: VersimoError) => e.code === 'INVALID_INPUT' && e.message.includes('redirects to'),
+      location,
+    );
+    assert.equal(calls.length, 1, location);
+    assert.equal(records.billing?.current, before);
+  }
+});
+
+test('the status at the end of a redirect decides the check', async () => {
   const { store } = memoryStore({ billing: makeRecord() });
-  const { f, calls } = fakeFetch(
-    () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/secret' } }),
+  const { f } = fakeFetch((url) =>
+    url.endsWith('/health') ? redirectTo(301, 'https://billing.test/down') : new Response('no', { status: 503 }),
   );
   const monitor = createHealthMonitor({ store, checks: { billing: { url: 'https://billing.test/health' } }, fetch: f });
   const report = await monitor.check('billing');
-  assert.equal(calls[0]?.init?.redirect, 'manual');
-  assert.equal(report.observation.urlStatus, 302);
+  assert.equal(report.observation.urlStatus, 503);
+  assert.equal(report.rolledBack, true);
+});
+
+test('a redirect loop fails the check after 20 redirects', async () => {
+  const { store } = memoryStore({ billing: makeRecord() });
+  const { f, calls } = fakeFetch(() => redirectTo(302, '/health'));
+  const monitor = createHealthMonitor({ store, checks: { billing: { url: 'https://billing.test/health' } }, fetch: f });
+  const report = await monitor.check('billing');
+  assert.equal(calls.length, 21);
+  assert.equal(report.observation.urlStatus, 0);
   assert.equal(report.rolledBack, true);
 });
 

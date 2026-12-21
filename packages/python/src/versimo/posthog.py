@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 
 from .errors import VersimoError
 from .types import RolloutSource
-from .url import require_http_url
+from .url import open_http_url, require_http_url
 
 # Posts a JSON body to a URL and returns (status, body).
 Poster = Callable[[str, bytes], tuple[int, bytes]]
@@ -61,10 +61,9 @@ def rollout_from_flag(flag: Any) -> Optional[int]:
 
 def _urlopen_post(timeout: float) -> Poster:
     def post(url: str, body: bytes) -> tuple[int, bytes]:
-        require_http_url(url)
         req = urllib.request.Request(url, data=body, method="POST", headers={"content-type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as res:
+            with open_http_url(req, timeout) as res:
                 return res.status, res.read()
         except urllib.error.HTTPError as err:
             return err.code, b""

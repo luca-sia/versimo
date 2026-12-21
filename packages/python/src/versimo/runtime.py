@@ -22,7 +22,7 @@ from typing import Any, Callable, Optional, Protocol, Union
 from .resolve import resolve as _resolve
 from .runtime_file import validate_runtime_file
 from .types import ModuleRecord, Resolution, RolloutSource
-from .url import require_http_url
+from .url import open_http_url, require_http_url
 
 # ("unchanged", None, None) for a 304, or ("changed", file, etag).
 FetchResult = tuple[str, Any, Optional[str]]
@@ -56,7 +56,7 @@ def http_runtime_source(url: str, timeout: float = 10.0) -> RuntimeSource:
         if etag:
             headers["if-none-match"] = etag
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as res:
+            with open_http_url(urllib.request.Request(url, headers=headers), timeout) as res:
                 return ("changed", json.loads(res.read()), res.headers.get("etag"))
         except urllib.error.HTTPError as err:
             err.close()
