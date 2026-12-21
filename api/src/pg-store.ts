@@ -184,6 +184,21 @@ export class PgStore implements Store {
     return rows.length;
   }
 
+  async getSlack(ownerId: string, projectId: string): Promise<string | null> {
+    const [row] = await this.sql`
+      select slack_webhook from projects
+      where id = ${projectId} and owner_id = ${ownerId} and slack_webhook is not null`;
+    return row ? row.slack_webhook : null;
+  }
+
+  async setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set slack_webhook = ${sealedUrl}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
+  }
+
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {
     const [row] = await this.sql`
       select ${this.sql(KEY_COLUMN[kind])} is not null as has_key from projects
