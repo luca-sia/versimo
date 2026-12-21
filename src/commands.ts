@@ -145,7 +145,13 @@ export const COMMANDS: readonly Command[] = [
     ],
     write: false,
     run: async (context, input): Promise<ReleasePlan> => {
-      const file = JSON.parse(await context.readFile((input.plan as string | undefined) ?? 'versimo.release.json')) as unknown;
+      const text = await context.readFile((input.plan as string | undefined) ?? 'versimo.release.json');
+      let file: unknown;
+      try {
+        file = JSON.parse(text);
+      } catch {
+        throw refuse('release file must be valid JSON');
+      }
       if (typeof file !== 'object' || file === null || Array.isArray(file)) throw refuse('release file must be an object');
       const plan = file as Omit<ReleaseInput, 'records'> & Partial<Pick<ReleaseInput, 'records'>>;
       const records = plan.records ?? (await context.client().list()).map((m) => ({ ...m }));
