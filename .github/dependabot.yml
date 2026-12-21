@@ -20,15 +20,18 @@ updates:
       - '/api'
     schedule:
       interval: daily
-    open-pull-requests-limit: 2
+    # Each major version gets its own pull request, so one that breaks cannot hold the rest back.
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
     groups:
       npm:
         patterns: ['*']
+        update-types: ['minor', 'patch']
       npm-security:
         applies-to: security-updates
         patterns: ['*']
+        update-types: ['minor', 'patch']
   - package-ecosystem: pip
     directories:
       - '/packages/python'
