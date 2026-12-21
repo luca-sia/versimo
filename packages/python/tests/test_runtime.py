@@ -146,6 +146,19 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(offline.version("billing"), "3.0.0")
             self.assertEqual(offline.state().origin, "disk")
 
+    def test_http_source_allows_http_and_https_only(self):
+        from unittest.mock import patch
+
+        with patch("urllib.request.OpenerDirector.open") as open_url:
+            for url in ["file:///tmp/runtime.json", "ftp://example.test/runtime.json", "data:application/json,{}"]:
+                with self.assertRaises(versimo.VersimoError) as ctx:
+                    versimo.http_runtime_source(url)
+                self.assertEqual(ctx.exception.code, "INVALID_INPUT", url)
+                with self.assertRaises(versimo.VersimoError) as ctx:
+                    create_runtime(base=url, key="rk_test", storage=False, background=False)
+                self.assertEqual(ctx.exception.code, "INVALID_INPUT", url)
+            open_url.assert_not_called()
+
     def test_http_source_sends_if_none_match(self):
         body = json.dumps(runtime_file("4.0.0")).encode()
         seen = []

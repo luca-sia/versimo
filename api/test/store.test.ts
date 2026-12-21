@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import postgres from 'postgres';
 
+import { loadMigrations } from '../scripts/migrate.js';
 import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
@@ -20,6 +21,8 @@ const billing: StoredModule = {
   rollout: 0,
   healthy: true,
   updatedAt: '2026-11-25T10:00:00.000Z',
+  neverStale: false,
+  neverStaleReason: null,
 };
 
 const entry = (action: AuditEntry['action'], to: string): AuditEntry => ({
@@ -126,6 +129,21 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.getProject(a.id, p.id).then((x) => Object.keys(x!).sort()), ['createdAt', 'id', 'name', 'updatedAt']);
       assert.equal(await store.setPosthog(a.id, p.id, null), true);
       assert.equal(await store.getPosthog(a.id, p.id), null);
+    });
+
+    it('keeps one Slack webhook per project, for its owner only', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('slack-a'));
+      const b = await store.upsertUser(identity('slack-b'));
+      const p = await store.createProject(a.id, 'Shop');
+      assert.equal(await store.getSlack(a.id, p.id), null);
+      assert.equal(await store.setSlack(b.id, p.id, 'v1.iv.data'), false);
+      assert.equal(await store.setSlack(a.id, p.id, 'v1.iv.data'), true);
+      assert.equal(await store.getSlack(a.id, p.id), 'v1.iv.data');
+      assert.equal(await store.getSlack(b.id, p.id), null);
+      assert.deepEqual(Object.keys((await store.getProject(a.id, p.id))!).sort(), ['createdAt', 'id', 'name', 'updatedAt']);
+      assert.equal(await store.setSlack(a.id, p.id, null), true);
+      assert.equal(await store.getSlack(a.id, p.id), null);
     });
 
     it('keeps one AI key per project, for its owner, and finds it for the webhook', async () => {
@@ -261,6 +279,47 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.staleSlots(other.id, 30, now), [
         { module: 'elsewhere', slot: 'current', version: '1.0.0', at: ago(90) },
       ]);
+    });
+
+    it('leaves a module marked never stale out of the stale report until unmarked', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('never-stale'));
+      const p = await store.createProject(u.id, 'Shop');
+      const now = new Date('2026-12-16T12:00:00.000Z');
+      const ago = (n: number) => new Date(now.getTime() - n * 86_400_000).toISOString();
+      await seedModule(store, p.id, 'kill-switch', { current: '1.0.0', at: ago(60) });
+      await seedModule(store, p.id, 'other', { current: '1.0.0', at: ago(60) });
+      const before = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      const marked = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: true, neverStaleReason: 'Kill switch' }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(marked?.neverStale, true);
+      assert.equal(marked?.neverStaleReason, 'Kill switch');
+      assert.equal(marked?.updatedAt, before.updatedAt);
+      assert.equal((await store.listHistory(p.id, 10)).length, 2);
+      const listed = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      assert.equal(listed.neverStale, true);
+      assert.equal(listed.neverStaleReason, 'Kill switch');
+      assert.equal(listed.updatedAt, before.updatedAt);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['other'],
+      );
+      const cleared = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: false, neverStaleReason: null }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(cleared?.neverStale, false);
+      assert.equal(cleared?.neverStaleReason, null);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['kill-switch', 'other'],
+      );
     });
 
     it('records the MCP client that made a change with the deploy key', async () => {
@@ -545,8 +604,8 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0014_slot_timestamps.sql', '0015_archive_binding.sql']) {
-      await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
+    for (const m of loadMigrations(fileURLToPath(new URL('../migrations/', import.meta.url)))) {
+      await one.unsafe(m.sql).simple();
     }
     await one.end();
   };

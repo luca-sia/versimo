@@ -118,8 +118,13 @@ export interface KeyOwner {
   ownerId: string;
 }
 
-/** A module as stored. The same shape as a Versimo record, without the history. */
-export type StoredModule = Omit<ModuleRecord, 'history' | '$schema'>;
+/** A module as stored. The same shape as a Versimo record, without the history, plus its never-stale exemption. */
+export type StoredModule = Omit<ModuleRecord, 'history' | '$schema'> & {
+  /** Keep this module out of the stale records report. It stays in last, current and next. */
+  neverStale: boolean;
+  /** Why the module is never stale, shown on its detail. Null unless neverStale. */
+  neverStaleReason: string | null;
+};
 
 /** One of a module's slots whose version has not changed for long enough. */
 export interface StaleSlot {
@@ -159,6 +164,10 @@ export interface Store {
   setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean>;
   /** The AI key of a project the GitHub webhook found by its repository. Null when it has none. */
   aiForProject(projectId: string): Promise<AiStored | null>;
+  /** The sealed Slack webhook URL. Null when the project has none, does not exist or belongs to someone else. */
+  getSlack(ownerId: string, projectId: string): Promise<string | null>;
+  /** Saves or, with null, removes the webhook. False when the project is not the owner's. */
+  setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
   hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null>;
   /** Stores the hash of a new key or, with null, removes it. False when the project is not the owner's. */

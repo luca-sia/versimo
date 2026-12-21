@@ -36,6 +36,8 @@ async function seedProject(store: MemoryStore, entries: { at: string; to: string
     rollout: 0,
     healthy: true,
     updatedAt: entries[0]!.at,
+    neverStale: false,
+    neverStaleReason: null,
   };
   const first = entries[0]!;
   await store.createModule(

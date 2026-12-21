@@ -44,6 +44,7 @@ import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from '.
 import { seal, unseal, type Kms } from './seal.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
+import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
 
@@ -122,9 +123,10 @@ const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
 const GITHUB_CALLBACK = '/app/github/callback';
 const GITHUB_STATE_TTL = 15 * 60;
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
+const SLACK_PURPOSE = 'slack-webhook';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
@@ -226,6 +228,7 @@ const RUNTIME_CORS = {
 const REGISTRY_CORS = {
   ...RUNTIME_CORS,
   'access-control-allow-headers': 'if-none-match, versimo-user-id',
+  'access-control-expose-headers': 'etag, x-versimo-signature',
 };
 
 async function sha256(value: string): Promise<string> {
@@ -233,7 +236,16 @@ async function sha256(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const toRecord = (m: StoredModule): ModuleRecord => ({ ...m, history: [] });
+const toRecord = (m: StoredModule): ModuleRecord => ({
+  module: m.module,
+  last: m.last,
+  current: m.current,
+  next: m.next,
+  rollout: m.rollout,
+  healthy: m.healthy,
+  updatedAt: m.updatedAt,
+  history: [],
+});
 
 const isStable = (v: string) => !/^[^+]*-/.test(v);
 
@@ -245,7 +257,12 @@ const fromRecord = (r: ModuleRecord): StoredModule => ({
   rollout: r.rollout,
   healthy: r.healthy,
   updatedAt: r.updatedAt,
+  neverStale: false,
+  neverStaleReason: null,
 });
+
+const MAX_NEVER_STALE_REASON = 200;
+const DEFAULT_NEVER_STALE_REASON = 'Marked never stale';
 
 export function createApp(deps: Deps) {
   const tell = (name: ProductEventName, action?: string) => {
@@ -485,6 +502,7 @@ export function createApp(deps: Deps) {
         // The sealed keys and key hashes stay out of the file: a person's own export is not a way to read them.
         posthog: posthog && { region: posthog.region, projectId: posthog.projectId },
         ai: ai && { quality: ai.quality },
+        slack: (await store.getSlack(user.id, p.id)) !== null,
         keys: {
           read: (await store.hasKey(user.id, p.id, 'read')) === true,
           deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
@@ -554,6 +572,7 @@ export function createApp(deps: Deps) {
           throw new HttpError(404, 'Not found');
       }
     };
+    let released: AuditEntry[] = [];
     const updated = await store.updateModule(
       projectId,
       module,
@@ -567,12 +586,17 @@ export function createApp(deps: Deps) {
           to: h.to,
           by: h.by ?? null,
         }));
-        return { record: fromRecord(next), entries };
+        released = entries.filter((e) => e.action === 'promote' || e.action === 'rollback');
+        return {
+          record: { ...fromRecord(next), neverStale: stored.neverStale, neverStaleReason: stored.neverStaleReason },
+          entries,
+        };
       },
       actorOf(s),
     );
     if (!updated) throw new HttpError(404, 'No such module');
     await purgeRecords(projectId, [module]);
+    await alertSlack(s.uid, projectId, released);
     tell('module_released', action);
     const posthog = await syncShares(s.uid, projectId, [updated]);
     if (action === 'rollback') {
@@ -588,6 +612,58 @@ export function createApp(deps: Deps) {
       }
     }
     return json({ module: updated, posthog });
+  }
+
+  /** Posts releases and rollbacks to the project's Slack. A failure is logged and never undoes the change. */
+  async function alertSlack(uid: string, projectId: string, entries: AuditEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const failed = (error: unknown) => logFailure('slack_alert', error);
+    try {
+      // Read before answering, while the database is open. Only the POSTs run after.
+      const sealed = await store.getSlack(uid, projectId);
+      if (!sealed) return;
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      if (!url) throw new Error('slack-unreadable');
+      const name = (await store.getProject(uid, projectId))?.name ?? '';
+      const work = (async () => {
+        for (const e of entries) {
+          const did = e.action === 'promote' ? 'promoted' : 'rolled back';
+          const text = `Versimo: ${name} / ${e.module} ${did} from ${e.from} to ${e.to} by ${e.by ?? 'unknown'}.`;
+          await postSlack(url, slackText(text), doFetch);
+        }
+      })().catch(failed);
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  async function slackProject(s: Session, projectId: string, projectTitle: string, request: Request): Promise<Response> {
+    const method = request.method;
+    const answer = (url: string) => json({ slack: { hint: url.slice(-4) } });
+    if (method === 'DELETE') {
+      await store.setSlack(s.uid, projectId, null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET') {
+      const sealed = await store.getSlack(s.uid, projectId);
+      if (!sealed) return json({ slack: null });
+      const url = await unseal(sealed, config.sessionSecret, SLACK_PURPOSE, config.kms);
+      return url ? answer(url) : json({ slack: null, error: 'The saved webhook can no longer be read. Add it again.' });
+    }
+    if (method === 'PUT') {
+      const url = (await body(request)).webhookUrl;
+      if (!isSlackWebhook(url)) throw new HttpError(400, 'webhookUrl must be a Slack incoming webhook (https://hooks.slack.com/services/...)');
+      try {
+        await postSlack(url, slackText(`Versimo: alerts for ${projectTitle} will arrive here.`), doFetch);
+      } catch {
+        throw new HttpError(400, 'Slack did not accept a message on that webhook.');
+      }
+      await store.setSlack(s.uid, projectId, await seal(url, config.sessionSecret, SLACK_PURPOSE, config.kms));
+      return answer(url);
+    }
+    throw new HttpError(405, 'Method not allowed');
   }
 
   /** The project's PostHog with its key opened, 'off' when not connected, null when the key cannot be opened. */
@@ -698,43 +774,63 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * The project's registry with every holder filled for one user, for an app holding the read key.
-   * The user comes from ?user= or the versimo-user-id header, and picks the module versions with the
-   * same bucketing as the router. The answer differs per user, so it is private to the caller.
+   * The project's registry for an app holding the read key. With no raw flag the answer has every
+   * holder filled for one user, from ?user= or the versimo-user-id header, with the same bucketing
+   * as the router, and is private to the caller. The raw route sends the saved record unchanged for
+   * native apps that fill it themselves with available. Both carry x-versimo-signature when the
+   * update signing key is set.
    */
-  async function publicRegistry(request: Request, file: string | undefined): Promise<Response> {
+  async function publicRegistry(request: Request, file: string | undefined, raw = false): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { ...REGISTRY_CORS, 'access-control-max-age': '86400' } });
     }
     const missing = () => json({ error: 'Not found' }, 404, REGISTRY_CORS);
-    const key = file?.endsWith('.json') ? file.slice(0, -5) : undefined;
+    const key = raw ? file : file?.endsWith('.json') ? file.slice(0, -5) : undefined;
     if (!isKey('read', key)) return missing();
     const owner = await store.projectForKey('read', await sha256(key));
     if (!owner) return missing();
     const registry = await store.getRegistry(owner.projectId);
     if (!registry) return missing();
-    const url = new URL(request.url);
-    const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
-    if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-      return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+    let text: string;
+    let cacheControl: string;
+    let vary: string | undefined;
+    if (raw) {
+      text = JSON.stringify(registry);
+      cacheControl = 'public, max-age=15';
+    } else {
+      const url = new URL(request.url);
+      const user = url.searchParams.get('user') ?? request.headers.get('versimo-user-id') ?? '';
+      if (user.length > 128 || [...user].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
+        return json({ error: 'user must be at most 128 printable characters' }, 400, REGISTRY_CORS);
+      }
+      const path = url.searchParams.get('path');
+      const answer: Record<string, unknown> = {
+        registry: registry.registry,
+        updatedAt: registry.updatedAt,
+        routes: registry.routes,
+        holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
+      };
+      if (path !== null) answer.match = matchRoute(registry, path);
+      text = JSON.stringify(answer);
+      cacheControl = 'private, max-age=15';
+      vary = 'versimo-user-id';
     }
-    const path = url.searchParams.get('path');
-    const answer: Record<string, unknown> = {
-      registry: registry.registry,
-      updatedAt: registry.updatedAt,
-      routes: registry.routes,
-      holders: resolveRegistry(registry, await store.listModules(owner.projectId), user ? { userId: user } : {}),
-    };
-    if (path !== null) answer.match = matchRoute(registry, path);
-    const text = JSON.stringify(answer);
-    const headers = {
+    const headers: Record<string, string> = {
       ...REGISTRY_CORS,
       etag: `"${await sha256(text)}"`,
-      'cache-control': 'private, max-age=15',
-      vary: 'versimo-user-id',
+      'cache-control': cacheControl,
+      ...(vary ? { vary } : {}),
     };
+    const pem = deps.updates?.signingKey;
+    if (pem) {
+      try {
+        headers['x-versimo-signature'] = await signBody(pem, text);
+      } catch (error) {
+        logFailure('registry_sign', error);
+      }
+    }
     const sent = sentEtags(request);
-    if (sent.includes(headers.etag) || sent.includes('*')) return new Response(null, { status: 304, headers });
+    if (sent.includes(headers.etag!) || sent.includes('*')) return new Response(null, { status: 304, headers });
     return new Response(text, { headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
   }
 
@@ -859,6 +955,33 @@ export function createApp(deps: Deps) {
     if (!found) return svg(UNKNOWN_BADGE, 60);
     const t = badgeText(toRecord(found));
     return svg(badgeSvg(t.label, t.value, t.colour), 60);
+  }
+
+  /** Marks a module never stale, or clears it, without changing its versions, rollout or updated date. */
+  async function neverStale(s: Session, projectId: string, module: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    if (typeof input.neverStale !== 'boolean') throw new HttpError(400, 'neverStale must be true or false');
+    let reason: string | null = null;
+    if (input.neverStale) {
+      if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
+        throw new HttpError(400, 'reason must be text');
+      }
+      const trimmed = typeof input.reason === 'string' ? input.reason.trim() : '';
+      if (trimmed.length > MAX_NEVER_STALE_REASON) {
+        throw new HttpError(400, `reason must be at most ${MAX_NEVER_STALE_REASON} characters`);
+      }
+      reason = trimmed || DEFAULT_NEVER_STALE_REASON;
+    } else if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
+      throw new HttpError(400, 'reason must be text');
+    }
+    const updated = await store.updateModule(
+      projectId,
+      module,
+      (stored) => ({ record: { ...stored, neverStale: input.neverStale as boolean, neverStaleReason: reason }, entries: [] }),
+      actorOf(s),
+    );
+    if (!updated) throw new HttpError(404, 'No such module');
+    return json({ module: updated });
   }
 
   async function posthogProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1205,9 +1328,14 @@ export function createApp(deps: Deps) {
       }
     }
 
-    if (parts[0] === 'api' && parts[1] === 'registry' && parts.length === 3 && (method === 'GET' || method === 'OPTIONS')) {
+    if (
+      parts[0] === 'api' &&
+      parts[1] === 'registry' &&
+      (parts.length === 3 || (parts.length === 4 && parts[3] === 'raw.json')) &&
+      (method === 'GET' || method === 'OPTIONS')
+    ) {
       try {
-        return await publicRegistry(request, parts[2]);
+        return await publicRegistry(request, parts[2], parts.length === 4);
       } catch (error) {
         logFailure('registry', error);
         return json({ error: 'Something went wrong' }, 500, REGISTRY_CORS);
@@ -1255,6 +1383,7 @@ export function createApp(deps: Deps) {
     if (sub === 'github' && !moduleName) return githubProject(s, p.id, request);
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
+    if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
@@ -1265,6 +1394,14 @@ export function createApp(deps: Deps) {
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);
     if (sub === 'modules' && moduleName && action === 'ai-patch' && !extra && method === 'POST') {
       return aiPatch(s, p.id, moduleName, request);
+    }
+    if (sub === 'modules' && moduleName && action === 'never-stale' && !extra && method === 'POST') {
+      return neverStale(s, p.id, moduleName, request);
+    }
+    if (sub === 'modules' && moduleName && !action && method === 'GET') {
+      const found = (await store.listModules(p.id)).find((m) => m.module === moduleName);
+      if (!found) throw new HttpError(404, 'No such module');
+      return json({ module: found });
     }
     if (sub === 'modules' && moduleName && action && !extra && method === 'POST') {
       return changeModule(s, p.id, moduleName, action, request);
