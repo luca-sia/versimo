@@ -41,6 +41,8 @@ export class MemoryStore implements Store {
   private archiveId: string | null = null;
   private archived = new Map<string, Map<string, string>>();
   private slotTimes = new Map<string, string>();
+  private erased = new Set<string>();
+  private archiveLocked = false;
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
   private ids = 0;
@@ -86,13 +88,7 @@ export class MemoryStore implements Store {
   async deleteProject(ownerId: string, projectId: string): Promise<boolean> {
     const row = this.projects.get(projectId);
     if (!row || row.ownerId !== ownerId) return false;
-    this.projects.delete(projectId);
-    this.modules.delete(projectId);
-    this.registries.delete(projectId);
-    this.history = this.history.filter((h) => h.projectId !== projectId);
-    this.archive = this.archive.filter((a) => a.projectId !== projectId);
-    this.archived.delete(projectId);
-    for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
+    this.dropProject(projectId);
     return true;
   }
 
@@ -325,6 +321,31 @@ export class MemoryStore implements Store {
       .map(({ projectId: _, ...row }) => row);
   }
 
+  private dropProject(projectId: string): void {
+    this.projects.delete(projectId);
+    this.modules.delete(projectId);
+    this.registries.delete(projectId);
+    this.history = this.history.filter((h) => h.projectId !== projectId);
+    this.archive = this.archive.filter((a) => a.projectId !== projectId);
+    this.archived.delete(projectId);
+    for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
+    this.erased.add(projectId);
+  }
+
+  async withArchiveLock<T>(run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    if (this.archiveLocked) return { ran: false };
+    this.archiveLocked = true;
+    try {
+      return { ran: true, value: await run() };
+    } finally {
+      this.archiveLocked = false;
+    }
+  }
+
+  async listErasedProjects(): Promise<string[]> {
+    return [...this.erased];
+  }
+
   async archiveBinding(): Promise<string | null> {
     return this.archiveId;
   }
@@ -382,11 +403,7 @@ export class MemoryStore implements Store {
     this.users.delete(key);
     for (const [id, p] of [...this.projects]) {
       if (p.ownerId !== userId) continue;
-      this.projects.delete(id);
-      this.modules.delete(id);
-      this.registries.delete(id);
-      this.history = this.history.filter((h) => h.projectId !== id);
-      this.archive = this.archive.filter((a) => a.projectId !== id);
+      this.dropProject(id);
     }
     return true;
   }

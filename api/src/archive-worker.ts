@@ -72,6 +72,8 @@ export interface MoveResult {
   bundles: number;
   rowsArchived: number;
   rowsDeleted: number;
+  /** Another device holds the archive lock, so this run did nothing. */
+  skipped?: true;
 }
 
 export interface ServeOptions {
@@ -86,6 +88,7 @@ export interface ServeResult {
   served: number;
   late: number;
   errors: { requestId: string; message: string }[];
+  skipped?: true;
 }
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -434,9 +437,65 @@ const readProjectRows = async (archiveDir: string, projectId: string): Promise<A
   return mergeRows(lists);
 };
 
+/** Files in the archive that belong to deleted or erased projects, as paths. */
+export async function erasedLeftovers(store: Pick<Store, 'listErasedProjects'>, archiveDir: string): Promise<string[]> {
+  const names = async (dir: string): Promise<string[]> => {
+    try {
+      return (await readdir(dir)).sort();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  };
+  const requests = join(archiveDir, 'requests');
+  const projectIds = await names(projectsRoot(archiveDir));
+  const files = await names(requests);
+  // Nothing to check in an empty archive, so the database is not asked.
+  if (projectIds.length === 0 && files.length === 0) return [];
+  const erased = new Set(await store.listErasedProjects());
+  const out = projectIds.filter((projectId) => erased.has(projectId)).map((projectId) => join(projectsRoot(archiveDir), projectId));
+  for (const name of files) {
+    const path = join(requests, name);
+    // A temporary file is a write that never finished. Under the lock nobody is still writing it.
+    if (name.endsWith('.tmp')) {
+      out.push(path);
+    } else if (name.endsWith('.json')) {
+      const { projectId } = JSON.parse(await readFile(path, 'utf8')) as Partial<ArchiveDelivery>;
+      if (projectId !== undefined && erased.has(projectId)) out.push(path);
+    }
+  }
+  return out;
+}
+
+/** Removes the archive copies of deleted and erased projects. Only for the archive this database is bound to. */
+async function purgeErased(store: Store, archiveDir: string): Promise<void> {
+  let marker: ArchiveMarker;
+  try {
+    marker = await readArchiveMarker(archiveDir);
+  } catch {
+    return; // verifyArchive reports why the marker cannot be read.
+  }
+  const bound = await store.archiveBinding();
+  if (bound !== null && bound !== marker.archiveId) return;
+  const erased = new Set(await store.listErasedProjects());
+  // The manifest goes first: a run stopped half way leaves extra files for the next run, not missing bundles.
+  const bundles = marker.bundles.filter((bundle) => !erased.has(bundle.projectId));
+  if (bundles.length !== marker.bundles.length) await writeMarker(archiveDir, { ...marker, bundles });
+  for (const path of await erasedLeftovers(store, archiveDir)) await rm(path, { recursive: true, force: true });
+}
+
+const movedNothing = (): MoveResult => ({ projects: 0, bundles: 0, rowsArchived: 0, rowsDeleted: 0, skipped: true });
+const servedNothing = (): ServeResult => ({ served: 0, late: 0, errors: [], skipped: true });
+
 export async function moveExpiredHistory(store: Store, options: MoveOptions): Promise<MoveResult> {
+  const held = await store.withArchiveLock(() => move(store, options));
+  return held.ran ? held.value : movedNothing();
+}
+
+async function move(store: Store, options: MoveOptions): Promise<MoveResult> {
   const now = options.now ?? new Date();
   const planOf = options.planOf ?? (() => 'free' as const);
+  await purgeErased(store, options.archiveDir);
   const verified = await verifyArchive(options.archiveDir, store);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
@@ -495,7 +554,14 @@ export async function moveExpiredHistory(store: Store, options: MoveOptions): Pr
         await writeMarker(options.archiveDir, { ...currentMarker, bundles: manifestBundles });
       }
       await assertArchiveMarker(options.archiveDir, marker.archiveId);
-      const deleted = await store.archiveHistory(projectId, clean);
+      let deleted: number;
+      try {
+        deleted = await store.archiveHistory(projectId, clean);
+      } catch (err) {
+        // Deleted while this run had its rows. The next run removes what was just written.
+        if ((await store.listErasedProjects()).includes(projectId)) break;
+        throw err;
+      }
       if (deleted !== clean.length) {
         throw new Error(`archived ${clean.length} rows but deleted ${deleted} for project ${projectId}`);
       }
@@ -523,9 +589,15 @@ const defaultHandoff = (archiveDir: string, archiveId: string) => async (deliver
 };
 
 export async function serveArchiveRequests(store: Store, options: ServeOptions): Promise<ServeResult> {
+  const held = await store.withArchiveLock(() => serve(store, options));
+  return held.ran ? held.value : servedNothing();
+}
+
+async function serve(store: Store, options: ServeOptions): Promise<ServeResult> {
   const fixedNow = options.now;
   const clock = options.clock ?? (fixedNow ? () => fixedNow : () => new Date());
   const planOf = options.planOf ?? (() => 'free' as const);
+  await purgeErased(store, options.archiveDir);
   const verified = await verifyArchive(options.archiveDir, store);
   if (!verified.ok) throw new Error(`archive verification failed: ${verified.errors.slice(0, 3).join('; ')}`);
   const marker = await readArchiveMarker(options.archiveDir);
@@ -546,8 +618,12 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
     for (const request of open) {
       try {
         const plan = await resolvePlan(planOf, request.projectId);
+        // Online rows first, then the moved list, then the files: a row moved in between is in one of them.
+        const online = await store.listHistoryInDays(request.projectId, request.fromDay, request.toDay);
+        const expectedRows = await store.archivedHistory(request.projectId, request.fromDay, request.toDay);
         let archived = projectRows.get(request.projectId);
-        if (!archived) {
+        const cached = new Set(archived?.map((row) => row.id));
+        if (!archived || expectedRows.some((row) => !cached.has(row.id))) {
           archived = await readProjectRows(options.archiveDir, request.projectId);
           projectRows.set(request.projectId, archived);
         }
@@ -555,7 +631,6 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
           const day = row.at.slice(0, 10);
           return day >= request.fromDay && day <= request.toDay;
         });
-        const expectedRows = await store.archivedHistory(request.projectId, request.fromDay, request.toDay);
         const actualRows = new Map(inRange.map((row) => [row.id, row]));
         for (const expectedRow of expectedRows) {
           const actual = actualRows.get(expectedRow.id);
@@ -563,7 +638,6 @@ export async function serveArchiveRequests(store: Store, options: ServeOptions):
             throw new Error(`archive coverage is incomplete for project ${request.projectId} on ${expectedRow.day}`);
           }
         }
-        const online = await store.listHistoryInDays(request.projectId, request.fromDay, request.toDay);
         const clean = mergeRows([inRange, online]);
         const at = clock();
         const isLate = at.getTime() > Date.parse(request.dueAt);
@@ -602,7 +676,9 @@ export async function runArchiveNightly(
   store: Store,
   options: MoveOptions & ServeOptions,
 ): Promise<{ move: MoveResult; serve: ServeResult }> {
-  const move = await moveExpiredHistory(store, options);
-  const serve = await serveArchiveRequests(store, options);
-  return { move, serve };
+  const held = await store.withArchiveLock(async () => {
+    const moved = await move(store, options);
+    return { move: moved, serve: await serve(store, options) };
+  });
+  return held.ran ? held.value : { move: movedNothing(), serve: servedNothing() };
 }
