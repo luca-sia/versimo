@@ -41,9 +41,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
 | `PUT /api/projects/:id/posthog` `{ region, projectId, apiKey }` | Connect your PostHog (`eu` or `us`, the project number, a personal API key with feature flag read and write). The key is checked with PostHog, sealed, saved, and every module's flag is written |
 | `DELETE /api/projects/:id/posthog` | Disconnect. The flags stay in PostHog |
-| `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
-| `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality |
-| `DELETE /api/projects/:id/ai` | Remove the key. Reviews stop |
+| `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
+| `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality. With free credits on and no saved key, `{ "quality": "fast" }` asks for free credits |
+| `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Reviews stop |
 | `GET /api/projects/:id/read-key` | `{ readKey: true \| false }`, whether the project has a read key |
 | `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working at once at the edge, apart from answers a browser or app cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
@@ -123,7 +123,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
-- Anthropic bills the key's owner. Versimo charges no credits on an own key. Credits for people without a key come later.
+- Anthropic bills the key's owner. Versimo charges no credits on an own key. Without a key, a project can ask for [free credits](#free-ai-credits) when they are on.
 - Drafts and pull requests from outside the team (author association other than owner, member or collaborator) are skipped, so a stranger cannot spend the owner's key.
 - A diff over 400,000 characters is not sent. The pull request gets a note to split it.
 - The review runs after the webhook answers, with `waitUntil`.
@@ -140,6 +140,16 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 - A `note` on the rollback goes to the model as what went wrong.
 - `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none.
 
+## Free AI credits
+
+Off unless the Worker has both the secret `AI_CREDITS_KEY` (an Anthropic key Lucasia pays for) and `AI_CREDITS_MONTHLY_CAP` (the most credits everybody together may use in a month). Migration `0013_ai_credits.sql` must run first.
+
+- Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on Claude Haiku 5.5 at low effort.
+- A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. Nothing is sent to Anthropic for a project that has not asked. A saved own key always wins.
+- A free call reads at most 100,000 characters of pull request or patch material and writes at most 8,000 tokens, so it costs at most about 0.015 US dollars at Haiku 5.5 prices. The cap times that is the most a month can cost.
+- A call that fails gives its credit back. A change too big to send takes none.
+- When a person's 100 are used up, a new pull request gets a note to add a key. When the overall cap is reached, nothing is posted.
+
 ## Keys in the KMS
 
 Customer keys (PostHog and Anthropic) are sealed with AES-GCM before they reach the database. Without a KMS the key comes from `SESSION_SECRET` (`v1`). With one, each value gets a fresh data key from OVHcloud KMS, whose service key is created with protection level HSM so it never leaves the hardware, and only the wrapped data key is stored next to the value (`v2`). The purpose is bound in, so a PostHog value cannot be read as an Anthropic one.
@@ -152,7 +162,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_months` (the total per month).
 
 ## Tests
 
@@ -212,6 +222,9 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0013_ai_credits.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

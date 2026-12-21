@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 
-import worker, { type Env } from '../src/worker.js';
+import worker, { aiCreditsFrom, type Env } from '../src/worker.js';
 
 describe('worker', () => {
   it('follows a changed issuer in the same isolate', async () => {
@@ -30,5 +30,15 @@ describe('worker', () => {
       assert.match(res.headers.get('location')!, new RegExp(`^${issuer}/authorize\\?`));
     }
     mock.restoreAll();
+  });
+});
+
+describe('free AI credits setting', () => {
+  it('needs both a key and a whole number cap', () => {
+    assert.equal(aiCreditsFrom({}), undefined);
+    assert.equal(aiCreditsFrom({ AI_CREDITS_KEY: 'k' }), undefined);
+    assert.equal(aiCreditsFrom({ AI_CREDITS_MONTHLY_CAP: '10' }), undefined);
+    for (const cap of ['0', '-1', '1.5', 'many']) assert.equal(aiCreditsFrom({ AI_CREDITS_KEY: 'k', AI_CREDITS_MONTHLY_CAP: cap }), undefined);
+    assert.deepEqual(aiCreditsFrom({ AI_CREDITS_KEY: 'k', AI_CREDITS_MONTHLY_CAP: '2000' }), { apiKey: 'k', monthlyCap: 2000 });
   });
 });

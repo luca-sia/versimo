@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 
 import { MAX_DIFF_CHARS, nextPatch, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
@@ -103,14 +103,14 @@ function fakes(over: Partial<Fake> = {}) {
   return { fetch: f, state: s };
 }
 
-async function setup(over: Partial<Fake> = {}) {
+async function setup(over: Partial<Fake> = {}, extra: Partial<Config> = {}) {
   const fake = fakes(over);
   const store = new MemoryStore();
   const user = await store.upsertUser({ issuer: config.issuer, subject: 'catalin', email: 'c@example.com', name: 'Catalin' });
   const project = await store.createProject(user.id, 'Shop');
   const token = await sign({ uid: user.id, name: 'Catalin', email: 'c@example.com' }, config.sessionSecret, 3600);
   const pending: Promise<unknown>[] = [];
-  const app = createApp({ store, config, fetch: fake.fetch, waitUntil: (p) => pending.push(p) });
+  const app = createApp({ store, config: { ...config, ...extra }, fetch: fake.fetch, waitUntil: (p) => pending.push(p) });
   const call = (method: string, path: string, body?: unknown) =>
     app(
       new Request(ORIGIN + path, {
@@ -130,7 +130,7 @@ async function setup(over: Partial<Fake> = {}) {
     );
   };
   const settle = () => Promise.all(pending.splice(0));
-  return { store, user, project, call, hook, settle, fake: fake.state };
+  return { app, store, user, project, call, hook, settle, fake: fake.state };
 }
 
 const pr = (over: Record<string, unknown> = {}) => ({
@@ -154,7 +154,7 @@ describe('own AI key', () => {
     assert.equal(ai.ownKey, true);
     assert.ok(!JSON.stringify(ai).includes(GOOD_KEY));
     const stored = await store.getAi(user.id, project.id);
-    assert.ok(stored && !stored.sealedKey.includes(GOOD_KEY));
+    assert.ok(stored?.sealedKey && !stored.sealedKey.includes(GOOD_KEY));
     // Checking a key lists models, which costs nothing. No message was sent.
     assert.deepEqual(fake.calls, ['GET api.anthropic.com/v1/models']);
   });
@@ -254,7 +254,7 @@ describe('AI review on pull requests', () => {
 
 describe('review comment', () => {
   it('names the quality and the own key on every comment', () => {
-    assert.match(reviewComment({ kind: 'review', text: 'Looks good', model: 'm' }, 'fast'), /^Looks good\n\n<sub>Versimo AI review, fast quality/);
+    assert.match(reviewComment({ kind: 'review', text: 'Looks good', model: 'm' }, { quality: 'fast', apiKey: GOOD_KEY }), /^Looks good\n\n<sub>Versimo AI review, fast quality/);
   });
 });
 
@@ -324,6 +324,24 @@ describe('AI patch drafts after a rollback', () => {
     }
   });
 
+  it('drafts a patch on a free credit', async () => {
+    const fake = fakes({ reply: fix });
+    const store = new MemoryStore();
+    const user = await store.upsertUser({ issuer: config.issuer, subject: 'free', email: 'f@example.com', name: 'Free' });
+    const project = await store.createProject(user.id, 'Shop');
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    await store.setAi(user.id, project.id, { quality: 'fast', sealedKey: null });
+    const token = await sign({ uid: user.id, name: 'Free', email: 'f@example.com' }, config.sessionSecret, 3600);
+    const app = createApp({ store, config: { ...config, aiCredits: { apiKey: GOOD_KEY, monthlyCap: 10 } }, fetch: fake.fetch });
+    const post = (path: string, body: unknown) =>
+      app(new Request(ORIGIN + path, { method: 'POST', headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    await post(`/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    await post(`/api/projects/${project.id}/modules/billing/rollback`, {});
+    assert.equal(fake.state.messages[0].body.model, 'claude-haiku-5-5');
+    assert.match(fake.state.git.find((g) => g.path.endsWith('/pulls'))!.body.body, /on a free credit/);
+    assert.equal((await store.listAiCredits(user.id))[0]!.used, 1);
+  });
+
   it('skips too many changed files without calling the model', async () => {
     const changed = Array.from({ length: 21 }, (_, i) => `src/f${i}.ts`);
     const { call, project, fake } = await rolledBack({ changed }, { key: true });
@@ -362,5 +380,138 @@ describe('next patch version', () => {
   it('bumps the patch and drops pre-release parts', () => {
     assert.equal(nextPatch('2.4.0'), '2.4.1');
     assert.equal(nextPatch('1.0.9-rc.1'), '1.0.10');
+  });
+});
+
+describe('free AI credits', () => {
+  const on = { aiCredits: { apiKey: GOOD_KEY, monthlyCap: 1000 } };
+  const month = (at: Date) => `${at.toISOString().slice(0, 7)}-01`;
+  /** Today plus one calendar month, on the first, which every month has. */
+  const nextMonth = () => {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12));
+  };
+
+  async function ready(extra: Partial<Config> = on, over: Partial<Fake> = {}) {
+    const ctx = await setup(over, extra);
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    const path = `/api/projects/${ctx.project.id}/ai`;
+    const optIn = await ctx.call('PUT', path, { quality: 'fast' });
+    const review = async (action = 'opened') => {
+      const res = await ctx.hook('pull_request', pr({ action }));
+      await ctx.settle();
+      return res.json();
+    };
+    const use = async (n: number, owner = ctx.user.id, cap = 1000) => {
+      for (let i = 0; i < n; i++) assert.ok(await ctx.store.takeAiCredit(owner, month(new Date()), 100, cap));
+    };
+    const used = async () => (await (await ctx.call('GET', path)).json()).credits.used;
+    return { ...ctx, path, optIn, review, use, used };
+  }
+
+  it('is off unless switched on: no opt in, no credits shown and nothing sent', async () => {
+    const { optIn, call, path, review, fake } = await ready({});
+    assert.equal(optIn.status, 400);
+    const got = await (await call('GET', path)).json();
+    assert.equal(got.ai, null);
+    assert.ok(!('credits' in got));
+    assert.deepEqual(await review(), { ignored: true });
+    assert.deepEqual(fake.calls, []);
+  });
+
+  it('stops using a saved opt in once switched off', async () => {
+    const { store, user, project, hook, call, path, fake } = await ready({});
+    await store.setAi(user.id, project.id, { quality: 'fast', sealedKey: null });
+    assert.equal((await (await call('GET', path)).json()).ai, null);
+    assert.deepEqual(await (await hook('pull_request', pr())).json(), { ignored: true });
+    assert.deepEqual(fake.calls, []);
+  });
+
+  it('sends nothing for a project that has not asked for credits', async () => {
+    const { store, user, project, hook, fake } = await setup({}, on);
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    assert.deepEqual(await (await hook('pull_request', pr())).json(), { ignored: true });
+    assert.deepEqual(fake.calls, []);
+  });
+
+  it('reviews on fast quality within the free limits and counts one credit', async () => {
+    const { optIn, review, fake, used } = await ready();
+    assert.deepEqual((await optIn.json()).ai, { quality: 'fast', keyHint: null, ownKey: false });
+    assert.deepEqual(await review(), { review: 'queued' });
+    assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
+    assert.equal(fake.messages[0].body.max_tokens, 8000);
+    assert.match(fake.reviews[0]!.body.body, /on a free credit/);
+    assert.equal(await used(), 1);
+  });
+
+  it('runs free credits at fast quality only', async () => {
+    const { call, path } = await ready();
+    assert.equal((await call('PUT', path, { quality: 'best' })).status, 400);
+  });
+
+  it('does not take a credit for a change that is too big', async () => {
+    const { review, fake, used } = await ready(on, { diff: 'x'.repeat(100_001) });
+    await review();
+    assert.equal(fake.messages.length, 0);
+    assert.match(fake.reviews[0]!.body.body, /too big/);
+    assert.equal(await used(), 0);
+  });
+
+  it('counts the description towards the free size limit', async () => {
+    const { hook, settle, fake } = await ready();
+    const base = pr().pull_request;
+    await hook('pull_request', pr({ pull_request: { ...base, body: 'x'.repeat(100_000) } }));
+    await settle();
+    assert.equal(fake.messages.length, 0);
+    assert.match(fake.reviews[0]!.body.body, /too big/);
+  });
+
+  it('stops at 100 a month, says so once per pull request and starts again next month', async () => {
+    const { review, use, fake, call, path } = await ready();
+    await use(99);
+    await review();
+    assert.equal(fake.messages.length, 1);
+    await review('reopened');
+    await review('synchronize');
+    assert.equal(fake.messages.length, 1);
+    assert.equal(fake.reviews.length, 2);
+    assert.match(fake.reviews[1]!.body.body, /used up/);
+    assert.deepEqual((await (await call('GET', path)).json()).credits, { monthly: 100, used: 100, left: 0 });
+
+    mock.timers.enable({ apis: ['Date'], now: nextMonth() });
+    try {
+      await review();
+      assert.equal(fake.messages.length, 2);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it('stops quietly when everybody together reaches the cap', async () => {
+    const { review, use, fake } = await ready({ aiCredits: { apiKey: GOOD_KEY, monthlyCap: 2 } });
+    await use(2, 'somebody-else', 2);
+    await review();
+    assert.equal(fake.messages.length, 0);
+    assert.equal(fake.reviews.length, 0);
+  });
+
+  it('gives the credit back when the model call fails', async () => {
+    const { review, used, fake } = await ready({ aiCredits: { apiKey: 'sk-ant-api03-revoked-0123456789abcdef', monthlyCap: 5 } });
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      await review();
+    } finally {
+      errors.mock.restore();
+    }
+    assert.equal(fake.reviews.length, 0);
+    assert.equal(await used(), 0);
+  });
+
+  it('prefers the saved own key and takes no credit', async () => {
+    const { call, path, review, fake, used } = await ready();
+    await call('PUT', path, { quality: 'balanced', apiKey: GOOD_KEY });
+    await review();
+    assert.equal(fake.messages[0].body.model, 'claude-sonnet-5-5');
+    assert.equal(await used(), 0);
   });
 });

@@ -5,6 +5,8 @@
 //   GITHUB_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
 //                   from the Versimo GitHub app
 //   UPDATES_SIGNING_KEY  RSA private key, PKCS8 PEM, signs update manifests
+//   AI_CREDITS_KEY  Lucasia's Anthropic key for free AI credits. Credits stay off
+//                   unless it and AI_CREDITS_MONTHLY_CAP (in vars) are both set
 // GITHUB_APP_ID and GITHUB_CLIENT_ID go in vars once the app is registered.
 {
   "name": "versimo-api",

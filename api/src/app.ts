@@ -24,13 +24,18 @@ import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../sr
 import {
   checkAnthropicKey,
   draftPatch,
+  FREE_CREDITS_PER_MONTH,
   isQuality,
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
+  NO_CREDITS,
+  paidBy,
+  patchFits,
   QUALITIES,
   reviewComment,
+  reviewFits,
   reviewPullRequest,
-  type Quality,
+  type AiLink,
 } from './ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
@@ -60,6 +65,8 @@ export interface Config {
   github?: GithubConfig;
   /** The KMS that seals customer keys. Without it they are sealed with SESSION_SECRET (v1). */
   kms?: Kms;
+  /** Free AI credits on Lucasia's own Anthropic key, at most `monthlyCap` calls a month in all. Without it there are none. */
+  aiCredits?: { apiKey: string; monthlyCap: number };
 }
 
 export interface Deps {
@@ -126,6 +133,11 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+/** A push to an open pull request does not repeat the note that the credits are used up. */
+const CREDIT_NOTE_ACTIONS = new Set(['opened', 'reopened', 'ready_for_review']);
+const NO_CREDITS_NOW = 'Free AI credits are not available right now. Add your own Anthropic API key, or try next month.';
+/** The first day of this calendar month, UTC. */
+const thisMonth = () => `${new Date().toISOString().slice(0, 7)}-01`;
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
@@ -167,7 +179,7 @@ interface PatchJob {
   failed: string;
   good: string;
   note: string;
-  link: { quality: Quality; apiKey: string };
+  link: AiLink;
 }
 
 type PatchOutcome =
@@ -495,7 +507,8 @@ export function createApp(deps: Deps) {
         archiveRequests: await store.listArchiveRequests(p.id, EXPORT_HISTORY_MAX),
       });
     }
-    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects } });
+    const aiCredits = await store.listAiCredits(user.id);
+    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects, aiCredits } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -903,7 +916,15 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
-  /** The customer's own Anthropic key for AI review. Shown back only as a hint. */
+  /** This month's free credits, or undefined while they are switched off. */
+  async function creditsOf(uid: string) {
+    if (!config.aiCredits) return undefined;
+    const month = thisMonth();
+    const used = (await store.listAiCredits(uid)).find((c) => c.month === month)?.used ?? 0;
+    return { monthly: FREE_CREDITS_PER_MONTH, used, left: Math.max(FREE_CREDITS_PER_MONTH - used, 0) };
+  }
+
+  /** The project's AI review: the customer's own Anthropic key, shown back only as a hint, or free credits. */
   async function aiProject(s: Session, projectId: string, request: Request): Promise<Response> {
     const method = request.method;
     const qualities = Object.fromEntries(Object.entries(QUALITIES).map(([k, v]) => [k, { credits: v.credits }]));
@@ -911,12 +932,14 @@ export function createApp(deps: Deps) {
       await store.setAi(s.uid, projectId, null);
       return new Response(null, { status: 204 });
     }
+    const onCredits = { quality: 'fast', keyHint: null, ownKey: false };
     if (method === 'GET') {
       const stored = await store.getAi(s.uid, projectId);
-      if (!stored) return json({ ai: null, qualities });
+      const credits = await creditsOf(s.uid);
+      if (!stored?.sealedKey) return json({ ai: stored && credits ? onCredits : null, qualities, credits });
       const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
-      if (!apiKey) return json({ ai: null, qualities, error: 'The saved key can no longer be read. Add it again.' });
-      return json({ ai: { quality: stored.quality, keyHint: keyHint(apiKey), ownKey: true }, qualities });
+      if (!apiKey) return json({ ai: null, qualities, credits, error: 'The saved key can no longer be read. Add it again.' });
+      return json({ ai: { quality: stored.quality, keyHint: keyHint(apiKey), ownKey: true }, qualities, credits });
     }
     if (method === 'PUT') {
       const input = await body(request);
@@ -927,7 +950,12 @@ export function createApp(deps: Deps) {
       if (!given) {
         // Only the quality changes. The saved key stays.
         const stored = await store.getAi(s.uid, projectId);
-        const saved = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms) : null;
+        if (!stored?.sealedKey && config.aiCredits) {
+          if (quality !== 'fast') throw new HttpError(400, 'Free credits run at fast quality. Add your Anthropic API key for balanced or best.');
+          await store.setAi(s.uid, projectId, { quality, sealedKey: null });
+          return json({ ai: onCredits, qualities, credits: await creditsOf(s.uid) });
+        }
+        const saved = stored?.sealedKey ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms) : null;
         if (!saved) throw new HttpError(400, 'Add your Anthropic API key');
         apiKey = saved;
       } else {
@@ -962,27 +990,55 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
-  /** The own key of the first connected project that has one. Read before answering, while the database is open. */
-  async function reviewKey(projectIds: string[]): Promise<{ quality: Quality; apiKey: string } | null> {
+  /**
+   * The own key of the first connected project that has one, otherwise free credits for the first that
+   * asked for them. Read before answering.
+   */
+  async function reviewKey(projectIds: string[]): Promise<AiLink | null> {
+    let free: AiLink | null = null;
     for (const id of projectIds) {
       const stored = await store.aiForProject(id);
-      const apiKey = stored ? await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms) : null;
-      if (stored && apiKey) return { quality: stored.quality, apiKey };
+      if (!stored) continue;
+      if (stored.sealedKey) {
+        const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
+        if (apiKey) return { quality: stored.quality, apiKey };
+      } else if (config.aiCredits) {
+        free ??= { quality: 'fast', apiKey: config.aiCredits.apiKey, freeFor: stored.ownerId };
+      }
     }
-    return null;
+    return free;
   }
 
-  /** Reviews one pull request and posts the result. Needs GitHub and Anthropic, not the database. */
-  async function reviewPull(installationId: number, repo: string, pull: any, link: { quality: Quality; apiKey: string }): Promise<void> {
+  /**
+   * Makes one model call. A free call takes a credit first and gives it back when the call fails.
+   * With none left it returns why, without calling the model.
+   */
+  async function onCredit<T>(link: AiLink, call: () => Promise<T>): Promise<{ result: T } | { used: boolean }> {
+    if (!link.freeFor || !config.aiCredits) return { result: await call() };
+    const month = thisMonth();
+    if (!(await store.takeAiCredit(link.freeFor, month, FREE_CREDITS_PER_MONTH, config.aiCredits.monthlyCap))) {
+      return { used: (await creditsOf(link.freeFor))?.left === 0 };
+    }
+    try {
+      return { result: await call() };
+    } catch (error) {
+      await store.returnAiCredit(link.freeFor, month);
+      throw error;
+    }
+  }
+
+  /** Reviews one pull request and posts the result. */
+  async function reviewPull(installationId: number, repo: string, pull: any, action: string, link: AiLink): Promise<void> {
     const app = github();
     const number = Number(pull.number);
     const diff = await app.pullDiff(installationId, repo, number);
-    const result = await reviewPullRequest(
-      link,
-      { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff },
-      doFetch,
-    );
-    await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), reviewComment(result, link.quality));
+    const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
+    const input = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff };
+    if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
+    const call = await onCredit(link, () => reviewPullRequest(link, input, doFetch));
+    if ('result' in call) return post(reviewComment(call.result, link));
+    // Only the person's own limit is posted on their pull request, never the overall cap.
+    if (call.used && CREDIT_NOTE_ACTIONS.has(action)) return post(NO_CREDITS);
   }
 
   /**
@@ -1011,11 +1067,16 @@ export function createApp(deps: Deps) {
     const sources = await Promise.all(
       files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
     );
-    const result = await draftPatch(
-      job.link,
-      { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources },
-      doFetch,
+    if (!patchFits(job.link, { diff, files: sources })) return { kind: 'too-big' };
+    const call = await onCredit(job.link, () =>
+      draftPatch(
+        job.link,
+        { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources },
+        doFetch,
+      ),
     );
+    if (!('result' in call)) return { kind: 'none', reason: call.used ? NO_CREDITS : NO_CREDITS_NOW };
+    const { result } = call;
     if (result.kind !== 'patch') return result;
     const version = nextPatch(job.failed);
     const pr = await app.openPatchPr(job.installationId, job.repo, {
@@ -1030,7 +1091,7 @@ export function createApp(deps: Deps) {
         '',
         `Changed: ${result.files.map((f) => `\`${f.path}\``).join(', ')}`,
         '',
-        `<sub>Versimo AI patch draft, ${job.link.quality} quality, on your own Anthropic key.</sub>`,
+        `<sub>Versimo AI patch draft, ${job.link.quality} quality, ${paidBy(job.link)}.</sub>`,
       ].join('\n'),
       files: result.files,
     });
@@ -1040,7 +1101,7 @@ export function createApp(deps: Deps) {
   /** Asks for a patch draft now and waits for it, so the app can show the pull request or why there is none. */
   async function aiPatch(s: Session, projectId: string, module: string, request: Request): Promise<Response> {
     const input = await body(request);
-    if (!(await store.aiForProject(projectId))) throw new HttpError(400, 'Add your Anthropic API key first');
+    if (!(await reviewKey([projectId]))) throw new HttpError(400, 'Add your Anthropic API key first');
     const gh = await store.getGithub(s.uid, projectId);
     if (!config.github || !gh?.repo) throw new HttpError(400, 'Connect a GitHub repository first');
     const job = await patchJob(s.uid, projectId, module, typeof input.note === 'string' ? input.note : '');
@@ -1155,7 +1216,7 @@ export function createApp(deps: Deps) {
       const link = await reviewKey(await store.projectsForRepo(installationId, repo));
       if (!link) return json({ ignored: true }, 202);
       // GitHub waits only ten seconds for an answer, so the review runs after it.
-      const work = reviewPull(installationId, repo, pull, link).catch((error) => {
+      const work = reviewPull(installationId, repo, pull, String(payload.action), link).catch((error) => {
         logFailure('ai_review', error);
       });
       if (deps.waitUntil) deps.waitUntil(work);

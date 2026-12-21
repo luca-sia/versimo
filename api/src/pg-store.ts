@@ -2,6 +2,7 @@ import type postgres from 'postgres';
 
 import type {
   Actor,
+  AiCreditMonth,
   AiStored,
   ArchiveRequest,
   AuditEntry,
@@ -151,7 +152,7 @@ export class PgStore implements Store {
   async getAi(ownerId: string, projectId: string): Promise<AiStored | null> {
     const [row] = await this.sql`
       select ai_quality, ai_key from projects
-      where id = ${projectId} and owner_id = ${ownerId} and ai_key is not null`;
+      where id = ${projectId} and owner_id = ${ownerId} and ai_quality is not null`;
     return row ? { quality: row.ai_quality, sealedKey: row.ai_key } : null;
   }
 
@@ -163,9 +164,47 @@ export class PgStore implements Store {
     return rows.length > 0;
   }
 
-  async aiForProject(projectId: string): Promise<AiStored | null> {
-    const [row] = await this.sql`select ai_quality, ai_key from projects where id = ${projectId} and ai_key is not null`;
-    return row ? { quality: row.ai_quality, sealedKey: row.ai_key } : null;
+  async aiForProject(projectId: string): Promise<(AiStored & { ownerId: string }) | null> {
+    const [row] = await this.sql`
+      select owner_id, ai_quality, ai_key from projects where id = ${projectId} and ai_quality is not null`;
+    return row ? { ownerId: row.owner_id, quality: row.ai_quality, sealedKey: row.ai_key } : null;
+  }
+
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean> {
+    if (perPerson < 1 || cap < 1) return false;
+    const none = new Error('no credit left');
+    try {
+      await this.sql.begin(async (tx) => {
+        // The row lock on the month makes calls queue here, so neither limit can be passed.
+        const total = await tx`
+          insert into ai_credit_months as t (month, used) values (${month}, 1)
+          on conflict (month) do update set used = t.used + 1 where t.used < ${cap}
+          returning used`;
+        if (total.length === 0) throw none;
+        const own = await tx`
+          insert into ai_credits as c (owner_id, month, used) values (${ownerId}, ${month}, 1)
+          on conflict (owner_id, month) do update set used = c.used + 1 where c.used < ${perPerson}
+          returning used`;
+        if (own.length === 0) throw none;
+      });
+      return true;
+    } catch (error) {
+      if (error === none) return false;
+      throw error;
+    }
+  }
+
+  async returnAiCredit(ownerId: string, month: string): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`update ai_credit_months set used = used - 1 where month = ${month} and used > 0`;
+      await tx`update ai_credits set used = used - 1 where owner_id = ${ownerId} and month = ${month} and used > 0`;
+    });
+  }
+
+  async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {
+    const rows = await this.sql`
+      select to_char(month, 'YYYY-MM-DD') as month, used from ai_credits where owner_id = ${ownerId} order by month`;
+    return rows.map((r) => ({ month: r.month as string, used: r.used as number }));
   }
 
   async projectsForRepo(installationId: number, repo: string): Promise<string[]> {

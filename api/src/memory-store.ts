@@ -1,5 +1,6 @@
 import type {
   Actor,
+  AiCreditMonth,
   AiStored,
   ArchiveRequest,
   AuditEntry,
@@ -36,6 +37,8 @@ export class MemoryStore implements Store {
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
+  private credits = new Map<string, Map<string, number>>();
+  private creditMonths = new Map<string, number>();
   private ids = 0;
 
   private id(): string {
@@ -126,9 +129,31 @@ export class MemoryStore implements Store {
     return true;
   }
 
-  async aiForProject(projectId: string): Promise<AiStored | null> {
+  async aiForProject(projectId: string): Promise<(AiStored & { ownerId: string }) | null> {
     const row = this.projects.get(projectId);
-    return row?.ai ? { ...row.ai } : null;
+    return row?.ai ? { ownerId: row.ownerId, ...row.ai } : null;
+  }
+
+  async takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean> {
+    const total = this.creditMonths.get(month) ?? 0;
+    const own = this.credits.get(ownerId) ?? new Map<string, number>();
+    const used = own.get(month) ?? 0;
+    if (total >= cap || used >= perPerson) return false;
+    this.creditMonths.set(month, total + 1);
+    this.credits.set(ownerId, own.set(month, used + 1));
+    return true;
+  }
+
+  async returnAiCredit(ownerId: string, month: string): Promise<void> {
+    const total = this.creditMonths.get(month) ?? 0;
+    if (total > 0) this.creditMonths.set(month, total - 1);
+    const own = this.credits.get(ownerId);
+    const used = own?.get(month) ?? 0;
+    if (used > 0) own!.set(month, used - 1);
+  }
+
+  async listAiCredits(ownerId: string): Promise<AiCreditMonth[]> {
+    return [...(this.credits.get(ownerId) ?? [])].map(([month, used]) => ({ month, used })).sort((a, b) => a.month.localeCompare(b.month));
   }
 
   async projectsForRepo(installationId: number, repo: string): Promise<string[]> {
@@ -275,6 +300,7 @@ export class MemoryStore implements Store {
     const key = [...this.users].find(([, u]) => u.id === userId)?.[0];
     if (key === undefined) return false;
     this.users.delete(key);
+    this.credits.delete(userId);
     for (const [id, p] of [...this.projects]) {
       if (p.ownerId !== userId) continue;
       this.projects.delete(id);

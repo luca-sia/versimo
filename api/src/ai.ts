@@ -1,9 +1,9 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 /**
- * AI review on the customer's own Anthropic key (V5). The person picks the quality.
- * Credits are shown for each quality so the picker matches the plans, but with
- * their own key nothing is charged by Versimo: Anthropic bills their key.
+ * AI review and patch drafts (V5), on the customer's own Anthropic key or on free
+ * basic credits. With their own key the person picks the quality, Anthropic bills
+ * that key and no credits are used. Free credits run at fast quality only.
  */
 export const QUALITIES = {
   fast: { model: 'claude-haiku-5-5', effort: 'low', credits: 1 },
@@ -20,9 +20,17 @@ const BASE_URL = 'https://api.anthropic.com';
 /** About 100k tokens. A bigger diff gets a short note instead of a review, so nothing is cut silently. */
 export const MAX_DIFF_CHARS = 400_000;
 
+/** The free plan: this many fast calls per person per calendar month. */
+export const FREE_CREDITS_PER_MONTH = 100;
+/** Input and output limits of one free call, which bound what it can cost. */
+export const FREE_MAX_INPUT_CHARS = 100_000;
+export const FREE_MAX_TOKENS = 8000;
+
 export interface AiLink {
   quality: Quality;
   apiKey: string;
+  /** Set when the call runs on a free credit: whose it is. */
+  freeFor?: string;
 }
 
 export interface ReviewInput {
@@ -52,14 +60,18 @@ export async function checkAnthropicKey(apiKey: string, doFetch: typeof fetch): 
   }
 }
 
+/** A free call counts the title and description too, so the whole prompt stays within its limit. */
+export const reviewFits = (link: AiLink, { title, body, diff }: ReviewInput): boolean =>
+  link.freeFor ? title.length + body.length + diff.length <= FREE_MAX_INPUT_CHARS : diff.length <= MAX_DIFF_CHARS;
+
 export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch): Promise<ReviewResult> {
-  if (input.diff.length > MAX_DIFF_CHARS) return { kind: 'too-big' };
+  if (!reviewFits(link, input)) return { kind: 'too-big' };
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
   const prompt = `Repository: ${input.repo}\nTitle: ${input.title}\n\nDescription:\n${input.body || '(none)'}\n\nDiff:\n${input.diff}`;
   const message = await client.beta.messages.create({
     model: q.model,
-    max_tokens: 16000,
+    max_tokens: link.freeFor ? FREE_MAX_TOKENS : 16000,
     system: SYSTEM,
     output_config: { effort: q.effort },
     // Sonnet and Opus can hand a declined request to another model in the same call.
@@ -75,14 +87,20 @@ export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetc
 }
 
 /** The comment Versimo posts on the pull request. */
-export function reviewComment(result: ReviewResult, quality: Quality): string {
-  const footer = `\n\n<sub>Versimo AI review, ${quality} quality, on your own Anthropic key.</sub>`;
+export function reviewComment(result: ReviewResult, link: AiLink): string {
+  const footer = `\n\n<sub>Versimo AI review, ${link.quality} quality, ${paidBy(link)}.</sub>`;
   if (result.kind === 'too-big') {
-    return `This change is too big for one AI review (over ${MAX_DIFF_CHARS.toLocaleString('en-GB')} characters of diff). Split it, or ask for a human review.${footer}`;
+    const max = link.freeFor ? FREE_MAX_INPUT_CHARS : MAX_DIFF_CHARS;
+    const or = link.freeFor ? 'add your own Anthropic API key' : 'ask for a human review';
+    return `This change is too big for one AI review (over ${max.toLocaleString('en-GB')} characters). Split it, or ${or}.${footer}`;
   }
   if (result.kind === 'refused') return `The AI review could not be written for this change.${footer}`;
   return `${result.text}${footer}`;
 }
+
+export const paidBy = (link: AiLink): string => (link.freeFor ? 'on a free credit' : 'on your own Anthropic key');
+
+export const NO_CREDITS = `The ${FREE_CREDITS_PER_MONTH} free AI credits for this month are used up. Add your own Anthropic API key in Versimo to carry on.`;
 
 /** What a patch draft may read: the diff that broke the module and the changed files at the failed version. */
 export const MAX_PATCH_INPUT_CHARS = 200_000;
@@ -142,16 +160,19 @@ export function nextPatch(version: string): string {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+export const patchFits = (link: AiLink, input: Pick<PatchInput, 'diff' | 'files'>): boolean =>
+  input.diff.length + input.files.reduce((n, f) => n + f.content.length, 0) <=
+  (link.freeFor ? FREE_MAX_INPUT_CHARS : MAX_PATCH_INPUT_CHARS);
+
 export async function draftPatch(link: AiLink, input: PatchInput, doFetch: typeof fetch): Promise<PatchResult> {
-  const size = input.diff.length + input.files.reduce((n, f) => n + f.content.length, 0);
-  if (size > MAX_PATCH_INPUT_CHARS) return { kind: 'too-big' };
+  if (!patchFits(link, input)) return { kind: 'too-big' };
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
   const files = input.files.map((f) => `=== ${f.path} ===\n${f.content}`).join('\n\n');
   const prompt = `Repository: ${input.repo}\nModule: ${input.module}\nFailed version: ${input.failed}\nRolled back to: ${input.good}\nWhat went wrong: ${input.note}\n\nDiff from ${input.good} to ${input.failed}:\n${input.diff}\n\nChanged files at ${input.failed}:\n${files}`;
   const message = await client.beta.messages.create({
     model: q.model,
-    max_tokens: 16000,
+    max_tokens: link.freeFor ? FREE_MAX_TOKENS : 16000,
     system: PATCH_SYSTEM,
     output_config: { effort: q.effort, format: { type: 'json_schema', schema: PATCH_SCHEMA } },
     ...(link.quality === 'fast' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),

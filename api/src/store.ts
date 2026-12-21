@@ -73,10 +73,16 @@ export interface PosthogStored {
   sealedKey: string;
 }
 
-/** The customer's own Anthropic key for AI review, sealed in the store, and the quality they picked. */
+/** A project's AI review setting: the quality picked and the customer's own Anthropic key, sealed. No key means free credits. */
 export interface AiStored {
   quality: 'fast' | 'balanced' | 'best';
-  sealedKey: string;
+  sealedKey: string | null;
+}
+
+/** Free AI credits a person used in one month, given as its first day (YYYY-MM-01, UTC). */
+export interface AiCreditMonth {
+  month: string;
+  used: number;
 }
 
 /** A read key fetches records. A deploy key also changes modules, for CI. */
@@ -122,12 +128,20 @@ export interface Store {
   getPosthog(ownerId: string, projectId: string): Promise<PosthogStored | null>;
   /** Connects or, with null, disconnects PostHog. False when the project is not the owner's. */
   setPosthog(ownerId: string, projectId: string, link: PosthogStored | null): Promise<boolean>;
-  /** Null when the project has no AI key, does not exist or belongs to someone else. */
+  /** Null when AI review is not set up for the project, it does not exist or belongs to someone else. */
   getAi(ownerId: string, projectId: string): Promise<AiStored | null>;
-  /** Saves or, with null, removes the AI key. False when the project is not the owner's. */
+  /** Saves or, with null, removes the AI setting. False when the project is not the owner's. */
   setAi(ownerId: string, projectId: string, link: AiStored | null): Promise<boolean>;
-  /** The AI key of a project the GitHub webhook found by its repository. Null when it has none. */
-  aiForProject(projectId: string): Promise<AiStored | null>;
+  /** The AI setting and owner of a project the GitHub webhook found by its repository. Null when it has none. */
+  aiForProject(projectId: string): Promise<(AiStored & { ownerId: string }) | null>;
+  /**
+   * Takes one free credit, in one step: false when the person has used `perPerson` this month
+   * or everybody together has used `cap`.
+   */
+  takeAiCredit(ownerId: string, month: string, perPerson: number, cap: number): Promise<boolean>;
+  /** Gives back a credit whose call failed. */
+  returnAiCredit(ownerId: string, month: string): Promise<void>;
+  listAiCredits(ownerId: string): Promise<AiCreditMonth[]>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
   hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null>;
   /** Stores the hash of a new key or, with null, removes it. False when the project is not the owner's. */
