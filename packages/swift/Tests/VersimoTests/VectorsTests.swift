@@ -307,7 +307,7 @@ extension VectorsTests {
 
     func testReleasePlan() throws {
         let cases = try XCTUnwrap(loadVectors()["releasePlan"]).items
-        XCTAssertEqual(cases.count, 29)
+        XCTAssertEqual(cases.count, 33)
         for c in cases {
             let name = c["name"]?.text ?? ""
             let code = c["error"]?.text

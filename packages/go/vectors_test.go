@@ -379,8 +379,8 @@ func TestRegistryRefusesAnInvalidRecord(t *testing.T) {
 
 func TestReleasePlanVectors(t *testing.T) {
 	cases := loadVectors(t).ReleasePlan
-	if len(cases) != 29 {
-		t.Fatalf("releasePlan cases = %d, want 29", len(cases))
+	if len(cases) != 33 {
+		t.Fatalf("releasePlan cases = %d, want 33", len(cases))
 	}
 	for _, c := range cases {
 		var raw map[string]json.RawMessage
