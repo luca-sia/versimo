@@ -87,8 +87,13 @@ export interface KeyOwner {
   ownerId: string;
 }
 
-/** A module as stored. The same shape as a Versimo record, without the history. */
-export type StoredModule = Omit<ModuleRecord, 'history' | '$schema'>;
+/** A module as stored. The same shape as a Versimo record, without the history, plus its never-stale exemption. */
+export type StoredModule = Omit<ModuleRecord, 'history' | '$schema'> & {
+  /** Keep this module out of the stale records report. It stays in last, current and next. */
+  neverStale: boolean;
+  /** Why the module is never stale, shown on its detail. Null unless neverStale. */
+  neverStaleReason: string | null;
+};
 
 /** One of a module's slots whose version has not changed for long enough. */
 export interface StaleSlot {

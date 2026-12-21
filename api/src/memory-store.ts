@@ -227,6 +227,7 @@ export class MemoryStore implements Store {
     const out: StaleSlot[] = [];
     const modules = [...(this.modules.get(projectId)?.values() ?? [])].sort((a, b) => a.module.localeCompare(b.module));
     for (const m of modules) {
+      if (m.neverStale) continue;
       for (const slot of ['last', 'current', 'next'] as const) {
         const version = m[slot];
         if (!version) continue;

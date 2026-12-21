@@ -10,6 +10,8 @@ Versimo is a release model with no staging. See the [main README](../../README.m
 pip install "git+https://github.com/luca-sia/versimo#subdirectory=packages/python"
 ```
 
+The package is not on PyPI yet. The release workflow is set up to publish it there with a GitHub release.
+
 ## Quick start
 
 ```python
