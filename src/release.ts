@@ -28,6 +28,8 @@ export interface ReleaseInput {
 
 /**
  * A risk the plan shows for one module. Each one degrades safely or leaves the holder empty, never crashes.
+ * - `LAST_NOT_IN_APP_ALREADY`: a module that is already unhealthy keeps a last that the app no longer
+ *   ships. The holder is empty (`NOT_IN_APP`) from the first day until the module is healthy again.
  * - `LAST_NOT_IN_APP`: an unchanged module keeps a last in its record that the app no longer ships.
  *   A rollback or an unhealthy mark sends users of this build to it, so the holder is empty (`NOT_IN_APP`).
  * - `LAST_NOT_IN_APP_DURING_SWITCH`: a changed module whose old last leaves the app. Until promote, a
@@ -35,7 +37,7 @@ export interface ReleaseInput {
  * - `NEXT_NOT_IN_APP`: an unchanged module has a drafted next that the app does not ship. Users in its
  *   rollout fall back to current (`FALLBACK`).
  */
-export type ReleaseWarning = 'LAST_NOT_IN_APP' | 'LAST_NOT_IN_APP_DURING_SWITCH' | 'NEXT_NOT_IN_APP';
+export type ReleaseWarning = 'LAST_NOT_IN_APP_ALREADY' | 'LAST_NOT_IN_APP' | 'LAST_NOT_IN_APP_DURING_SWITCH' | 'NEXT_NOT_IN_APP';
 
 export interface ReleaseModulePlan {
   module: string;
@@ -119,6 +121,7 @@ function checkModules(value: unknown): ReleaseModule[] {
  * keeps its last: the plan says so in `rollback` and `warnings`.
  */
 export function planRelease(input: ReleaseInput, opts: TransitionOptions = {}): ReleasePlan {
+  if (!isObject(input)) throw refuse('release input must be an object');
   if (typeof input.release !== 'string' || input.release.trim() === '') throw refuse('release must be the app version');
   if (input.platform !== 'ios' && input.platform !== 'android') throw refuse('platform must be ios or android');
   const named = checkModules(input.modules);
@@ -162,11 +165,12 @@ export function planRelease(input: ReleaseInput, opts: TransitionOptions = {}): 
       dropLast: changed ? null : record.last,
       after: { last: after.last, current: after.current, next: after.next, rollout: after.rollout },
       rollback: after.last === null ? null : { to: after.last, inApp: changed },
-      warnings: changed
-        ? record.last === null
+      warnings: [
+        ...(record.last === null
           ? []
-          : ['LAST_NOT_IN_APP_DURING_SWITCH']
-        : [...(record.last === null ? [] : ['LAST_NOT_IN_APP' as const]), ...(record.next === null ? [] : ['NEXT_NOT_IN_APP' as const])],
+          : [(!record.healthy ? 'LAST_NOT_IN_APP_ALREADY' : changed ? 'LAST_NOT_IN_APP_DURING_SWITCH' : 'LAST_NOT_IN_APP') as ReleaseWarning]),
+        ...(!changed && record.next !== null ? ['NEXT_NOT_IN_APP' as const] : []),
+      ],
     });
   }
 

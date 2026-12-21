@@ -820,6 +820,17 @@ function releasePlans() {
   add('one changed module on iOS', {}, 'alex');
   add('one changed module on Android', { platform: 'android' });
   add('changed and unchanged modules', { modules: [{ module: 'billing', version: '2.5.0' }, { module: 'sign-in', version: '1.1.0' }] });
+  add('unhealthy unchanged module with a last the app does not ship', {
+    modules: [{ module: 'sign-in', version: '1.1.0' }],
+    records: [rec('sign-in', { healthy: false })],
+  });
+  add('unhealthy changed module during the switch', {
+    records: [rec('billing', { last: '2.3.1', current: '2.4.0', healthy: false })],
+  });
+  add('unhealthy unchanged module with a drafted next the app does not ship', {
+    modules: [{ module: 'sign-in', version: '1.1.0' }],
+    records: [rec('sign-in', { healthy: false, next: '1.2.0', rollout: 30 })],
+  });
   add('unchanged module with no last drops nothing', { modules: [{ module: 'help-pages', version: '1.0.0' }] });
   add('changed module with no last keeps current', { modules: [{ module: 'help-pages', version: '1.1.0' }] });
   add('a module the release does not name is left alone', { modules: [{ module: 'sign-in', version: '1.1.0' }] });
@@ -849,6 +860,14 @@ function releasePlans() {
   add('switch steps with 0', { switchSteps: [0, 100] });
   add('switch steps not ending at 100', { switchSteps: [50] });
   add('switchAfter 101', { switchAfter: 101 });
+  const nullInput: Record<string, unknown> = { name: 'release input null', input: null, now: NOW };
+  try {
+    planRelease(null as never, { now: NOW });
+  } catch (err) {
+    if (!(err instanceof VersimoError)) throw err;
+    nullInput.error = err.code;
+  }
+  cases.push(nullInput);
   return cases;
 }
 
@@ -872,7 +891,7 @@ export async function buildVectors() {
       registryResolve:
         'modules are the module records. userId null means no user. available null means modules download, otherwise it lists the versions of each module inside the app. expected has one entry per holder in registry order.',
       releasePlan:
-        'input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module ships no last copy, but its record keeps its last. rollback is where a rollback sends users after the switch and whether the app ships it. warnings are codes in a fixed order: LAST_NOT_IN_APP, LAST_NOT_IN_APP_DURING_SWITCH, NEXT_NOT_IN_APP. store steps count from 1.',
+        'input is a native release: the store build with the version of each module in it, and the module records. expected is the dry run, or error is the error code. A changed module goes through draft, the switch steps and promote with the fixed now and optional by, so its old current becomes last and ships in the app. An unchanged module ships no last copy, but its record keeps its last. rollback is where a rollback sends users after the switch and whether the app ships it. warnings are codes in a fixed order: LAST_NOT_IN_APP_ALREADY, LAST_NOT_IN_APP, LAST_NOT_IN_APP_DURING_SWITCH, NEXT_NOT_IN_APP. An unhealthy module with a last the app does not ship is already in force (LAST_NOT_IN_APP_ALREADY). store steps count from 1.',
       runtimeBuild: 'modules go in, expected is the runtime file built for app. revision is the newest updatedAt in epoch milliseconds.',
       runtime:
         'Run each scenario with a fake clock starting at 0. saved is the stored copy, a JSON string of { etag, body }, or null. responses answer fetches in order and the last repeats: changed gives a file and ETag, unchanged is a 304, error is a failed request. The next fetch is due at now + refreshMs + floor(random * (jitterMs + 1)). Start reads the saved copy, serves it at once and fetches in the background, or with no copy waits for the fetch and falls back to defaults. For each step, set the clock to at, evaluate the version of module for userId, then let any background fetch finish and compare the state. sent lists the If-None-Match value of every fetch so far, savedEtag is the etag in storage.',
