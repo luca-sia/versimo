@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 
 import { createApp, type ProductEventName } from './app.js';
+import { FREE_NEURONS_PER_DAY, openRouter, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
 import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
 import { createOidc, type Oidc } from './oidc.js';
 import {
@@ -46,6 +47,11 @@ export interface Env {
   OKMS_URL?: string;
   /** An AES service key with wrapKey and unwrapKey. */
   OKMS_KEY_ID?: string;
+  /** The Workers AI binding that serves the free AI credits. Credits stay off unless this and the cap are set. */
+  AI?: WorkersAiBinding;
+  /** The most neurons free calls may use in a day, never above the account's free 10,000. */
+  OPENROUTER_API_KEY?: string;
+  AI_CREDITS_DAILY_NEURONS?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -54,6 +60,17 @@ export interface Env {
 export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Kms | undefined {
   if (!env.OKMS || !env.OKMS_URL || !env.OKMS_KEY_ID) return undefined;
   return okms(env.OKMS, env.OKMS_URL, env.OKMS_KEY_ID);
+}
+
+/** Free AI credits when the binding and a whole number cap are both set, otherwise none. */
+export function aiCreditsFrom(
+  env: Pick<Env, 'AI' | 'AI_CREDITS_DAILY_NEURONS' | 'OPENROUTER_API_KEY'>,
+): { model: FreeModel; dailyCap: number; backup?: FreeModel } | undefined {
+  const cap = Number(env.AI_CREDITS_DAILY_NEURONS);
+  if (!env.AI || !Number.isSafeInteger(cap) || cap < 1) return undefined;
+  const key = env.OPENROUTER_API_KEY;
+  const backup = key ? openRouter(key, (input, init) => fetch(input, init)) : undefined;
+  return { model: workersAi(env.AI), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY), backup };
 }
 
 /** The record edge cache: the Workers cache, signed with the update key, purged globally when the zone settings are set. */
@@ -121,6 +138,8 @@ export function createWorker(connect: Connect = postgres) {
       const traceId = traceIdFrom(request.headers.get('x-trace-id') ?? request.headers.get('traceparent'));
       const key = posthogKey(env.POSTHOG_PROJECT_KEY);
       let sql: postgres.Sql | undefined;
+      // Work that runs after the answer, such as an AI review, may still need the database.
+      const after: Promise<unknown>[] = [];
       const events: Array<{ name: ProductEventName; action?: string }> = [];
       try {
         sql = connect(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
@@ -138,7 +157,10 @@ export function createWorker(connect: Connect = postgres) {
           const app = createApp({
             oidc: kept.oidc,
             fetch: doFetch,
-            waitUntil: (promise) => ctx.waitUntil(promise),
+            waitUntil: (promise) => {
+              after.push(promise);
+              ctx.waitUntil(promise);
+            },
             store: new PgStore(sql),
             product: (name, action) => events.push(action ? { name, action } : { name }),
             updates: { bucket: env.UPDATES, signingKey: env.UPDATES_SIGNING_KEY, cache: edgeCache() },
@@ -151,6 +173,7 @@ export function createWorker(connect: Connect = postgres) {
               appOrigin: env.APP_ORIGIN,
               github: githubConfig(env),
               kms: kmsFrom(env),
+              aiCredits: aiCreditsFrom(env),
             },
           });
           res = await app(request);
@@ -184,7 +207,8 @@ export function createWorker(connect: Connect = postgres) {
           { status: 503, headers: { 'cache-control': 'no-store', 'x-trace-id': traceId } },
         );
       } finally {
-        if (sql) ctx.waitUntil(sql.end());
+        const open = sql;
+        if (open) ctx.waitUntil(Promise.allSettled(after).then(() => open.end()));
       }
     },
   };
