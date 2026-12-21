@@ -291,6 +291,25 @@ test('a redirect to a refused URL is not fetched, names the target and does not 
   }
 });
 
+test('a refused redirect still lets the metric checks roll back, then reports the error', async () => {
+  const { store, records } = memoryStore({ billing: makeRecord() });
+  const before = records.billing?.current;
+  const alerts: HealthAlert[] = [];
+  const { f } = fakeFetch(() => redirectTo(302, 'ftp://billing.test/health'));
+  const monitor = createHealthMonitor({
+    store,
+    checks: { billing: { url: 'https://billing.test/health', maxLatencyMs: 1 } },
+    observe: () => ({ latencyMs: 2 }),
+    alert: (a) => void alerts.push(a),
+    fetch: f,
+  });
+  await assert.rejects(monitor.check('billing'), (e: VersimoError) => e.message.includes('redirects to'));
+  assert.notEqual(records.billing?.current, before);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]?.rolledBack, true);
+  assert.deepEqual(alerts[0]?.failures.map((x) => x.check), ['latency']);
+});
+
 test('the status at the end of a redirect decides the check', async () => {
   const { store } = memoryStore({ billing: makeRecord() });
   const { f } = fakeFetch((url) =>
