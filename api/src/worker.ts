@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 import { createApp, type ProductEventName } from './app.js';
-import { FREE_NEURONS_PER_DAY, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
+import { FREE_NEURONS_PER_DAY, openRouter, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
 import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
 import { createOidc, type Oidc } from './oidc.js';
 import {
@@ -50,6 +50,7 @@ export interface Env {
   /** The Workers AI binding that serves the free AI credits. Credits stay off unless this and the cap are set. */
   AI?: WorkersAiBinding;
   /** The most neurons free calls may use in a day, never above the account's free 10,000. */
+  OPENROUTER_API_KEY?: string;
   AI_CREDITS_DAILY_NEURONS?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
@@ -62,10 +63,14 @@ export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Km
 }
 
 /** Free AI credits when the binding and a whole number cap are both set, otherwise none. */
-export function aiCreditsFrom(env: Pick<Env, 'AI' | 'AI_CREDITS_DAILY_NEURONS'>): { model: FreeModel; dailyCap: number } | undefined {
+export function aiCreditsFrom(
+  env: Pick<Env, 'AI' | 'AI_CREDITS_DAILY_NEURONS' | 'OPENROUTER_API_KEY'>,
+): { model: FreeModel; dailyCap: number; backup?: FreeModel } | undefined {
   const cap = Number(env.AI_CREDITS_DAILY_NEURONS);
   if (!env.AI || !Number.isSafeInteger(cap) || cap < 1) return undefined;
-  return { model: workersAi(env.AI), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY) };
+  const key = env.OPENROUTER_API_KEY;
+  const backup = key ? openRouter(key, (input, init) => fetch(input, init)) : undefined;
+  return { model: workersAi(env.AI), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY), backup };
 }
 
 /** The record edge cache: the Workers cache, signed with the update key, purged globally when the zone settings are set. */

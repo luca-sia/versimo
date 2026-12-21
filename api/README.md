@@ -171,6 +171,14 @@ Off unless the Worker has both the Workers AI binding `AI` and the var `AI_CREDI
 - When a person's 100 are used up, or the day's cap is reached, a new pull request gets a note that says which.
 - Another provider only has to fit `FreeModel` in `src/free-ai.ts`.
 
+### Backup: OpenRouter
+
+Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two settings above. It is tried when the Cloudflare call fails with time to spare or the day's cap is reached, so the code in that change goes to OpenRouter and the model provider it picks.
+
+- Only its free models, through `openrouter/free`, and every request asks for zero data retention, no data collection and a price of nothing. With no model that qualifies, the call fails.
+- A backup call takes one of the person's credits and no neurons. If it fails, the credit is given back and the pull request gets a note to try later or use an own key.
+- Before setting the secret, give the key a credit limit of zero and set the OpenRouter account to zero data retention endpoints only.
+
 ## Keys in the KMS
 
 Customer keys (PostHog and Anthropic) are sealed with AES-GCM before they reach the database. Without a KMS the key comes from `SESSION_SECRET` (`v1`). With one, each value gets a fresh data key from OVHcloud KMS, whose service key is created with protection level HSM so it never leaves the hardware, and only the wrapped data key is stored next to the value (`v2`). The purpose is bound in, so a PostHog value cannot be read as an Anthropic one.

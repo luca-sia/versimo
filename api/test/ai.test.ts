@@ -4,7 +4,7 @@ import { describe, it, mock } from 'node:test';
 
 import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
-import { workersAi } from '../src/free-ai.js';
+import { openRouter, workersAi } from '../src/free-ai.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { sign } from '../src/session.js';
 
@@ -553,6 +553,62 @@ describe('free AI credits', () => {
     assert.ok(patchFits(free, input));
     assert.ok(!patchFits(free, { ...input, note: '漢'.repeat(30_000) }));
     assert.ok(!patchFits(free, { ...input, files: [{ path: '漢'.repeat(30_000), content: 'c' }] }));
+  });
+
+  /** The free model with OpenRouter behind it. `status` is what OpenRouter answers. */
+  function backedUp(cap: number, over: Parameters<typeof freeAi>[0] = {}, status = 200, timeoutMs?: number) {
+    const free = freeAi(over);
+    const sent: { url: string; init: RequestInit }[] = [];
+    const doFetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      return Response.json({ choices: [{ message: { content: 'From the backup' }, finish_reason: 'stop' }] }, { status });
+    }) as typeof fetch;
+    const config = { aiCredits: { ...free.aiCredits(cap, timeoutMs).aiCredits, backup: openRouter('or-key', doFetch) } };
+    return { free, sent, config };
+  }
+
+  it('uses the backup once the daily cap is reached, on free endpoints that keep nothing', async () => {
+    const { free, sent, config } = backedUp(1);
+    const { review, fake, ai, used } = await ready(config, {}, free);
+    await review();
+    assert.equal(ai.calls.length, 0);
+    assert.equal(sent[0]!.url, 'https://openrouter.ai/api/v1/chat/completions');
+    const body = JSON.parse(String(sent[0]!.init.body));
+    assert.equal(body.model, 'openrouter/free');
+    assert.deepEqual(body.provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 0, completion: 0, request: 0 } });
+    assert.match(fake.reviews[0]!.body.body, /From the backup/);
+    assert.equal(await used(), 1);
+  });
+
+  it('uses the backup when Cloudflare fails, and keeps the neurons', async () => {
+    const { free, sent, config } = backedUp(8000, { fail: 'error' });
+    const { review, fake, used, spent } = await ready(config, {}, free);
+    await quietly(review);
+    assert.equal(sent.length, 1);
+    assert.match(fake.reviews[0]!.body.body, /From the backup/);
+    assert.equal(await used(), 1);
+    assert.ok((await spent()) >= 292);
+  });
+
+  it('gives the credit back and says to try later when the backup fails too', async () => {
+    const { free, config } = backedUp(1, {}, 404);
+    const { review, fake, used } = await ready(config, {}, free);
+    await quietly(async () => {
+      await review();
+      await review('synchronize');
+    });
+    assert.equal(fake.reviews.length, 1);
+    assert.match(fake.reviews[0]!.body.body, /not available just now/);
+    assert.equal(await used(), 0);
+  });
+
+  it('does not use the backup once the 100 are used up', async () => {
+    const { free, sent, config } = backedUp(8000);
+    const { review, use, fake } = await ready(config, {}, free);
+    await use(100);
+    await review();
+    assert.equal(sent.length, 0);
+    assert.match(fake.reviews[0]!.body.body, /100 free AI credits/);
   });
 
   it('prefers the saved own key and takes no credit', async () => {

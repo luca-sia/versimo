@@ -5,6 +5,7 @@
 //   GITHUB_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
 //                   from the Versimo GitHub app
 //   UPDATES_SIGNING_KEY  RSA private key, PKCS8 PEM, signs update manifests
+//   OPENROUTER_API_KEY   optional backup for free AI credits (README, Free AI credits)
 // GITHUB_APP_ID and GITHUB_CLIENT_ID go in vars once the app is registered.
 {
   "name": "versimo-api",

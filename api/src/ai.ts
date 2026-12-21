@@ -133,6 +133,8 @@ export const qualityName = (link: AiLink): string => (link.free ? 'basic' : link
 
 export const TOO_SLOW = 'The free AI took too long and was stopped. The credit is used. Add your own Anthropic API key for longer changes.';
 
+export const UNAVAILABLE = 'The free AI is not available just now. Try later, or add your own Anthropic API key to carry on now.';
+
 export const NONE_TODAY =
   "Today's free AI is used up. Everyone on the free plan shares it and it starts again at midnight UTC. Add your own Anthropic API key to carry on now.";
 

@@ -40,10 +40,11 @@ import {
   reviewPullRequest,
   reviewUnits,
   TOO_SLOW,
+  UNAVAILABLE,
   type AiLink,
   type Spent,
 } from './ai.js';
-import { FREE_NEURONS_PER_DAY, FreeTimeout, type FreeModel } from './free-ai.js';
+import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
@@ -74,7 +75,7 @@ export interface Config {
   /** The KMS that seals customer keys. Without it they are sealed with SESSION_SECRET (v1). */
   kms?: Kms;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
-  aiCredits?: { model: FreeModel; dailyCap: number };
+  aiCredits?: { model: FreeModel; dailyCap: number; backup?: FreeModel };
 }
 
 export interface Deps {
@@ -142,6 +143,8 @@ const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
 const SLACK_PURPOSE = 'slack-webhook';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+/** With less time than this left, the backup is not tried. */
+const BACKUP_MIN_MS = 3_000;
 /** A push to an open pull request does not repeat the note that the credits are used up. */
 const CREDIT_NOTE_ACTIONS = new Set(['opened', 'reopened', 'ready_for_review']);
 /** The first day of this calendar month, UTC. */
@@ -1147,21 +1150,37 @@ export function createApp(deps: Deps) {
   async function onCredit<T>(
     link: AiLink,
     units: (model: FreeModel) => number,
-    call: (spent?: Spent) => Promise<T>,
-  ): Promise<{ result: T } | { used: boolean } | { slow: true }> {
-    if (!link.free || !config.aiCredits) return { result: await call() };
+    call: (link: AiLink, spent?: Spent) => Promise<T>,
+  ): Promise<{ result: T } | { used: boolean } | { slow: true } | { unavailable: true }> {
+    if (!link.free || !config.aiCredits) return { result: await call(link) };
     const { ownerId, model } = link.free;
+    const { backup, dailyCap } = config.aiCredits;
     const month = thisMonth();
     const day = today();
+    const started = Date.now();
+    const timeLeft = () => started + FREE_TIMEOUT_MS - Date.now();
+    const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, neurons, cap);
+    const onBackup = async (other: FreeModel) => {
+      const timed: FreeModel = { units: other.units, run: (request) => other.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) };
+      try {
+        return { result: await call({ quality: 'fast', free: { ownerId, model: timed } }) };
+      } catch (error) {
+        console.error(`backup AI failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        await store.returnAiCredit(ownerId, month);
+        return { unavailable: true as const };
+      }
+    };
     const reserved = units(model);
-    const cap = Math.min(config.aiCredits.dailyCap, FREE_NEURONS_PER_DAY);
-    if (!(await store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, reserved, cap))) {
+    if (!(await take(reserved, Math.min(dailyCap, FREE_NEURONS_PER_DAY)))) {
+      // The backup costs no neurons, so only the person's own limit applies to it.
+      if (backup && (await take(0, 2 ** 31 - 1))) return onBackup(backup);
       return { used: (await creditsOf(ownerId))?.left === 0 };
     }
     let cost = reserved;
     try {
-      return { result: await call((n) => (cost = n)) };
+      return { result: await call(link, (n) => (cost = n)) };
     } catch (error) {
+      if (backup && timeLeft() >= BACKUP_MIN_MS) return await onBackup(backup);
       if (error instanceof FreeTimeout) return { slow: true };
       await store.returnAiCredit(ownerId, month);
       throw error;
@@ -1181,11 +1200,13 @@ export function createApp(deps: Deps) {
     const call = await onCredit(
       link,
       (model) => reviewUnits(model, input),
-      (spent) => reviewPullRequest(link, input, doFetch, spent),
+      (on, spent) => reviewPullRequest(on, input, doFetch, spent),
     );
     if ('result' in call) return post(reviewComment(call.result, link));
     if ('slow' in call) return post(TOO_SLOW);
-    if (CREDIT_NOTE_ACTIONS.has(action)) return post(call.used ? NO_CREDITS : NONE_TODAY);
+    if (!CREDIT_NOTE_ACTIONS.has(action)) return;
+    if ('unavailable' in call) return post(UNAVAILABLE);
+    return post(call.used ? NO_CREDITS : NONE_TODAY);
   }
 
   /**
@@ -1219,9 +1240,10 @@ export function createApp(deps: Deps) {
     const call = await onCredit(
       job.link,
       (model) => patchUnits(model, input),
-      (spent) => draftPatch(job.link, input, doFetch, spent),
+      (on, spent) => draftPatch(on, input, doFetch, spent),
     );
     if ('slow' in call) return { kind: 'none', reason: TOO_SLOW };
+    if ('unavailable' in call) return { kind: 'none', reason: UNAVAILABLE };
     if (!('result' in call)) return { kind: 'none', reason: call.used ? NO_CREDITS : NONE_TODAY };
     const { result } = call;
     if (result.kind !== 'patch') return result;

@@ -1,11 +1,14 @@
 /**
  * The model behind the free plan. Anything with this shape can serve it, so the provider can be swapped.
- * Today it is Cloudflare Workers AI, which meters in neurons and does not train on or keep prompts.
+ * Cloudflare Workers AI meters in neurons and does not train on or keep prompts. OpenRouter is the
+ * backup: free models only, on endpoints with zero data retention.
  */
 export interface FreeRequest {
   system: string;
   prompt: string;
   maxTokens: number;
+  /** Only the backup takes a shorter limit than its own. */
+  timeoutMs?: number;
 }
 
 export interface FreeAnswer {
@@ -76,6 +79,41 @@ export function workersAi(ai: WorkersAiBinding, timeoutMs = FREE_TIMEOUT_MS): Fr
       } finally {
         clearTimeout(timer);
       }
+    },
+  };
+}
+
+export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+/** OpenRouter's router over its free models. */
+export const OPENROUTER_MODEL = 'openrouter/free';
+
+export function openRouter(apiKey: string, doFetch: typeof fetch): FreeModel {
+  return {
+    units: () => 0,
+    async run({ system, prompt, maxTokens, timeoutMs = FREE_TIMEOUT_MS }) {
+      const res = await doFetch(OPENROUTER_URL, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: OPENROUTER_MODEL,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: prompt },
+          ],
+          max_tokens: maxTokens,
+          // No endpoint that keeps or collects prompts, and none that charges. With none left, the call fails.
+          provider: { zdr: true, data_collection: 'deny', max_price: { prompt: 0, completion: 0, request: 0 } },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) throw new Error(`OpenRouter answered ${res.status}`);
+      const answer = (await res.json()) as {
+        choices?: { message?: { content?: unknown }; finish_reason?: unknown; error?: unknown }[];
+      };
+      const choice = answer?.choices?.[0];
+      const text = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';
+      if (!text || choice?.error || choice?.finish_reason === 'error') throw new Error('OpenRouter gave no answer');
+      return { text, cutOff: choice?.finish_reason === 'length' };
     },
   };
 }

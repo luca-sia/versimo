@@ -41,6 +41,10 @@ describe('free AI credits setting', () => {
     assert.equal(aiCreditsFrom({ AI_CREDITS_DAILY_NEURONS: '10' }), undefined);
     for (const cap of ['0', '-1', '1.5', 'many']) assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: cap }), undefined);
     assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000' })!.dailyCap, 8000);
+    assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000' })!.backup, undefined);
+    assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000', OPENROUTER_API_KEY: '' })!.backup, undefined);
+    assert.ok(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000', OPENROUTER_API_KEY: 'sk' })!.backup);
+    assert.equal(aiCreditsFrom({ OPENROUTER_API_KEY: 'sk' }), undefined);
     assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '50000' })!.dailyCap, 10_000);
   });
 });
