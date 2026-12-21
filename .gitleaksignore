@@ -1,2 +1,4 @@
 # Fake key in a test, replaced by the next commit
 2d245dab6f17ee7e8d7f5784be3e8ec60eee0ce3:api/test/posthog.test.ts:generic-api-key:200
+# A list of migration file names in a test, not a key
+1e837f58e2c88128fe7dcda05c04f42442af4ab8:api/test/store.test.ts:generic-api-key:486
