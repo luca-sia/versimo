@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional, Union
 from .errors import VersimoError
 from .resolve import resolve as _resolve
 from .types import ModuleRecord, Resolution, RolloutSource
-from .url import require_http_url
+from .url import open_http_url, require_http_url
 from .validate import validate_record
 
 # A source returns the record for a module, or None when there is none.
@@ -24,9 +24,8 @@ _SLUG_OK = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 def _urlopen_fetch(timeout: float) -> Fetcher:
     def fetch(url: str) -> tuple[int, bytes]:
-        require_http_url(url)
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as res:
+            with open_http_url(url, timeout) as res:
                 return res.status, res.read()
         except urllib.error.HTTPError as err:
             return err.code, b""

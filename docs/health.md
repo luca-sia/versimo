@@ -16,7 +16,7 @@ A value equal to the limit passes.
 
 ## URL safety
 
-The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. Both fetches use `redirect: 'manual'`, so a redirect is never followed: a 3xx answer fails the URL check and is an error for the alert.
+The check `url` and the `alert` webhook must use `http` or `https` and must not carry a username or password. A redirect from the check `url` (up to 20) is followed only when its target passes the same checks, and the final status decides the check. A redirect to a refused target is a configuration error: `check` throws `INVALID_INPUT` naming the target, `start` passes it to `onError`, and nothing is rolled back. Fix the `url` or `allowUrl`, because no health check runs for that module until then. The alert webhook never follows a redirect: a 3xx answer is an error.
 
 A hosted runner must not pass tenant URLs to the monitor. Check URLs and alert webhooks are operator configuration. When a URL could be influenced by anyone else, pass an `allowUrl` hook that returns false for loopback, private, link local and metadata addresses:
 
@@ -28,7 +28,7 @@ const monitor = createHealthMonitor({
 });
 ```
 
-The hook runs before the check URL fetch and before the alert POST.
+The hook runs before the check URL fetch, before each redirect target and before the alert POST.
 
 ## What happens on a failure
 

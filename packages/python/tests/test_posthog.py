@@ -119,7 +119,7 @@ class PostHogTests(unittest.TestCase):
     def test_host_allows_http_and_https_only(self):
         from unittest.mock import patch
 
-        with patch("urllib.request.urlopen") as open_url:
+        with patch("urllib.request.OpenerDirector.open") as open_url:
             for host in ["file:///tmp", "ftp://example.test", "data:text/plain,hi"]:
                 with self.assertRaises(VersimoError) as ctx:
                     PostHogRollout("phc_test", host=host)
