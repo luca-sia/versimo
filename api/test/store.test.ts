@@ -128,6 +128,21 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.getPosthog(a.id, p.id), null);
     });
 
+    it('keeps one Slack webhook per project, for its owner only', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('slack-a'));
+      const b = await store.upsertUser(identity('slack-b'));
+      const p = await store.createProject(a.id, 'Shop');
+      assert.equal(await store.getSlack(a.id, p.id), null);
+      assert.equal(await store.setSlack(b.id, p.id, 'v1.iv.data'), false);
+      assert.equal(await store.setSlack(a.id, p.id, 'v1.iv.data'), true);
+      assert.equal(await store.getSlack(a.id, p.id), 'v1.iv.data');
+      assert.equal(await store.getSlack(b.id, p.id), null);
+      assert.deepEqual(Object.keys((await store.getProject(a.id, p.id))!).sort(), ['createdAt', 'id', 'name', 'updatedAt']);
+      assert.equal(await store.setSlack(a.id, p.id, null), true);
+      assert.equal(await store.getSlack(a.id, p.id), null);
+    });
+
     it('keeps one AI key per project, for its owner, and finds it for the webhook', async () => {
       const store = await make();
       const a = await store.upsertUser(identity('ai-a'));
@@ -440,7 +455,7 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql']) {
+    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0012_slack_alerts.sql']) {
       await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
     }
     await one.end();

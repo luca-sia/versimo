@@ -41,6 +41,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
 | `PUT /api/projects/:id/posthog` `{ region, projectId, apiKey }` | Connect your PostHog (`eu` or `us`, the project number, a personal API key with feature flag read and write). The key is checked with PostHog, sealed, saved, and every module's flag is written |
 | `DELETE /api/projects/:id/posthog` | Disconnect. The flags stay in PostHog |
+| `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
+| `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
+| `DELETE /api/projects/:id/slack` | Stop the alerts |
 | `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality |
 | `DELETE /api/projects/:id/ai` | Remove the key. Reviews stop |
@@ -92,6 +95,18 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 ## Deploy key for CI
 
 A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
+
+## Slack alerts
+
+With a webhook saved, every promote and rollback posts one line, from the app or from CI with the deploy key:
+
+> Versimo: Shop / billing rolled back from 2.4.0 to 2.3.0 by Deploy key.
+
+- A draft or a rollout step posts nothing.
+- A Slack failure never blocks or undoes a change. It is logged.
+- Only `https://hooks.slack.com/services/...` is accepted. The URL is sealed like the PostHog key (purpose `slack-webhook`).
+
+Email alerts are not built. Health check alerts from your own monitor are separate, see [docs/health.md](../docs/health.md#alerts).
 
 ## PostHog flags
 
