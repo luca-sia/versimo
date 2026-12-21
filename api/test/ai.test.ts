@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
-import { MAX_DIFF_CHARS, nextPatch, reviewComment } from '../src/ai.js';
+import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { sign } from '../src/session.js';
@@ -31,6 +31,8 @@ interface Fake {
   messages: any[];
   reviews: { path: string; body: any }[];
   calls: string[];
+  /** Makes the model call fail: an error status, a dropped connection or a timeout. */
+  fail?: number | 'drop' | 'timeout';
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -58,7 +60,10 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname === '/v1/models') return Response.json({ data: [{ id: 'claude-haiku-5-5', type: 'model' }], has_more: false });
       if (url.pathname === '/v1/messages') {
         const body = JSON.parse(String(init?.body));
-        s.messages.push({ body, beta: headers.get('anthropic-beta') });
+        s.messages.push({ body, beta: headers.get('anthropic-beta'), timeout: headers.get('x-stainless-timeout') });
+        if (s.fail === 'drop') throw new TypeError('fetch failed');
+        if (s.fail === 'timeout') throw new DOMException('This operation was aborted', 'AbortError');
+        if (s.fail) return Response.json({ type: 'error', error: { type: 'api_error', message: 'no' } }, { status: s.fail });
         return Response.json({
           id: 'msg_1',
           type: 'message',
@@ -505,6 +510,59 @@ describe('free AI credits', () => {
     }
     assert.equal(fake.reviews.length, 0);
     assert.equal(await used(), 0);
+  });
+
+  async function quietly(work: () => Promise<unknown>) {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      await work();
+    } finally {
+      errors.mock.restore();
+    }
+  }
+
+  it('tries once and gives the credit back on an error answer', async () => {
+    const { review, used, fake } = await ready(on, { fail: 529 });
+    await quietly(review);
+    assert.equal(fake.messages.length, 1);
+    assert.equal(await used(), 0);
+  });
+
+  it('tries once and keeps the credit used when the connection drops', async () => {
+    const { review, used, fake } = await ready(on, { fail: 'drop' });
+    await quietly(review);
+    assert.equal(fake.messages.length, 1);
+    assert.equal(fake.messages[0].timeout, '22');
+    assert.equal(await used(), 1);
+  });
+
+  it('keeps the credit used on a timeout and says so on the pull request', async () => {
+    const { review, used, fake } = await ready(on, { fail: 'timeout' });
+    await review();
+    assert.equal(fake.messages.length, 1);
+    assert.match(fake.reviews[0]!.body.body, /took too long/);
+    assert.equal(await used(), 1);
+  });
+
+  it('limits dense text by bytes, not characters', async () => {
+    for (const [body, sent] of [['漢'.repeat(30_000), 0], ['😀'.repeat(23_000), 0], ['漢'.repeat(29_000), 1]] as const) {
+      const { hook, settle, fake } = await ready();
+      await hook('pull_request', pr({ pull_request: { ...pr().pull_request, body } }));
+      await settle();
+      assert.equal(fake.messages.length, sent);
+      if (sent) {
+        const { system, messages } = fake.messages[0].body;
+        assert.ok(Buffer.byteLength(system + messages[0].content) <= 90_000);
+      }
+    }
+  });
+
+  it('counts the note and file paths of a patch towards the limit', () => {
+    const free = { quality: 'fast' as const, apiKey: GOOD_KEY, freeFor: 'someone' };
+    const input = { repo: 'acme/shop', module: 'billing', failed: '2.5.0', good: '2.4.0', note: 'n', diff: 'd', files: [{ path: 'a.ts', content: 'c' }] };
+    assert.ok(patchFits(free, input));
+    assert.ok(!patchFits(free, { ...input, note: '漢'.repeat(30_000) }));
+    assert.ok(!patchFits(free, { ...input, files: [{ path: '漢'.repeat(30_000), content: 'c' }] }));
   });
 
   it('prefers the saved own key and takes no credit', async () => {

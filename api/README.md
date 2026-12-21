@@ -146,8 +146,9 @@ Off unless the Worker has both the secret `AI_CREDITS_KEY` (an Anthropic key Luc
 
 - Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on Claude Haiku 5.5 at low effort.
 - A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. Nothing is sent to Anthropic for a project that has not asked. A saved own key always wins.
-- A free call reads at most 100,000 characters of pull request or patch material and writes at most 8,000 tokens, so it costs at most about 0.015 US dollars at Haiku 5.5 prices. The cap times that is the most a month can cost.
-- A call that fails gives its credit back. A change too big to send takes none.
+- A free call sends at most 90,000 bytes of prompt, which is under 100,000 tokens in any language, and writes at most 8,000 tokens, so it costs at most about 0.015 US dollars at Haiku 5.5 prices. The cap times that is the most a month can cost.
+- A free call is tried once. Its credit comes back only when Anthropic answers with an error. A change too big to send takes none.
+- A free call is stopped after 22 seconds, inside the 30 seconds a Worker has after its answer. The credit stays used and the pull request gets a note. A call that drops, or that the Worker cuts off, also keeps its credit used, because Anthropic may bill it.
 - When a person's 100 are used up, a new pull request gets a note to add a key. When the overall cap is reached, nothing is posted.
 
 ## Keys in the KMS

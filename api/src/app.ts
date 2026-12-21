@@ -29,12 +29,15 @@ import {
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
   NO_CREDITS,
+  notBilled,
   paidBy,
   patchFits,
   QUALITIES,
   reviewComment,
   reviewFits,
   reviewPullRequest,
+  timedOut,
+  TOO_SLOW,
   type AiLink,
 } from './ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
@@ -1010,10 +1013,10 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * Makes one model call. A free call takes a credit first and gives it back when the call fails.
-   * With none left it returns why, without calling the model.
+   * Makes one model call. A free call takes a credit first and gives it back only when Anthropic
+   * answered with an error. With none left, or on a timeout, it returns why instead of a result.
    */
-  async function onCredit<T>(link: AiLink, call: () => Promise<T>): Promise<{ result: T } | { used: boolean }> {
+  async function onCredit<T>(link: AiLink, call: () => Promise<T>): Promise<{ result: T } | { used: boolean } | { slow: true }> {
     if (!link.freeFor || !config.aiCredits) return { result: await call() };
     const month = thisMonth();
     if (!(await store.takeAiCredit(link.freeFor, month, FREE_CREDITS_PER_MONTH, config.aiCredits.monthlyCap))) {
@@ -1022,7 +1025,8 @@ export function createApp(deps: Deps) {
     try {
       return { result: await call() };
     } catch (error) {
-      await store.returnAiCredit(link.freeFor, month);
+      if (timedOut(error)) return { slow: true };
+      if (notBilled(error)) await store.returnAiCredit(link.freeFor, month);
       throw error;
     }
   }
@@ -1037,6 +1041,7 @@ export function createApp(deps: Deps) {
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(link, () => reviewPullRequest(link, input, doFetch));
     if ('result' in call) return post(reviewComment(call.result, link));
+    if ('slow' in call) return post(TOO_SLOW);
     // Only the person's own limit is posted on their pull request, never the overall cap.
     if (call.used && CREDIT_NOTE_ACTIONS.has(action)) return post(NO_CREDITS);
   }
@@ -1067,14 +1072,10 @@ export function createApp(deps: Deps) {
     const sources = await Promise.all(
       files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
     );
-    if (!patchFits(job.link, { diff, files: sources })) return { kind: 'too-big' };
-    const call = await onCredit(job.link, () =>
-      draftPatch(
-        job.link,
-        { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources },
-        doFetch,
-      ),
-    );
+    const input = { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources };
+    if (!patchFits(job.link, input)) return { kind: 'too-big' };
+    const call = await onCredit(job.link, () => draftPatch(job.link, input, doFetch));
+    if ('slow' in call) return { kind: 'none', reason: TOO_SLOW };
     if (!('result' in call)) return { kind: 'none', reason: call.used ? NO_CREDITS : NO_CREDITS_NOW };
     const { result } = call;
     if (result.kind !== 'patch') return result;
