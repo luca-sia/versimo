@@ -95,8 +95,26 @@ The user comes from the `versimo-user-id` header or `?user=`, at most 128 printa
 
 The holders come from `resolveRegistry` over the project's module records, so a user falls in the same rollout bucket here as in the router. The answer differs per user, so it is `private` with `Vary: versimo-user-id`, has a strong ETag and answers 304 to `If-None-Match`. A bad key, or a project with no registry, answers 404. A user id over 128 characters or with a control character answers 400.
 
-The answer is not signed yet: an app trusts it through TLS and the read key, the same as the runtime file. A signed record is LV-3078.
+Swift and Kotlin apps that pass `available` cannot use the filled holders. A filled holder carries a version, so `resolveRegistry` would treat it as a pin and skip the fallback to current and last. They fetch the raw record with the same read key:
 
-Swift and Kotlin apps that pass `available` cannot use the filled holders. A filled holder carries a version, so `resolveRegistry` would treat it as a pin and skip the fallback to current and last. They need the raw record, which this route does not send. Until LV-3078 adds a read key route for it, CI fetches the raw record with `GET /api/deploy/registry` at build time and ships it in the app, and the app takes the module records from the runtime file (`GET /api/runtime/<read key>.json`) and fills the holders itself. A registry change then reaches those apps with the next store release, while module rollouts still reach them through the runtime file.
+```
+GET /api/registry/<read key>/raw.json
+```
+
+The body is the saved registry record exactly, with its `format`, `registry`, `updatedAt`, `routes` and raw `holders`. It has no per user fill, so it is `public` cached for 15 seconds, has a strong `ETag` and answers 304 to `If-None-Match`. The app then reads the module records from `GET /api/runtime/<read key>.json` and calls `resolveRegistry(record, moduleRecords, { userId, available })` itself, which falls back from the resolved version to current and then last as described above.
+
+Both registry answers carry `x-versimo-signature` when `UPDATES_SIGNING_KEY` is set, the same RSA key that signs update manifests. The header is `sig="<base64>", keyid="main"` and the signature is RSA SHA-256 (RSASSA-PKCS1-v1_5) over the exact response body bytes. An app checks it with the public key matching `UPDATES_SIGNING_KEY`, the one behind `updates.codeSigningCertificate`: read the base64 value after `sig="`, verify the RSA SHA-256 signature over the raw response body, and refuse the record unless it verifies with key id `main`. A changed byte, another key or a missing header fails the check. Without the setting, or when the key cannot be used, the answer is served unsigned with no header.
+
+```ts
+import { verify } from 'node:crypto';
+
+const signature = res.headers.get('x-versimo-signature') ?? '';
+const sig = /sig="([^"]+)"/.exec(signature)?.[1];
+const body = await res.text();
+const trusted =
+  /keyid="main"/.test(signature) &&
+  sig !== undefined &&
+  verify('sha256', Buffer.from(body), VERSIMO_PUBLIC_KEY_PEM, Buffer.from(sig, 'base64'));
+```
 
 Needs migration `0009_registries.sql`.

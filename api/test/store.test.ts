@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import postgres from 'postgres';
 
+import { loadMigrations } from '../scripts/migrate.js';
 import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../../src/index.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { PgStore } from '../src/pg-store.js';
@@ -20,6 +21,8 @@ const billing: StoredModule = {
   rollout: 0,
   healthy: true,
   updatedAt: '2026-11-25T10:00:00.000Z',
+  neverStale: false,
+  neverStaleReason: null,
 };
 
 const entry = (action: AuditEntry['action'], to: string): AuditEntry => ({
@@ -150,6 +153,21 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.getProject(a.id, p.id).then((x) => Object.keys(x!).sort()), ['createdAt', 'id', 'name', 'updatedAt']);
       assert.equal(await store.setPosthog(a.id, p.id, null), true);
       assert.equal(await store.getPosthog(a.id, p.id), null);
+    });
+
+    it('keeps one Slack webhook per project, for its owner only', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('slack-a'));
+      const b = await store.upsertUser(identity('slack-b'));
+      const p = await store.createProject(a.id, 'Shop');
+      assert.equal(await store.getSlack(a.id, p.id), null);
+      assert.equal(await store.setSlack(b.id, p.id, 'v1.iv.data'), false);
+      assert.equal(await store.setSlack(a.id, p.id, 'v1.iv.data'), true);
+      assert.equal(await store.getSlack(a.id, p.id), 'v1.iv.data');
+      assert.equal(await store.getSlack(b.id, p.id), null);
+      assert.deepEqual(Object.keys((await store.getProject(a.id, p.id))!).sort(), ['createdAt', 'id', 'name', 'updatedAt']);
+      assert.equal(await store.setSlack(a.id, p.id, null), true);
+      assert.equal(await store.getSlack(a.id, p.id), null);
     });
 
     it('keeps one AI key per project, for its owner, and finds it for the webhook', async () => {
@@ -287,6 +305,47 @@ function contract(name: string, make: () => Promise<Store>) {
       ]);
     });
 
+    it('leaves a module marked never stale out of the stale report until unmarked', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('never-stale'));
+      const p = await store.createProject(u.id, 'Shop');
+      const now = new Date('2026-12-16T12:00:00.000Z');
+      const ago = (n: number) => new Date(now.getTime() - n * 86_400_000).toISOString();
+      await seedModule(store, p.id, 'kill-switch', { current: '1.0.0', at: ago(60) });
+      await seedModule(store, p.id, 'other', { current: '1.0.0', at: ago(60) });
+      const before = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      const marked = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: true, neverStaleReason: 'Kill switch' }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(marked?.neverStale, true);
+      assert.equal(marked?.neverStaleReason, 'Kill switch');
+      assert.equal(marked?.updatedAt, before.updatedAt);
+      assert.equal((await store.listHistory(p.id, 10)).length, 2);
+      const listed = (await store.listModules(p.id)).find((m) => m.module === 'kill-switch')!;
+      assert.equal(listed.neverStale, true);
+      assert.equal(listed.neverStaleReason, 'Kill switch');
+      assert.equal(listed.updatedAt, before.updatedAt);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['other'],
+      );
+      const cleared = await store.updateModule(
+        p.id,
+        'kill-switch',
+        (m) => ({ record: { ...m, neverStale: false, neverStaleReason: null }, entries: [] }),
+        app(u.id),
+      );
+      assert.equal(cleared?.neverStale, false);
+      assert.equal(cleared?.neverStaleReason, null);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, now)).map((s) => s.module),
+        ['kill-switch', 'other'],
+      );
+    });
+
     it('records the MCP client that made a change with the deploy key', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mcp-mod'));
@@ -339,6 +398,11 @@ function contract(name: string, make: () => Promise<Store>) {
         [u.id, '2025-01-01', '2025-03-31', '2026-11-25T10:00:00.000Z', 'open'],
       );
       const second = await store.createArchiveRequest(p.id, { ...first, fromDay: '2025-04-01', toDay: '2025-04-01' });
+      assert.equal(await store.archiveBinding(), null);
+      assert.equal(await store.bindArchive('archive-a'), true);
+      assert.equal(await store.bindArchive('archive-a'), true);
+      assert.equal(await store.bindArchive('archive-b'), false);
+      assert.equal(await store.archiveBinding(), 'archive-a');
       assert.deepEqual((await store.listArchiveRequests(p.id, 50)).map((r) => r.id), [second.id, first.id]);
       assert.deepEqual((await store.listArchiveRequests(p.id, 1)).map((r) => r.id), [second.id]);
       assert.deepEqual(await store.listArchiveRequests(other.id, 50), []);
@@ -369,6 +433,106 @@ function contract(name: string, make: () => Promise<Store>) {
       await assert.rejects(store.setRegistry(crypto.randomUUID(), registry));
       assert.equal(await store.deleteProject(u.id, p.id), true);
       assert.equal(await store.getRegistry(p.id), null);
+    });
+
+    it('lists history before a time without names, deletes named rows and completes open archive requests', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('archive-worker'));
+      const p = await store.createProject(u.id, 'Shop');
+      const q = await store.createProject(u.id, 'Other');
+      const early = '2025-01-01T10:00:00.000Z';
+      const late = '2025-06-01T10:00:00.000Z';
+      await store.createModule(p.id, { ...billing, updatedAt: early }, { ...entry('create', '1.0.0'), at: early, by: 'Catalina' }, app(u.id));
+      await store.updateModule(
+        p.id,
+        'billing',
+        (m) => ({
+          record: { ...m, updatedAt: late },
+          entries: [{ ...entry('draft', '1.0.1'), at: late, by: 'Catalina', from: '1.0.0' }],
+        }),
+        app(u.id),
+      );
+      assert.ok((await store.listProjectIds()).includes(p.id));
+      const older = await store.listHistoryBefore(p.id, '2025-03-01T00:00:00.000Z', 10);
+      assert.equal(older.length, 1);
+      assert.deepEqual(
+        { module: older[0]!.module, at: older[0]!.at, to: older[0]!.to, byUser: older[0]!.byUser, actor: older[0]!.actor },
+        { module: 'billing', at: early, to: '1.0.0', byUser: u.id, actor: 'app' },
+      );
+      assert.equal('by' in older[0]!, false);
+      assert.equal('name' in older[0]!, false);
+      const inDays = await store.listHistoryInDays(p.id, '2025-06-01', '2025-06-01');
+      assert.deepEqual(inDays.map((h) => h.to), ['1.0.1']);
+      assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 1);
+      assert.equal(await store.deleteHistory(p.id, [older[0]!.id]), 0);
+      const latest = await store.listHistoryBefore(p.id, '2025-07-01T00:00:00.000Z', 10);
+      assert.equal(await store.archiveHistory(p.id, latest), 1);
+      assert.deepEqual(await store.archivedHistory(p.id), [{ id: latest[0]!.id, day: '2025-06-01' }]);
+      assert.deepEqual(await store.archivedHistory(p.id, '2025-06-01', '2025-06-01'), [{ id: latest[0]!.id, day: '2025-06-01' }]);
+      assert.deepEqual(await store.archivedHistory(p.id, '2025-06-02', '2025-06-30'), []);
+      await assert.rejects(store.archiveHistory(p.id, latest), /deleted 0/);
+      assert.deepEqual((await store.listHistory(p.id, 10)).map((h) => h.to), []);
+      assert.deepEqual(await store.archivedHistory(p.id), [{ id: latest[0]!.id, day: '2025-06-01' }]);
+      assert.equal(await store.servedSince(p.id, 'billing', '1.0.0'), early);
+      assert.deepEqual(
+        (await store.staleSlots(p.id, 30, new Date('2026-12-31T00:00:00.000Z'))).map((s) => [s.module, s.slot, s.version, s.at]),
+        [['billing', 'current', '1.0.0', early]],
+      );
+
+      const later = await store.createArchiveRequest(p.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-20T00:00:00.000Z' });
+      const sooner = await store.createArchiveRequest(q.id, { requestedBy: u.id, fromDay: '2024-01-01', toDay: '2024-02-01', dueAt: '2026-12-19T00:00:00.000Z' });
+      const open = await store.listOpenArchiveRequests(10);
+      assert.deepEqual(open.map((r) => [r.id, r.projectId]), [[sooner.id, q.id], [later.id, p.id]]);
+      const firstPage = await store.listOpenArchiveRequests(1);
+      assert.deepEqual(firstPage.map((r) => r.id), [sooner.id]);
+      const secondPage = await store.listOpenArchiveRequests(1, { dueAt: firstPage[0]!.dueAt, createdAt: firstPage[0]!.createdAt, id: firstPage[0]!.id });
+      assert.deepEqual(secondPage.map((r) => r.id), [later.id]);
+      assert.equal(await store.completeArchiveRequest(sooner.id), true);
+      assert.equal(await store.completeArchiveRequest(sooner.id), false);
+      assert.deepEqual((await store.listOpenArchiveRequests(10)).map((r) => r.id), [later.id]);
+    });
+
+    it('keeps online history and archive evidence unchanged when a batch is rejected', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('archive-partial'));
+      const p = await store.createProject(u.id, 'Shop');
+      const early = '2025-01-01T10:00:00.000Z';
+      const late = '2025-06-01T10:00:00.000Z';
+      await store.createModule(p.id, { ...billing, updatedAt: early }, { ...entry('create', '1.0.0'), at: early, by: 'Catalina' }, app(u.id));
+      await store.updateModule(
+        p.id,
+        'billing',
+        (m) => ({
+          record: { ...m, updatedAt: late },
+          entries: [{ ...entry('draft', '1.0.1'), at: late, by: 'Catalina', from: '1.0.0' }],
+        }),
+        app(u.id),
+      );
+      const rows = await store.listHistoryBefore(p.id, '2025-07-01T00:00:00.000Z', 10);
+      assert.equal(rows.length, 2);
+      const onlineBefore = await store.listHistory(p.id, 10);
+      const archivedBefore = await store.archivedHistory(p.id);
+      await assert.rejects(
+        store.archiveHistory(p.id, [rows[0]!, { id: '999999999', at: late }]),
+        /archived 2 rows but deleted 1/,
+      );
+      assert.deepEqual(await store.listHistory(p.id, 10), onlineBefore);
+      assert.deepEqual(await store.archivedHistory(p.id), archivedBefore);
+      await assert.rejects(store.archiveHistory(p.id, [rows[0]!, rows[0]!]), /archived 2 rows but deleted 1/);
+      assert.deepEqual(await store.listHistory(p.id, 10), onlineBefore);
+      assert.deepEqual(await store.archivedHistory(p.id), archivedBefore);
+    });
+
+    it('remembers which projects were deleted or erased', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('erased-projects'));
+      const deleted = await store.createProject(u.id, 'Deleted');
+      const erased = await store.createProject(u.id, 'Erased');
+      await store.deleteProject(u.id, deleted.id);
+      await store.eraseUser(u.id);
+      const ids = await store.listErasedProjects();
+      assert.ok(ids.includes(deleted.id));
+      assert.ok(ids.includes(erased.id));
     });
 
     it('records an ended session once per token id', async () => {
@@ -464,13 +628,13 @@ if (url) {
   // The migration has its own begin and commit, so it runs on a single connection.
   const migrate = async () => {
     const one = postgres(url, { max: 1, onnotice: () => {} });
-    for (const file of ['0001_init.sql', '0002_posthog.sql', '0003_read_key.sql', '0004_deploy_key.sql', '0005_ai.sql', '0006_history_actor.sql', '0007_archive_requests.sql', '0008_ended_sessions.sql', '0009_registries.sql', '0010_account_data_tokens.sql', '0013_ai_credits.sql']) {
-      await one.unsafe(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8')).simple();
+    for (const m of loadMigrations(fileURLToPath(new URL('../migrations/', import.meta.url)))) {
+      await one.unsafe(m.sql).simple();
     }
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists ai_credits, ai_credit_days, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists ai_credits, ai_credit_days, erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
@@ -483,6 +647,54 @@ if (url) {
       const p = await store.createProject(u.id, 'Shop');
       await assert.rejects(store.createModule(p.id, { ...billing, module: 'Bad Slug' }, entry('create', '1.0.0'), app(u.id)));
       await assert.rejects(store.createModule(p.id, { ...billing, rollout: 101 }, entry('create', '1.0.0'), app(u.id)));
+    });
+
+    it('pages open archive requests at microsecond precision across equal due dates', async () => {
+      const store = new PgStore(sql);
+      const u = await store.upsertUser(identity('page-micro'));
+      const p = await store.createProject(u.id, 'Shop');
+      const inserted = await sql<{ id: string }[]>`
+        insert into archive_requests (project_id, requested_by, from_day, to_day, created_at, due_at)
+        values
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.123456Z', '2026-12-19T00:00:00.000000Z'),
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.123789Z', '2026-12-19T00:00:00.000000Z'),
+          (${p.id}, ${u.id}, '2024-01-01', '2024-01-02', '2026-01-01T00:00:00.124000Z', '2026-12-19T00:00:00.000000Z')
+        returning id::text as id`;
+      const own = new Set(inserted.map((row) => row.id));
+      const seen: string[] = [];
+      let after = undefined;
+      for (;;) {
+        const page = await store.listOpenArchiveRequests(1, after);
+        if (page.length === 0) break;
+        assert.equal(page[0]!.status, 'open');
+        if (own.has(page[0]!.id)) seen.push(page[0]!.id);
+        after = { dueAt: page[0]!.dueAt, createdAt: page[0]!.createdAt, id: page[0]!.id };
+      }
+      assert.equal(seen.length, 3);
+      assert.deepEqual([...seen].sort(), [...own].sort());
+    });
+
+    it('dates slots for history written by code that knows nothing of slot_timestamps', async () => {
+      const store = new PgStore(sql);
+      const u = await store.upsertUser(identity('old-code'));
+      const p = await store.createProject(u.id, 'Shop');
+      await sql`
+        insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind)
+        values (${p.id}, 'billing', '2025-01-01T10:00:00Z', 'promote', '1.0.0', '1.1.0', ${u.id}, 'Old', 'app')`;
+      assert.equal(await store.servedSince(p.id, 'billing', '1.1.0'), '2025-01-01T10:00:00.000Z');
+      const rows = await sql<{ kind: string; version: string }[]>`
+        select kind, version from slot_timestamps where project_id = ${p.id} order by kind`;
+      assert.deepEqual(rows.map((r) => [r.kind, r.version]), [['first', ''], ['promoted', '1.0.0'], ['served', '1.1.0']]);
+    });
+
+    it('lets only one device hold the archive lock', async () => {
+      const otherSql = postgres(url, { onnotice: () => {} });
+      const first = new PgStore(sql);
+      const second = new PgStore(otherSql);
+      const outer = await first.withArchiveLock(async () => second.withArchiveLock(async () => 'second ran'));
+      assert.deepEqual(outer, { ran: true, value: { ran: false } });
+      assert.deepEqual(await second.withArchiveLock(async () => 'free again'), { ran: true, value: 'free again' });
+      await otherSql.end();
     });
 
     it('applies the migration twice without error', async () => {

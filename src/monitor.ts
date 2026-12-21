@@ -30,6 +30,12 @@ export interface MonitorOptions {
   observe?: (module: string, record: ModuleRecord, checks: HealthChecks) => HealthObservation | Promise<HealthObservation>;
   /** A webhook URL that gets the alert as JSON (Slack works), or a function. */
   alert?: string | ((alert: HealthAlert) => void | Promise<void>);
+  /**
+   * Called before a check URL, each redirect from it, or the alert webhook is fetched. Return false to refuse the URL,
+   * for example a loopback, private or metadata address. A hosted runner that takes URLs from
+   * tenants must not pass them here and must set this.
+   */
+  allowUrl?: (url: string) => boolean | Promise<boolean>;
   /** Recorded as `by` in history. Default `versimo-health`. */
   by?: string;
   /** Time out for the check URL, in milliseconds. Default 5000. */
@@ -52,13 +58,71 @@ export interface HealthMonitor {
   start(modules: string[], everyMs?: number): () => void;
 }
 
-async function urlStatus(f: typeof fetch, url: string, timeoutMs: number): Promise<number> {
+function validateUrl(value: string, what: string): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new VersimoError('INVALID_INPUT', `${what} must be an http or https URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new VersimoError('INVALID_INPUT', `${what} must be an http or https URL`);
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new VersimoError('INVALID_INPUT', `${what} must not include a username or password`);
+  }
+}
+
+function validateChecks(checks: HealthChecks): void {
+  if (checks.url !== undefined) validateUrl(checks.url, 'url');
+}
+
+// The same limit fetch uses when it follows redirects itself.
+const MAX_REDIRECTS = 20;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+async function checkAllowed(url: string, what: string, allowUrl: MonitorOptions['allowUrl']): Promise<void> {
+  if (allowUrl !== undefined && !(await allowUrl(url))) {
+    throw new VersimoError('INVALID_INPUT', `${what} ${url} is not allowed`);
+  }
+}
+
+/** Follows redirects one hop at a time, so every target passes the same checks as the check URL. */
+async function urlStatus(
+  f: typeof fetch,
+  url: string,
+  timeoutMs: number,
+  allowUrl: MonitorOptions['allowUrl'],
+): Promise<number> {
+  await checkAllowed(url, 'url', allowUrl);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await f(url, { signal: ctrl.signal, redirect: 'follow' });
-    return res.status;
-  } catch {
+    let target = url;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      let res: Response;
+      try {
+        res = await f(target, { signal: ctrl.signal, redirect: 'manual' });
+      } catch {
+        return 0;
+      }
+      // A browser hides where a manual redirect points, so it cannot be checked.
+      if (res.type === 'opaqueredirect') {
+        throw new VersimoError('INVALID_INPUT', `url ${target} redirects. Set url to the final address.`);
+      }
+      const location = res.headers.get('location');
+      if (!REDIRECT_STATUSES.has(res.status) || location === null) return res.status;
+      const what = `url ${url} redirects to a target that`;
+      let next: string;
+      try {
+        next = new URL(location, target).href;
+      } catch {
+        throw new VersimoError('INVALID_INPUT', `${what} is not a URL: ${location}`);
+      }
+      validateUrl(next, what);
+      await checkAllowed(next, what, allowUrl);
+      target = next;
+    }
     return 0;
   } finally {
     clearTimeout(timer);
@@ -86,10 +150,15 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
   async function sendAlert(a: HealthAlert): Promise<void> {
     if (options.alert === undefined) return;
     if (typeof options.alert === 'function') return options.alert(a);
+    validateUrl(options.alert, 'alert');
+    if (options.allowUrl !== undefined && !(await options.allowUrl(options.alert))) {
+      throw new VersimoError('INVALID_INPUT', `alert ${options.alert} is not allowed`);
+    }
     const res = await f()(options.alert, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(a),
+      redirect: 'manual',
     });
     if (!res.ok) throw new VersimoError('SOURCE_ERROR', `Alert webhook returned ${res.status}`);
   }
@@ -101,9 +170,18 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (!valid.ok) throw new VersimoError('INVALID_RECORD', `Invalid record for "${module}": ${valid.errors.join('; ')}`);
 
     const checks = checksFor(module) ?? {};
+    validateChecks(checks);
     let observation: HealthObservation = {};
+    // A refused URL or redirect is a configuration error. It is thrown after the other checks,
+    // so a bad `url` never stops an error rate or latency rollback.
+    let urlError: VersimoError | undefined;
     if (checks.url !== undefined) {
-      observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000);
+      try {
+        observation.urlStatus = await urlStatus(f(), checks.url, options.urlTimeoutMs ?? 5000, options.allowUrl);
+      } catch (err) {
+        if (!(err instanceof VersimoError)) throw err;
+        urlError = err;
+      }
     }
     if (options.observe) observation = { ...observation, ...(await options.observe(module, record, checks)) };
 
@@ -112,7 +190,8 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
     if (result.rolledBack) await options.store.write(result.record);
 
     if (result.verdict.healthy) {
-      alerted.delete(module);
+      // Without the URL check we cannot tell that the version has recovered.
+      if (urlError === undefined) alerted.delete(module);
     } else if (result.rolledBack || alerted.get(module) !== record.current) {
       alerted.set(module, record.current);
       const base = {
@@ -125,6 +204,7 @@ export function createHealthMonitor(options: MonitorOptions): HealthMonitor {
       };
       await sendAlert({ ...base, text: alertText(base) });
     }
+    if (urlError !== undefined) throw urlError;
     return { ...result, module, observation };
   }
 

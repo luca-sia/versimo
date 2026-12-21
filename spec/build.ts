@@ -575,6 +575,7 @@ function registryResolves() {
   add('nothing of the module in the app', 'user-1', { 'home-feed': ['1.2.0'] });
   add('pinned version not in the app', 'user-1', { billing: ['2.4.0'], 'home-feed': ['1.2.0'], 'help-pages': ['0.9.0'] });
   add('empty list for a module', 'user-1', { billing: [], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
+  add('empty available object means nothing in the app', 'user-1', {});
   add('no holders', 'user-1', null, modules, registry({ holders: [], routes: [] }));
   return cases;
 }

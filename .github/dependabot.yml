@@ -1,0 +1,64 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - '/'
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ['*']
+      github-actions-security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: npm
+    directories:
+      - '/'
+      - '/api'
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ['*']
+      npm-security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: pip
+    directories:
+      - '/packages/python'
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ['*']
+  - package-ecosystem: gomod
+    directories:
+      - '/packages/go'
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ['*']
+  - package-ecosystem: gradle
+    directories:
+      - '/packages/kotlin'
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      gradle:
+        patterns: ['*']

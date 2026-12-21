@@ -30,6 +30,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
 | `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
+| `GET /api/projects/:id/modules/:module` | One module's detail, including `neverStale` and `neverStaleReason` |
+| `POST /api/projects/:id/modules/:module/never-stale` `{ neverStale, reason? }` | Admin: mark the module never stale, or clear it with `neverStale: false`. Why it is exempt is kept in `neverStaleReason` (1 to 200 characters; `Marked never stale` when no reason is given, null when cleared). Leaves its versions, rollout, `updatedAt` and the public record unchanged, so nothing is redeployed, and the stale report leaves it out |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
 | `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first. `?limit=` up to 500, default 50 |
 | `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
@@ -41,6 +43,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
 | `PUT /api/projects/:id/posthog` `{ region, projectId, apiKey }` | Connect your PostHog (`eu` or `us`, the project number, a personal API key with feature flag read and write). The key is checked with PostHog, sealed, saved, and every module's flag is written |
 | `DELETE /api/projects/:id/posthog` | Disconnect. The flags stay in PostHog |
+| `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
+| `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
+| `DELETE /api/projects/:id/slack` | Stop the alerts |
 | `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality. With free credits on and no saved key, `{ "quality": "fast" }` asks for free credits |
 | `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Reviews stop |
@@ -49,7 +54,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
 | `GET /api/records/:readKey/:module.json` | The module's record for an app. No session, CORS open, cached for 15 seconds in the app and, when the edge cache is on, up to 60 seconds at the edge (see [Edge cache for records](#edge-cache-for-records)). `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. Any miss is a 404 |
 | `GET /api/runtime/:readKey.json` | Every module of the project in one runtime file for the app runtime. No session, CORS open, cached for 15 seconds. A strong `ETag` and `If-None-Match` give a 304 when nothing changed. `app` is a hash of the project id, not the id. Any miss is a 404 |
-| `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. Not signed yet (LV-3078). CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
+| `GET /api/registry/:readKey.json?user=&path=` | The project's module registry with every holder filled for one user, the same bucketing as the router. The `versimo-user-id` header (preferred, a query reaches logs) or `user`, `path` adds `match`. `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. CORS open, `private` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
+| `GET /api/registry/:readKey/raw.json` | The saved registry record unchanged for Swift and Kotlin apps that pass `available` and fill it themselves. `x-versimo-signature` signs the body when `UPDATES_SIGNING_KEY` is set. CORS open, `public` cache for 15 seconds, strong `ETag`, 304. A miss or no registry is a 404. See docs/registry.md |
 | `GET /api/records/:readKey/:module.svg` | A status badge for a README: current, next with its share, or unhealthy in red. A wrong key or module gives a grey "not found" badge |
 | `GET`, `POST`, `DELETE /api/projects/:id/deploy-key` | The same for the deploy key, `{ deployKey: "vdk_..." }` |
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
@@ -57,7 +63,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
 | `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` carries the project's required change fields next to the record's keys, as every change does. No history line yet (LV-3079) |
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
-| `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, dated from the change that put it there: the latest history entry for current and next, the latest promote for last, and the module's first entry when none matches (a last given at create time, an import). `days` is 1 to 365, default 30, anything else answers 400 |
+| `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, dated from the change that put it there: the latest history entry for current and next, the latest promote for last, and the module's first entry when none matches (a last given at create time, an import). Modules marked never stale are left out. `days` is 1 to 365, default 30, anything else answers 400 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
 | `POST /api/deploy/assets/missing` `{ hashes }` | CI: the bundle asset hashes this project has not uploaded yet, at most 2000 |
 | `PUT /api/deploy/assets/:hash` | CI: one asset, raw bytes, stored once under its base64url SHA-256. 201 stored, 200 already there, 400 when the bytes do not match, 413 past 50 MB or past the project's 2 GB of update storage |
@@ -92,6 +98,18 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 ## Deploy key for CI
 
 A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
+
+## Slack alerts
+
+With a webhook saved, every promote and rollback posts one line, from the app or from CI with the deploy key:
+
+> Versimo: Shop / billing rolled back from 2.4.0 to 2.3.0 by Deploy key.
+
+- A draft or a rollout step posts nothing.
+- A Slack failure never blocks or undoes a change. It is logged.
+- Only `https://hooks.slack.com/services/...` is accepted. The URL is sealed like the PostHog key (purpose `slack-webhook`).
+
+Email alerts are not built. Health check alerts from your own monitor are separate, see [docs/health.md](../docs/health.md#alerts).
 
 ## PostHog flags
 
@@ -165,7 +183,27 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_days` (what free calls cost each day).
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0011_never_stale.sql` adds `never_stale` and `never_stale_reason` to `modules`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_days` (what free calls cost each day). `migrations/0014_slot_timestamps.sql` adds `slot_timestamps`, which keeps the latest transition and earliest entry times for modules after history rows are archived, written by a trigger on `history`. `migrations/0015_archive_binding.sql` adds `erased_projects` (the ids of deleted projects, written by a trigger on `projects`), `archive_binding`, which records the archive id this database has bound its moved history to, and `archived_history`, which records each history row moved into the archive with its day in the same transaction that deletes it from online history.
+
+## Archive on devices
+
+History older than the plan window is copied to the NAS archive on an always-on device, checked, then removed from the online store. Open archive requests are answered from the NAS archive before their due time.
+
+| Plan | History kept online | Request answered within |
+| --- | --- | --- |
+| Free | 7 days | 30 days |
+| Pro | 90 days | 7 days |
+| Team | 1 year (365 days) | 1 hour |
+
+The archive stores ids, versions and action metadata only, never a person's name. Bundles live under `<archive-dir>/projects/<project-id>/<sha256>.json` with a SHA-256 checksum, and handoffs for owners live under `<archive-dir>/requests/<request-id>.json`. An initialized archive carries a marker file, `<archive-dir>/versimo-archive-marker.json`, with its own id and a manifest of the bundles, row counts and days expected in the archive. The database binds to the first archive id it moves history into, and records each moved row and its day in `archived_history` in the same transaction that deletes it. `move`, `serve` and `nightly` refuse a directory without that marker, a manifest whose bundles are missing, a different archive id, or an archive missing any row the database already recorded as moved, so an unmounted, empty, replaced or stale same-id snapshot of the NAS is never treated as the archive and open requests stay open. Requests are completed only when the archived rows cover every row the database recorded as moved for the requested days, compared by unique row identity. Every run verifies every bundle before it deletes or hands off anything. A corrupt bundle stops the run and leaves history and requests untouched. History rows still online for the requested days are included with the archived rows in the delivery. Overlapping bundles are read once per row, and conflicting copies are refused.
+
+    npm run archive -- init --archive-dir /mnt/nas/versimo
+    npm run archive -- nightly --archive-dir /mnt/nas/versimo
+    npm run archive -- move --archive-dir /mnt/nas/versimo --plans plans.json
+    npm run archive -- serve --archive-dir /mnt/nas/versimo --plans plans.json
+    npm run archive -- verify --archive-dir /mnt/nas/versimo
+
+Running `init` once creates the marker on a new archive (it is safe to run again on an existing one). `DATABASE_URL` is needed for `move`, `serve` and `nightly`. `--plans` reads a JSON object of project id to plan (`free`, `pro` or `team`). Projects not named use `--plan`, which defaults to `free` while plans are not stored yet. Run `nightly` on every always-on device, with a backup device ready, so the copy, check and handoff keep moving if one machine stops. A database lock lets one device work at a time, and another that starts meanwhile does nothing and exits cleanly. The Team plan promises an answer within 1 hour, so also run `serve` every 15 minutes, for example from cron. A cheaper or free tier runs `nightly` on the local machine with the cloud or another device as backup. The full archive always lives on the local NAS. Deleting a project or a Lucasia account does not reach the NAS at once: the next `move`, `serve` or `nightly` run removes that project's bundles and deliveries, and `verify` with `DATABASE_URL` set reports any still there. Slot and version timestamps used by the stale-slot report and update manifests are kept in `slot_timestamps` when history rows move to the archive.
 
 ## Tests
 
@@ -227,7 +265,11 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0011_never_stale.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0012_slack_alerts.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0013_ai_credits.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0014_slot_timestamps.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0015_archive_binding.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
