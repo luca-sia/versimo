@@ -64,14 +64,16 @@ describe('stale records route', () => {
       readKey: string;
     };
     const day = 86_400_000;
-    const ago = (n: number) => new Date(Date.now() - n * day).toISOString();
+    // One reading of the clock, so dates the same number of days back are equal.
+    const now = Date.now();
+    const ago = (n: number) => new Date(now - n * day).toISOString();
     const lastAt = ago(45);
     const currentAt = ago(45);
     const nextAt = ago(5);
     const freshAt = ago(10);
     await seedModule(store, project.id, 'billing', { current: '1.0.0', at: ago(60) }, [
       { do: 'draft', version: '1.1.0', at: ago(50) },
-      { do: 'promote', at: ago(45) },
+      { do: 'promote', at: currentAt },
       { do: 'draft', version: '1.2.0', at: nextAt },
     ]);
     await seedModule(store, project.id, 'fresh', { current: '2.0.0', at: freshAt });
