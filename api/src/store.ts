@@ -59,6 +59,37 @@ export interface ArchiveRequest extends NewArchiveRequest {
   status: 'open' | 'done';
 }
 
+/** An open request with its project, for the device that answers from the NAS archive. */
+export interface OpenArchiveRequest extends ArchiveRequest {
+  projectId: string;
+}
+
+/** The last request of a page, so the next page starts after it. */
+export interface ArchiveRequestCursor {
+  dueAt: string;
+  createdAt: string;
+  id: string;
+}
+
+/** A history row as kept in the NAS archive. Ids and action metadata only, never a person's name. */
+export interface ArchivedHistoryEntry {
+  id: string;
+  module: string;
+  at: string;
+  action: AuditAction;
+  from: string | null;
+  to: string | null;
+  byUser: string | null;
+  actor: ActorKind;
+  client: string | null;
+}
+
+/** A history row already moved into the archive, as recorded in the database. */
+export interface ArchivedHistoryRef {
+  id: string;
+  day: string;
+}
+
 /** The repository a project is connected to through the GitHub app. */
 export interface GithubLink {
   installationId: number;
@@ -162,6 +193,22 @@ export interface Store {
   setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
+  /** Every project id, for the nightly archive and other whole-database jobs. */
+  listProjectIds(): Promise<string[]>;
+  /** History entries older than `before`, oldest first, with their ids and without names. */
+  listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]>;
+  /** History entries between two days inclusive, oldest first, with their ids and without names. */
+  listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]>;
+  /** Deletes the named history rows of one project. Returns how many were deleted. */
+  deleteHistory(projectId: string, ids: string[]): Promise<number>;
+  /**
+   * Records the named history rows as archived and deletes them from online history in one
+   * transaction. Returns how many were deleted; throws and keeps both tables unchanged when
+   * fewer rows than named were online.
+   */
+  archiveHistory(projectId: string, rows: { id: string; at: string }[]): Promise<number>;
+  /** History rows already recorded as archived, optionally only days between fromDay and toDay inclusive. */
+  archivedHistory(projectId: string, fromDay?: string, toDay?: string): Promise<ArchivedHistoryRef[]>;
   /**
    * Slots whose version has not changed for at least `days`. `current` and `next` are dated from the latest entry
    * that set them, `last` from the latest promote that moved it there. A slot with no such entry (a `last` given at
@@ -170,6 +217,18 @@ export interface Store {
   staleSlots(projectId: string, days: number, now?: Date): Promise<StaleSlot[]>;
   createArchiveRequest(projectId: string, request: NewArchiveRequest): Promise<ArchiveRequest>;
   listArchiveRequests(projectId: string, limit: number): Promise<ArchiveRequest[]>;
+  /** The archive id this database is bound to, or null before history has been moved. */
+  archiveBinding(): Promise<string | null>;
+  /** Binds the database to an archive id. False when a different archive id is already bound. */
+  bindArchive(archiveId: string): Promise<boolean>;
+  /** Open archive requests across all projects, earliest due first, optionally after a cursor. */
+  listOpenArchiveRequests(limit: number, after?: ArchiveRequestCursor): Promise<OpenArchiveRequest[]>;
+  /** Marks one open archive request done. False when it is missing or already done. */
+  completeArchiveRequest(id: string): Promise<boolean>;
+  /** Runs `run` while holding the one archive lock. Does not run it, or wait, when another device holds it. */
+  withArchiveLock<T>(run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
+  /** Projects deleted or erased, whose files must not stay in the archive. */
+  listErasedProjects(): Promise<string[]>;
   /**
    * Records that the account session ended, once per logout token id, and drops records older than
    * keepSeconds. False when that token id was already recorded.
