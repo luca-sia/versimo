@@ -3,15 +3,16 @@ import { describe, it } from 'node:test';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
-import { answersHealthy, next, nextPatch, promote, rollback, rollout, status, type ReleaseDeps } from '../scripts/release.js';
+import { answersHealthy, CommandError, next, nextPatch, promote, rollback, rollout, runCommand, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
-function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean } = {}) {
+function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean } = {}) {
   let rec: ModuleRecord = { module: 'api', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z', ...opts.record };
   // The live version from before Versimo has no tag.
   const versions: { id: string; tag?: string }[] = [{ id: 'cf-untagged' }];
   let split: { version_id: string; percentage: number }[] = [{ version_id: 'cf-untagged', percentage: 100 }];
   const deploys: string[][] = [];
+  const forced: string[] = [];
   const out = (r: ModuleRecord) => ({ ...r }) as DeployModule;
   const versimo: DeployClient = {
     list: async () => [out(rec)],
@@ -52,6 +53,10 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     if (a[0] === 'versions' && a[1] === 'deploy') {
       assert.ok(a.includes('--yes'));
       const specs = a.slice(2, a.indexOf('--message'));
+      // Cloudflare refuses an older version once a secret has changed, and `versions deploy` cannot force it.
+      if (opts.secretChangedFor?.some((id) => specs.includes(`${id}@100%`))) {
+        throw new CommandError('npx wrangler versions deploy failed', 'A request to the Cloudflare API failed.\n  A secret has changed. [code: 10220]');
+      }
       deploys.push(specs);
       split = specs.map((s) => {
         const [id, pct] = s.split('@') as [string, string];
@@ -62,6 +67,14 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
         throw new Error('npx wrangler versions deploy failed');
       }
       return '';
+    }
+    if (a[0] === 'rollback') {
+      assert.ok(a.includes('--yes') && a.includes('--message'));
+      const id = a[1]!;
+      if (opts.rollbackCancels) return 'Aborting rollback...';
+      forced.push(id);
+      split = [{ version_id: id, percentage: 100 }];
+      return `? The following secrets have changed since version ${id} was deployed. Please confirm you wish to continue with the rollback\n  * SESSION_SECRET\n  * CLIENT_SECRET\n🤖 Using fallback value in non-interactive context: yes\n`;
     }
     throw new Error(`unexpected wrangler ${a.join(' ')}`);
   };
@@ -76,7 +89,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     },
     log: (l) => lines.push(l),
   };
-  return { deps, deploys, lines, checked, rec: () => rec, split: () => split };
+  return { deps, deploys, forced, lines, checked, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -198,6 +211,77 @@ describe('API release through Versimo', () => {
     const t = setup();
     await next(t.deps, 'patch');
     assert.equal(t.rec().next, '1.0.1');
+  });
+});
+
+describe('the way back after a Worker secret changed', () => {
+  const said = (lines: string[]) => lines.join('\n');
+
+  it('forces current back after a failed promote and says the old secret values are live', async () => {
+    const t = setup({ healthy: false, secretChangedFor: ['cf-untagged'] });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
+    assert.deepEqual(t.forced, ['cf-untagged']);
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    assert.equal(t.rec().rollout, 0);
+    assert.match(said(t.lines), /FORCED.*old secret values/);
+    assert.match(said(t.lines), /SESSION_SECRET, CLIENT_SECRET/);
+    assert.match(said(t.lines), /not healthy/);
+  });
+
+  it('forces current back when a rollout is rolled back', async () => {
+    const t = setup({ secretChangedFor: ['cf-untagged'] });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    await rollback(t.deps);
+    assert.deepEqual(t.forced, ['cf-untagged']);
+    assert.equal(t.rec().rollout, 0);
+    assert.doesNotMatch(said(t.lines), /not healthy/);
+  });
+
+  it('forces last back', async () => {
+    const secretChangedFor: string[] = [];
+    const t = setup({ secretChangedFor });
+    await next(t.deps, '1.1.0');
+    await promote(t.deps);
+    await next(t.deps, '1.2.0');
+    await promote(t.deps);
+    secretChangedFor.push('cf-v1.1.0');
+    await rollback(t.deps);
+    assert.deepEqual(t.forced, ['cf-v1.1.0']);
+    assert.equal(t.rec().current, '1.1.0');
+  });
+
+  it('never forces when Cloudflare accepts the deploy or fails for another reason', async () => {
+    const t = setup({ deployFailsOnce: 'cf-v1.1.0@100%' });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
+    assert.deepEqual(t.forced, []);
+    assert.doesNotMatch(said(t.lines), /FORCED/);
+
+    const other = setup({ deployFailsOnce: 'cf-untagged@100%' });
+    await next(other.deps, '1.1.0');
+    await rollout(other.deps, 25);
+    await assert.rejects(rollback(other.deps), /versions deploy failed/);
+    assert.deepEqual(other.forced, []);
+  });
+
+  it('fails and leaves the record alone when the forced rollback did not move traffic', async () => {
+    const t = setup({ secretChangedFor: ['cf-untagged'], rollbackCancels: true });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    await assert.rejects(rollback(t.deps), /did not move traffic/);
+    assert.equal(t.rec().rollout, 25);
+  });
+});
+
+describe('runCommand', () => {
+  it('returns stdout, and on failure keeps what the command printed', () => {
+    assert.equal(runCommand(process.execPath, ['-e', 'process.stdout.write("ok")']), 'ok');
+    assert.throws(
+      () => runCommand(process.execPath, ['-e', 'process.stderr.write("[code: 10220]"); process.exit(1)']),
+      (error: unknown) => error instanceof CommandError && error.output.includes('[code: 10220]'),
+    );
   });
 });
 
