@@ -107,6 +107,39 @@ test('with no last it alerts once per failing version, not on every check', asyn
   assert.equal(alerts.length, 2, 'alerts again after it recovered and failed again');
 });
 
+test('a healthy tick with a throwing allowUrl hook does not clear the alert for a module with no last', async () => {
+  const { store, writes } = memoryStore({ billing: makeRecord({ last: null }) });
+  const alerts: HealthAlert[] = [];
+  let latency = 900;
+  let hookThrows = false;
+  const failure = new Error('DNS lookup failed');
+  const { f } = fakeFetch(() => new Response('ok'));
+  const monitor = createHealthMonitor({
+    store,
+    checks: { billing: { maxLatencyMs: 500, url: 'https://billing.test/health' } },
+    observe: () => ({ latencyMs: latency }),
+    allowUrl: () => {
+      if (hookThrows) throw failure;
+      return true;
+    },
+    alert: (a) => {
+      alerts.push(a);
+    },
+    fetch: f,
+  });
+  await monitor.check('billing');
+  assert.equal(alerts.length, 1);
+  latency = 100;
+  hookThrows = true;
+  await assert.rejects(monitor.check('billing'), (e: unknown) => e === failure);
+  assert.equal(alerts.length, 1);
+  latency = 900;
+  hookThrows = false;
+  await monitor.check('billing');
+  assert.equal(writes.length, 0);
+  assert.equal(alerts.length, 1);
+});
+
 test('fetches the check URL and treats a network error as status 0', async () => {
   const { store } = memoryStore({ billing: makeRecord() });
   const { f, calls } = fakeFetch(() => {
