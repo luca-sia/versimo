@@ -167,7 +167,7 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 
 ## Data
 
-`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts.
+`migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`.
 
 ## Tests
 
@@ -227,6 +227,9 @@ A migration file is never edited once applied: the run stops if a recorded file 
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0006_history_actor.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0007_archive_requests.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0008_ended_sessions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0009_registries.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0010_account_data_tokens.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0012_slack_alerts.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
