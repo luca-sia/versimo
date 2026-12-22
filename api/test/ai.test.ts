@@ -5,6 +5,7 @@ import { describe, it, mock } from 'node:test';
 import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { openRouter, workersAi } from '../src/free-ai.js';
+import { check, restBinding } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { sign } from '../src/session.js';
 
@@ -367,7 +368,7 @@ describe('next patch version', () => {
 });
 
 /** A stand in for the Workers AI binding. */
-function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang' } = {}) {
+function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang'; raw?: unknown } = {}) {
   const calls: { model: string; input: any }[] = [];
   const state = { ...over };
   const binding = {
@@ -375,6 +376,7 @@ function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang'
       calls.push({ model, input });
       if (state.fail === 'error') throw new Error('upstream');
       if (state.fail === 'hang') await new Promise(() => {});
+      if ('raw' in state) return state.raw;
       return {
         choices: [{ message: { content: state.reply ?? 'Looks good' }, finish_reason: state.finish ?? 'stop' }],
         usage: { prompt_tokens: 10_000, completion_tokens: 1_000 },
@@ -609,6 +611,66 @@ describe('free AI credits', () => {
     await review();
     assert.equal(sent.length, 0);
     assert.match(fake.reviews[0]!.body.body, /100 free AI credits/);
+  });
+
+  it('takes no credit for an empty or unknown answer, and tries the backup', async () => {
+    for (const raw of [null, { response: 'text' }, { choices: [{ message: { content: ' ' }, finish_reason: 'stop' }] }]) {
+      const alone = freeAi({ raw });
+      const one = await ready(undefined, {}, alone);
+      await quietly(one.review);
+      assert.equal(one.fake.reviews.length, 0);
+      assert.equal(await one.used(), 0);
+
+      const { free, config } = backedUp(8000, { raw });
+      const two = await ready(config, {}, free);
+      await quietly(two.review);
+      assert.match(two.fake.reviews[0]!.body.body, /From the backup/);
+      assert.equal(await two.used(), 1);
+    }
+  });
+
+  it('keeps a cut off answer', async () => {
+    const free = freeAi({ finish: 'length' });
+    const { review, fake, used } = await ready(undefined, {}, free);
+    await review();
+    assert.match(fake.reviews[0]!.body.body, /Looks good/);
+    assert.equal(await used(), 1);
+  });
+
+  it('counts reading the diff against the time limit', async () => {
+    const free = freeAi();
+    const { review, ai, used, fake } = await ready(undefined, {}, free);
+    const real = Date.now;
+    let late = 0;
+    // The clock jumps once the diff has been read.
+    const clock = mock.method(Date, 'now', () => real() + late);
+    const diff = fake.diff;
+    Object.defineProperty(fake, 'diff', { get: () => ((late = 21_000), diff) });
+    try {
+      await review();
+    } finally {
+      clock.mock.restore();
+    }
+    assert.equal(ai.calls.length, 0);
+    assert.equal(await used(), 0);
+    assert.match(fake.reviews[0]!.body.body, /not available just now/);
+  });
+
+  it('stops the model when what is left of the job runs out', async () => {
+    const model = workersAi({ run: () => new Promise(() => {}) });
+    await assert.rejects(model.run({ system: 's', prompt: 'p', maxTokens: 1, timeoutMs: 5 }), { name: 'FreeTimeout' });
+  });
+
+  it('checks the real model over the REST API with the same request', async () => {
+    let url = '';
+    const doFetch = (async (to: string) => {
+      url = to;
+      return Response.json({ result: { choices: [{ message: { content: 'It subtracts' }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } } });
+    }) as typeof fetch;
+    assert.match(await check(restBinding('acct', 'token', doFetch)), /It subtracts/);
+    assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
+    const refused = (async () => new Response('{}', { status: 403 })) as typeof fetch;
+    await assert.rejects(check(restBinding('acct', 'token', refused)), /403/);
   });
 
   it('prefers the saved own key and takes no credit', async () => {

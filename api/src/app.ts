@@ -143,8 +143,8 @@ const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
 const SLACK_PURPOSE = 'slack-webhook';
 const REVIEW_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
-/** With less time than this left, the backup is not tried. */
-const BACKUP_MIN_MS = 3_000;
+/** With less time than this left, a free model is not called. */
+const MIN_CALL_MS = 3_000;
 /** A push to an open pull request does not repeat the note that the credits are used up. */
 const CREDIT_NOTE_ACTIONS = new Set(['opened', 'reopened', 'ready_for_review']);
 /** The first day of this calendar month, UTC. */
@@ -1149,6 +1149,7 @@ export function createApp(deps: Deps) {
    */
   async function onCredit<T>(
     link: AiLink,
+    started: number,
     units: (model: FreeModel) => number,
     call: (link: AiLink, spent?: Spent) => Promise<T>,
   ): Promise<{ result: T } | { used: boolean } | { slow: true } | { unavailable: true }> {
@@ -1157,13 +1158,16 @@ export function createApp(deps: Deps) {
     const { backup, dailyCap } = config.aiCredits;
     const month = thisMonth();
     const day = today();
-    const started = Date.now();
     const timeLeft = () => started + FREE_TIMEOUT_MS - Date.now();
+    if (timeLeft() < MIN_CALL_MS) return { unavailable: true };
+    const timed = (on: FreeModel): AiLink => ({
+      quality: 'fast',
+      free: { ownerId, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
+    });
     const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, neurons, cap);
     const onBackup = async (other: FreeModel) => {
-      const timed: FreeModel = { units: other.units, run: (request) => other.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) };
       try {
-        return { result: await call({ quality: 'fast', free: { ownerId, model: timed } }) };
+        return { result: await call(timed(other)) };
       } catch (error) {
         console.error(`backup AI failed: ${error instanceof Error ? error.message : 'unknown'}`);
         await store.returnAiCredit(ownerId, month);
@@ -1178,9 +1182,9 @@ export function createApp(deps: Deps) {
     }
     let cost = reserved;
     try {
-      return { result: await call(link, (n) => (cost = n)) };
+      return { result: await call(timed(model), (n) => (cost = n)) };
     } catch (error) {
-      if (backup && timeLeft() >= BACKUP_MIN_MS) return await onBackup(backup);
+      if (backup && timeLeft() >= MIN_CALL_MS) return await onBackup(backup);
       if (error instanceof FreeTimeout) return { slow: true };
       await store.returnAiCredit(ownerId, month);
       throw error;
@@ -1191,6 +1195,7 @@ export function createApp(deps: Deps) {
 
   /** Reviews one pull request and posts the result. */
   async function reviewPull(installationId: number, repo: string, pull: any, action: string, link: AiLink): Promise<void> {
+    const started = Date.now();
     const app = github();
     const number = Number(pull.number);
     const diff = await app.pullDiff(installationId, repo, number);
@@ -1199,6 +1204,7 @@ export function createApp(deps: Deps) {
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
+      started,
       (model) => reviewUnits(model, input),
       (on, spent) => reviewPullRequest(on, input, doFetch, spent),
     );
@@ -1227,6 +1233,7 @@ export function createApp(deps: Deps) {
 
   /** Drafts a semver patch for a rolled back version and opens it as a pull request for a person to review. */
   async function runPatch(job: PatchJob): Promise<PatchOutcome> {
+    const started = Date.now();
     const app = github();
     const tag = (v: string) => `${job.module}/v${v}`;
     const { diff, files } = await app.compare(job.installationId, job.repo, tag(job.good), tag(job.failed));
@@ -1239,6 +1246,7 @@ export function createApp(deps: Deps) {
     if (!patchFits(job.link, input)) return { kind: 'too-big' };
     const call = await onCredit(
       job.link,
+      started,
       (model) => patchUnits(model, input),
       (on, spent) => draftPatch(on, input, doFetch, spent),
     );
