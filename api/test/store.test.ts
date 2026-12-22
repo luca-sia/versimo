@@ -39,6 +39,26 @@ const app = (userId: string): Actor => ({ kind: 'app', userId, client: null });
 /** The same contract for every Store, so the memory one in tests behaves like Postgres. */
 function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
+    it('keeps issue reports within the sender and day limits, then forgets the sender', async () => {
+      const store = await make();
+      const limits = { perSender: 2, senderSeconds: 600, perDay: 4 };
+      // A day ahead, so no other report falls in the windows.
+      const start = Date.now() + 2 * 86_400_000;
+      const add = (sender: string, seconds: number) =>
+        store.addIssueReport(
+          { app: 'versimo', client: null, page: '/', message: 'Broken', sender },
+          limits,
+          new Date(start + seconds * 1000),
+        );
+      const first = await Promise.all(Array.from({ length: 4 }, () => add('a', 0)));
+      assert.deepEqual(first.sort(), ['saved', 'saved', 'sender_limit', 'sender_limit']);
+      assert.equal(await add('b', 1), 'saved');
+      // The window has passed for the first sender.
+      assert.equal(await add('a', 601), 'saved');
+      assert.equal(await add('c', 602), 'day_limit');
+      assert.equal(await add('c', 86_400 + 602), 'saved');
+    });
+
     it('takes AI credits up to each limit, exactly, and gives them back', async () => {
       const store = await make();
       const a = await store.upsertUser(identity('credits-a'));

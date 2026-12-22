@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- The app API takes reports from the issue chat on versimo.dev at `POST /api/issue-reports/intake`, size and rate limited, and keeps them in its own database. Needs migration 0016. See [api/README.md](api/README.md#data)
 - The Kotlin package supports apps on Kotlin 2.2 and newer. It is built with Kotlin 2.5.0, and CI builds a Kotlin 2.2.0 app against it
 - The versimo.dev API release can go back after a Worker secret has changed. Cloudflare refuses that (error 10220), so the release script forces it only then, says the older version runs with its old secret values and lists the changed secrets
 - Free AI credits in the app API, off until switched on: 100 basic reviews or patch drafts a person each month, for projects that ask for them and have no key of their own. They run on Cloudflare Workers AI inside a daily cap, with free OpenRouter models that keep no data as an optional backup. Needs migration 0013. See [api/README.md](api/README.md#free-ai-credits)

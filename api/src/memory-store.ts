@@ -21,6 +21,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 interface ProjectRow extends Project {
@@ -47,6 +48,7 @@ export class MemoryStore implements Store {
   private archiveLocked = false;
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
+  private issueReports: (IssueReport & { sender: string | null; at: number })[] = [];
   private credits = new Map<string, Map<string, number>>();
   private creditDays = new Map<string, number>();
   private ids = 0;
@@ -54,6 +56,24 @@ export class MemoryStore implements Store {
   private id(): string {
     this.ids += 1;
     return `00000000-0000-4000-8000-${String(this.ids).padStart(12, '0')}`;
+  }
+
+  async addIssueReport(
+    report: IssueReport & { sender: string },
+    limits: IssueReportLimits,
+    now = new Date(),
+  ): Promise<IssueReportResult> {
+    const at = now.getTime();
+    for (const r of this.issueReports) if (r.at <= at - limits.senderSeconds * 1000) r.sender = null;
+    if (this.issueReports.filter((r) => r.sender === report.sender).length >= limits.perSender) return 'sender_limit';
+    if (this.issueReports.filter((r) => r.at > at - 86_400_000).length >= limits.perDay) return 'day_limit';
+    this.issueReports.push({ ...report, at });
+    return 'saved';
+  }
+
+  /** The saved issue reports, for tests. No route reads them. */
+  reports(): readonly (IssueReport & { sender: string | null })[] {
+    return this.issueReports;
   }
 
   async upsertUser(identity: Identity): Promise<User> {

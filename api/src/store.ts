@@ -1,4 +1,5 @@
 import type { ModuleRecord, RegistryRecord } from '../../src/index.js';
+import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 
 export interface User {
   id: string;
@@ -260,4 +261,9 @@ export interface Store {
    * False when that token id was already recorded.
    */
   useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean>;
+  /**
+   * Saves an issue chat report unless its sender or the day is full, in one step. `sender` is a hash,
+   * forgotten once the sender window has passed.
+   */
+  addIssueReport(report: IssueReport & { sender: string }, limits: IssueReportLimits, now?: Date): Promise<IssueReportResult>;
 }

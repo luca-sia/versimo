@@ -20,6 +20,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
 | `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
+| `POST /api/issue-reports/intake` `{ app, client?, page, message }` | A report from the issue chat on versimo.dev. No sign in, same origin only, JSON up to 16 KB, `message` up to 2000 characters. Answers `201 { "received": true }`, or `429` after 5 reports in 10 minutes from one network or 500 reports in a day from everybody |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
@@ -197,6 +198,12 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 ## Data
 
 `migrations/0001_init.sql` has four tables: `users`, `projects`, `modules` (last, current, next, rollout, healthy) and `history`, which only ever gets new rows. `projects` also has `github_installation_id` and `github_repo` for the GitHub app. `migrations/0002_posthog.sql` adds `posthog_region`, `posthog_project_id` and the sealed `posthog_key`. `migrations/0003_read_key.sql` adds `read_key_hash` and `migrations/0004_deploy_key.sql` adds `deploy_key_hash`. `migrations/0005_ai.sql` adds `ai_quality` and the sealed `ai_key`. `migrations/0006_history_actor.sql` adds `actor_kind` (app, cli, mcp, deploy or github) and `actor_client` to `history`. Rows from before it read as the deploy key unless a user made them. `migrations/0007_archive_requests.sql` adds `archive_requests`: the project, who asked, the day range, when the answer is due and whether it is done. `migrations/0008_ended_sessions.sql` adds `ended_sessions`: the account sessions that ended at the issuer, one row per logout token, kept for as long as a session lasts. `migrations/0009_registries.sql` adds `registries` and `migrations/0010_account_data_tokens.sql` adds `account_data_tokens`. `migrations/0011_never_stale.sql` adds `never_stale` and `never_stale_reason` to `modules`. `migrations/0012_slack_alerts.sql` adds the sealed `slack_webhook`. `migrations/0013_ai_credits.sql` adds `ai_credits` (free credits used per person per month) and `ai_credit_days` (what free calls cost each day). `migrations/0014_slot_timestamps.sql` adds `slot_timestamps`, which keeps the latest transition and earliest entry times for modules after history rows are archived, written by a trigger on `history`. `migrations/0015_archive_binding.sql` adds `erased_projects` (the ids of deleted projects, written by a trigger on `projects`), `archive_binding`, which records the archive id this database has bound its moved history to, and `archived_history`, which records each history row moved into the archive with its day in the same transaction that deletes it from online history.
+
+`migrations/0016_issue_reports.sql` adds `issue_reports`: what was written in the issue chat, with `app`, `client`, the path of the page and the time. No account or address is stored. A keyed hash of the sender's network is kept for the rate limit and cleared by the first report that arrives after 10 minutes. Nothing sends these reports anywhere, so read them in the database:
+
+```sql
+select created_at, app, client, page, message from issue_reports order by created_at desc limit 50;
+```
 
 ## Archive on devices
 
