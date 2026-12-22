@@ -49,6 +49,12 @@ import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { githubApp, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
+import {
+  ISSUE_REPORT_BODY_MAX,
+  ISSUE_REPORT_LIMITS,
+  parseIssueReport,
+  senderHash,
+} from './issue-reports.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { logFailure, type ProductEventName } from './obs.js';
 
@@ -1403,6 +1409,27 @@ export function createApp(deps: Deps) {
     return json({ ignored: true }, 202);
   }
 
+  /** The issue chat on versimo.dev. Anyone may write, so nothing of the report is echoed or logged. */
+  async function issueReport(request: Request): Promise<Response> {
+    if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+    if (request.headers.get('origin') !== config.appOrigin) throw new HttpError(403, 'Wrong origin');
+    const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+    if (type !== 'application/json') throw new HttpError(415, 'Send JSON');
+    const tooLarge = () => new HttpError(413, 'Too large');
+    if (Number(request.headers.get('content-length') ?? 0) > ISSUE_REPORT_BODY_MAX) throw tooLarge();
+    const text = await cappedText(request, ISSUE_REPORT_BODY_MAX);
+    if (text === null) throw tooLarge();
+    const report = parseIssueReport(text);
+    // Cloudflare sets this header itself, so a caller cannot choose it.
+    const sender = await senderHash(config.sessionSecret, request.headers.get('cf-connecting-ip') ?? 'unknown');
+    const result = await store.addIssueReport({ ...report, sender }, ISSUE_REPORT_LIMITS);
+    if (result === 'saved') return json({ received: true }, 201);
+    // Not a 5xx: the Worker reports those as errors, and a stranger can cause this answer at will.
+    if (result === 'busy') return json({ error: 'Busy. Try again' }, 429, { 'retry-after': '1' });
+    const wait = result === 'sender_limit' ? ISSUE_REPORT_LIMITS.senderSeconds : 3600;
+    return json({ error: 'Too many reports. Try again later' }, 429, { 'retry-after': String(wait) });
+  }
+
   async function route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean);
@@ -1418,6 +1445,8 @@ export function createApp(deps: Deps) {
     // The issuer signs its account data tokens too, so this sits before the session and Origin checks.
     if (url.pathname === '/api/auth/account-data' && method === 'POST') return accountData(request);
     if (url.pathname === LOGOUT && method === 'POST') return logout(request);
+    // The issue chat works signed out, so this sits before the session check and checks the Origin itself.
+    if (url.pathname === '/api/issue-reports/intake') return issueReport(request);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.
       const s = await session(request);

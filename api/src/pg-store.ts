@@ -23,6 +23,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 const KEY_COLUMN: Record<KeyKind, string> = { read: 'read_key_hash', deploy: 'deploy_key_hash' };
@@ -85,6 +86,7 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
 });
 
 const ARCHIVE_LOCK_KEY = 760_402_685;
+const ISSUE_REPORT_LOCK = 760_402_686;
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
@@ -547,6 +549,36 @@ export class PgStore implements Store {
     const rows = await this.sql`
       insert into account_data_tokens (jti) values (${jti}) on conflict (jti) do nothing returning jti`;
     return rows.length === 1;
+  }
+
+  async addIssueReport(
+    report: IssueReport & { sender: string },
+    limits: IssueReportLimits,
+    now = new Date(),
+  ): Promise<IssueReportResult> {
+    const at = now.toISOString();
+    const windowStart = new Date(now.getTime() - limits.senderSeconds * 1000).toISOString();
+    const dayStart = new Date(now.getTime() - 86_400_000).toISOString();
+    const keptFrom = new Date(now.getTime() - limits.keepDays * 86_400_000).toISOString();
+    // A full sender is turned away before the lock, so a flood from one place stays cheap.
+    const [before] = await this.sql`
+      select count(*)::int as n from issue_reports where sender = ${report.sender} and created_at > ${windowStart}`;
+    if (before!.n >= limits.perSender) return 'sender_limit';
+    return this.sql.begin(async (tx): Promise<IssueReportResult> => {
+      // One save at a time, so neither limit can be passed. Nobody waits for it: a waiting call holds a connection.
+      const [lock] = await tx`select pg_try_advisory_xact_lock(${ISSUE_REPORT_LOCK}) as locked`;
+      if (!lock!.locked) return 'busy';
+      await tx`delete from issue_reports where created_at <= ${keptFrom}`;
+      await tx`update issue_reports set sender = null where sender is not null and created_at <= ${windowStart}`;
+      const [own] = await tx`select count(*)::int as n from issue_reports where sender = ${report.sender}`;
+      if (own!.n >= limits.perSender) return 'sender_limit';
+      const [day] = await tx`select count(*)::int as n from issue_reports where created_at > ${dayStart}`;
+      if (day!.n >= limits.perDay) return 'day_limit';
+      await tx`
+        insert into issue_reports (app, client, page, message, sender, created_at)
+        values (${report.app}, ${report.client}, ${report.page}, ${report.message}, ${report.sender}, ${at})`;
+      return 'saved';
+    });
   }
 }
 
