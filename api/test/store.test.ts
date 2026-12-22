@@ -189,6 +189,19 @@ function contract(name: string, make: () => Promise<Store>) {
       );
     });
 
+    it('finds a module\'s latest rollback behind any number of later lines', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('rolled'));
+      const p = await store.createProject(u.id, 'Shop');
+      await store.createModule(p.id, billing, entry('create', '1.0.0'), app(u.id));
+      assert.equal(await store.lastRollback(p.id, 'billing'), null);
+      const write = (entries: AuditEntry[]) => store.updateModule(p.id, 'billing', (m) => ({ record: m, entries }), app(u.id));
+      await write([entry('rollback', '1.0.0'), entry('rollback', '1.0.1')]);
+      await write(Array.from({ length: 501 }, () => entry('rollout', '50')));
+      assert.equal((await store.lastRollback(p.id, 'billing'))?.to, '1.0.1');
+      assert.equal(await store.lastRollback(p.id, 'search'), null);
+    });
+
     it('connects a repository to the owner\'s project only', async () => {
       const store = await make();
       const a = await store.upsertUser(identity('gh-a'));

@@ -322,6 +322,13 @@ export class MemoryStore implements Store {
       .map(({ projectId: _, id: __, ...entry }) => entry);
   }
 
+  async lastRollback(projectId: string, module: string): Promise<HistoryEntry | null> {
+    const row = [...this.history].reverse().find((h) => h.projectId === projectId && h.module === module && h.action === 'rollback');
+    if (!row) return null;
+    const { projectId: _, id: __, ...entry } = row;
+    return entry;
+  }
+
   private rememberHistory(row: HistoryEntry & { projectId: string }): void {
     // A registry save is not a module's slot, so it dates nothing.
     if (row.action === 'registry') return;
