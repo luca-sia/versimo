@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 
-import worker, { aiCreditsFrom, type Env } from '../src/worker.js';
+import worker, { aiCreditsFrom, closeAfter, type Env } from '../src/worker.js';
 
 describe('worker', () => {
   it('follows a changed issuer in the same isolate', async () => {
@@ -46,5 +46,30 @@ describe('free AI credits setting', () => {
     assert.ok(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000', OPENROUTER_API_KEY: 'sk' })!.backup);
     assert.equal(aiCreditsFrom({ OPENROUTER_API_KEY: 'sk' }), undefined);
     assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '50000' })!.dailyCap, 10_000);
+  });
+});
+
+describe('database connection', () => {
+  it('stays open until the work after the answer has finished, then closes once', async () => {
+    let ended = 0;
+    const sql = { end: async () => void ended++ } as never;
+    let finish!: () => void;
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    const failing = Promise.reject(new Error('review failed'));
+    const kept: Promise<unknown>[] = [];
+    closeAfter(sql, [slow, failing], { waitUntil: (p) => void kept.push(p) });
+    assert.equal(kept.length, 1);
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(ended, 0);
+    finish();
+    await kept[0];
+    assert.equal(ended, 1);
+  });
+
+  it('closes nothing when no connection was opened', () => {
+    const kept: Promise<unknown>[] = [];
+    closeAfter(undefined, [], { waitUntil: (p) => void kept.push(p) });
+    assert.equal(kept.length, 0);
   });
 });

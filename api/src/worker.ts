@@ -131,6 +131,11 @@ function send(key: string, body: ReturnType<typeof captureBody>, ctx: Ctx): void
   ctx.waitUntil(work);
 }
 
+/** Keeps the database open until the work that runs after the answer has settled, then closes it once. */
+export function closeAfter(sql: postgres.Sql | undefined, after: Promise<unknown>[], ctx: Ctx): void {
+  if (sql) ctx.waitUntil(Promise.allSettled(after).then(() => sql.end()));
+}
+
 export function createWorker(connect: Connect = postgres) {
   return {
     async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
@@ -207,8 +212,7 @@ export function createWorker(connect: Connect = postgres) {
           { status: 503, headers: { 'cache-control': 'no-store', 'x-trace-id': traceId } },
         );
       } finally {
-        const open = sql;
-        if (open) ctx.waitUntil(Promise.allSettled(after).then(() => open.end()));
+        closeAfter(sql, after, ctx);
       }
     },
   };

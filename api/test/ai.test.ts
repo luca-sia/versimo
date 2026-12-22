@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
-import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment } from '../src/ai.js';
+import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment, TOO_SLOW } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { openRouter, workersAi } from '../src/free-ai.js';
 import { check, restBinding } from '../scripts/ai-check.js';
@@ -536,6 +536,19 @@ describe('free AI credits', () => {
     assert.equal(await used(), 1);
   });
 
+  it('tells the person a patch draft took too long, keeps the credit used and opens nothing', async () => {
+    const free = freeAi({ fail: 'hang' });
+    const { call, project, fake, used, settle } = await ready(free.aiCredits(8000, 5), {}, free);
+    await call('POST', `/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    await call('POST', `/api/projects/${project.id}/modules/billing/rollback`, {});
+    await settle();
+    const before = await used();
+    const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+    assert.deepEqual((await res.json()).patch, { kind: 'none', reason: TOO_SLOW });
+    assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, 0);
+    assert.equal(await used(), before + 1);
+  });
+
   it('drafts a patch on the free model and drops an answer that was cut off', async () => {
     const reply = '```json\n' + JSON.stringify({ summary: 'Guard', files: [{ path: 'src/billing.ts', content: 'x\n' }] }) + '\n```';
     for (const [finish, pulls] of [['stop', 1], ['length', 0]] as const) {
@@ -547,6 +560,26 @@ describe('free AI credits', () => {
       assert.equal(ai.calls.length, 1);
       assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, pulls);
     }
+  });
+
+  it('stops a backup call whose answer starts and then stalls', async () => {
+    const stalled: typeof fetch = async (_url, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+        },
+      });
+      return new Response(body, { status: 200 });
+    };
+    const started = Date.now();
+    // The abort timer does not keep the process alive on its own.
+    const alive = setTimeout(() => {}, 5000);
+    try {
+      await assert.rejects(openRouter('or-key', stalled).run({ system: 's', prompt: 'p', maxTokens: 10, timeoutMs: 20 }));
+    } finally {
+      clearTimeout(alive);
+    }
+    assert.ok(Date.now() - started < 2000);
   });
 
   it('counts the note and file paths of a patch towards the limit', () => {
