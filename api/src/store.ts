@@ -1,4 +1,5 @@
 import type { ModuleRecord, RegistryRecord } from '../../src/index.js';
+import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 
 export interface User {
@@ -267,4 +268,11 @@ export interface Store {
    * once the sender window has passed.
    */
   addIssueReport(report: IssueReport & { sender: string }, limits: IssueReportLimits, now?: Date): Promise<IssueReportResult>;
+  /**
+   * Takes the oldest report still to be sent on and holds it back from other callers for `retrySeconds`.
+   * Null when there is none, the day's limit is reached, or another caller is taking one.
+   */
+  claimIssueReport(rules: IssueForwardRules, now?: Date): Promise<ClaimedIssueReport | null>;
+  /** Records that a claimed report arrived, or that it will never be taken. */
+  settleIssueReport(id: string, outcome: 'sent' | 'refused', now?: Date): Promise<void>;
 }

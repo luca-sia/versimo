@@ -6,6 +6,8 @@
 //                   from the Versimo GitHub app
 //   UPDATES_SIGNING_KEY  RSA private key, PKCS8 PEM, signs update manifests
 //   OPENROUTER_API_KEY   optional backup for free AI credits (README, Free AI credits)
+//   LUCAVERSIA_ISSUE_REPORTS_TOKEN, LUCAVERSIA_ACCESS_CLIENT_ID, LUCAVERSIA_ACCESS_CLIENT_SECRET
+//                   send issue chat reports to Lucaversia (README, Issue reports)
 // GITHUB_APP_ID and GITHUB_CLIENT_ID go in vars once the app is registered.
 {
   "name": "versimo-api",

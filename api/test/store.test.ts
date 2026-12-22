@@ -64,6 +64,32 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await add('c', 86_400 + 602), 'saved');
     });
 
+    it('hands each waiting report to one caller, within the day limit, until it is settled', async () => {
+      const store = await make();
+      // Far enough ahead that no report of another test is young enough to be claimed.
+      const start = Date.now() + 400 * 86_400_000;
+      const rules = { perDay: 2, maxTries: 2, maxAgeDays: 7, retrySeconds: 600 };
+      const at = (seconds: number) => new Date(start + seconds * 1000);
+      const limits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 1000 };
+      for (const [i, message] of ['a', 'b', 'c'].entries()) {
+        await store.addIssueReport({ app: 'versimo', client: null, page: '/', message, sender: message }, limits, at(i));
+      }
+      const both = await Promise.all([store.claimIssueReport(rules, at(10)), store.claimIssueReport(rules, at(10))]);
+      const first = both.find((r) => r)!;
+      assert.equal(first.message, 'a');
+      assert.ok(both.filter((r) => r).length === 1 || both.map((r) => r?.message).sort().join() === 'a,b');
+      const second = both.find((r) => r && r !== first) ?? (await store.claimIssueReport(rules, at(11)));
+      assert.equal(second!.message, 'b');
+      assert.equal(await store.claimIssueReport(rules, at(12)), null, 'two in flight fill the day');
+      await store.settleIssueReport(first.id, 'sent', at(13));
+      await store.settleIssueReport(second!.id, 'refused', at(13));
+      const third = await store.claimIssueReport(rules, at(14));
+      assert.equal(third!.message, 'c');
+      // It failed: tried once more after the wait, then left alone.
+      assert.equal((await store.claimIssueReport(rules, at(700)))?.message, 'c');
+      assert.equal(await store.claimIssueReport(rules, at(1400)), null);
+    });
+
     it('takes AI credits up to each limit, exactly, and gives them back', async () => {
       const store = await make();
       const a = await store.upsertUser(identity('credits-a'));
