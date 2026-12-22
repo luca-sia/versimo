@@ -6,6 +6,7 @@ import type {
   ArchiveRequestCursor,
   ArchivedHistoryEntry,
   ArchivedHistoryRef,
+  AuditDetail,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -263,12 +264,20 @@ export class MemoryStore implements Store {
     return found ? structuredClone(found) : null;
   }
 
-  async setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void> {
+  async setRegistry(
+    projectId: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void> {
     // Postgres refuses an unknown project through the foreign key, so this does too.
     if (!this.projects.has(projectId)) throw new Error(`No project ${projectId}`);
+    // No await between this read and the write, so saves run one after another, as the locked Postgres transaction does.
+    const before = this.registries.get(projectId) ?? null;
     this.registries.set(projectId, structuredClone(record));
     if (history) {
-      const row = { ...stamp(structuredClone(history.entry), history.actor, projectId), id: this.id() };
+      const entry = structuredClone(history.entry);
+      if (history.detail) entry.detail = history.detail(before ? structuredClone(before) : null);
+      const row = { ...stamp(entry, history.actor, projectId), id: this.id() };
       this.history.push(row);
       this.rememberHistory(row);
     }
@@ -305,14 +314,18 @@ export class MemoryStore implements Store {
       .filter((h) => h.projectId === projectId && Date.parse(h.at) < cutoff)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
       .slice(0, limit)
-      .map(({ id, module, at, action, from, to, byUser, actor, client }) => ({ id, module, at, action, from, to, byUser, actor, client }));
+      .map(({ id, module, at, action, from, to, byUser, actor, client, detail }) => ({
+        id, module, at, action, from, to, byUser, actor, client, ...(detail ? { detail: structuredClone(detail) } : {}),
+      }));
   }
 
   async listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]> {
     return this.history
       .filter((h) => h.projectId === projectId && h.at.slice(0, 10) >= fromDay && h.at.slice(0, 10) <= toDay)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
-      .map(({ id, module, at, action, from, to, byUser, actor, client }) => ({ id, module, at, action, from, to, byUser, actor, client }));
+      .map(({ id, module, at, action, from, to, byUser, actor, client, detail }) => ({
+        id, module, at, action, from, to, byUser, actor, client, ...(detail ? { detail: structuredClone(detail) } : {}),
+      }));
   }
 
   async deleteHistory(projectId: string, ids: string[]): Promise<number> {

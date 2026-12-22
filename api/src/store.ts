@@ -98,6 +98,8 @@ export interface ArchivedHistoryEntry {
   byUser: string | null;
   actor: ActorKind;
   client: string | null;
+  /** Only a registry save has one. Left out of the row when there is none, so older bundles keep their hashes. */
+  detail?: AuditDetail;
 }
 
 /** A history row already moved into the archive, as recorded in the database. */
@@ -221,8 +223,16 @@ export interface Store {
   ): Promise<StoredModule | null>;
   /** The project's module registry, or null when none was saved. */
   getRegistry(projectId: string): Promise<RegistryRecord | null>;
-  /** Saves the registry, replacing any earlier one. With `history`, its entry is written in the same transaction. */
-  setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void>;
+  /**
+   * Saves the registry, replacing any earlier one. With `history`, its entry is written in the same
+   * transaction. `detail` works out the entry's detail from the registry it replaces, read inside that
+   * transaction with the project locked, so overlapping saves each log the pins they really changed.
+   */
+  setRegistry(
+    projectId: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   /** Every project id, for the nightly archive and other whole-database jobs. */

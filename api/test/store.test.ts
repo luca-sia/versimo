@@ -494,6 +494,59 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.staleSlots(p.id, 1), []);
     });
 
+    it('works out the pins of overlapping registry saves against the registry each one replaced', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('registry-race'));
+      const p = await store.createProject(u.id, 'Shop');
+      const at = (version: string): RegistryRecord => ({
+        format: 1,
+        registry: 'shop-app',
+        updatedAt: '2026-03-12T09:30:00Z',
+        routes: [],
+        holders: [{ holder: 'order', module: 'billing', version }],
+      });
+      const save = (version: string) =>
+        store.setRegistry(p.id, at(version), {
+          entry: { module: 'registry:shop-app', at: new Date().toISOString(), action: 'registry', from: null, to: null, by: 'Catalin' },
+          actor: app(u.id),
+          detail: (before) => ({
+            change: {},
+            pins: [{ holder: 'order', from: before?.holders[0]?.version ?? null, to: version }],
+          }),
+        });
+      await save('1.0.0');
+      await Promise.all([save('1.1.0'), save('1.2.0')]);
+      const pins = (await store.listHistory(p.id, 10)).reverse().map((h) => h.detail!.pins[0]);
+      assert.deepEqual(pins[0], { holder: 'order', from: null, to: '1.0.0' });
+      assert.deepEqual(pins[1]!.from, '1.0.0');
+      assert.deepEqual(pins[2]!.from, pins[1]!.to);
+      assert.deepEqual(new Set([pins[1]!.to, pins[2]!.to]), new Set(['1.1.0', '1.2.0']));
+    });
+
+    it('covers a first registry save and overlapping first saves', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('registry-first-race'));
+      const p = await store.createProject(u.id, 'Shop');
+      const rec = (version: string): RegistryRecord => ({
+        format: 1,
+        registry: 'shop-app',
+        updatedAt: '2026-03-12T09:30:00Z',
+        routes: [],
+        holders: [{ holder: 'order', module: 'billing', version }],
+      });
+      const save = (version: string) =>
+        store.setRegistry(p.id, rec(version), {
+          entry: { module: 'registry:shop-app', at: new Date().toISOString(), action: 'registry', from: null, to: null, by: null },
+          actor: app(u.id),
+          detail: (before) => ({ change: {}, pins: [{ holder: 'order', from: before?.holders[0]?.version ?? null, to: version }] }),
+        });
+      await Promise.all([save('1.0.0'), save('1.1.0')]);
+      const pins = (await store.listHistory(p.id, 10)).reverse().map((h) => h.detail!.pins[0]!);
+      assert.equal(pins.length, 2);
+      assert.equal(pins[0]!.from, null);
+      assert.equal(pins[1]!.from, pins[0]!.to);
+    });
+
     it('lists history before a time without names, deletes named rows and completes open archive requests', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('archive-worker'));

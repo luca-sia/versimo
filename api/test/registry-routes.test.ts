@@ -112,6 +112,30 @@ function registrySuite(name: string, makeStore?: () => Store) {
         assert.equal((await history()).length, 2);
       });
 
+      it('logs the pins each overlapping save really changed, even when a read is slow', async () => {
+        const slow = makeStore?.();
+        if (slow) return; // the Postgres run covers the store contract; a slow read is a memory store probe
+        const { MemoryStore } = await import('../src/memory-store.js');
+        const store = new MemoryStore();
+        const read = store.getRegistry.bind(store);
+        store.getRegistry = async (id: string) => {
+          const found = await read(id);
+          await new Promise((r) => setTimeout(r, 20));
+          return found;
+        };
+        const keyed = await updatesApp({ bucket: null, store, readKey: freshKey('vrk_'), deployKey: freshKey('vdk_') });
+        assert.equal((await keyed.deploy('POST', '/modules', { module: 'help-pages', current: '1.0.0' })).status, 201);
+        const pin = (version: string) => ({ ...registry, routes: [], holders: [{ holder: 'help', module: 'help-pages', version }] });
+        assert.equal((await keyed.deploy('PUT', '/registry', pin('1.0.0'))).status, 200);
+        await Promise.all([keyed.deploy('PUT', '/registry', pin('1.1.0')), keyed.deploy('PUT', '/registry', pin('1.2.0'))]);
+        const lines = ((await (await keyed.deploy('GET', '/history')).json()).history as { action: string; detail: { pins: { from: string | null; to: string }[] } }[])
+          .filter((h) => h.action === 'registry')
+          .reverse();
+        assert.equal(lines.length, 3);
+        assert.equal(lines[1]!.detail.pins[0]!.from, '1.0.0');
+        assert.equal(lines[2]!.detail.pins[0]!.from, lines[1]!.detail.pins[0]!.to);
+      });
+
       it('needs a deploy key', async () => {
         const { app } = await setup();
         const res = await app(new Request(`${ORIGIN}/api/deploy/registry`, { method: 'PUT', body: JSON.stringify(registry) }));

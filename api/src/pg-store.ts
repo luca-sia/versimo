@@ -85,6 +85,7 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
   byUser: r.by_user,
   actor: r.actor_kind,
   client: r.actor_client,
+  ...(r.detail ? { detail: r.detail as AuditDetail } : {}),
 });
 
 const ARCHIVE_LOCK_KEY = 760_402_685;
@@ -338,13 +339,24 @@ export class PgStore implements Store {
     return row ? (row.record as RegistryRecord) : null;
   }
 
-  async setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void> {
+  async setRegistry(
+    projectId: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void> {
     await this.sql.begin(async (tx) => {
+      // Lock the project row first: a first save has no registry row to lock yet, and overlapping saves must line up.
+      await tx`select id from projects where id = ${projectId} for update`;
+      let entry = history?.entry;
+      if (history?.detail && entry) {
+        const [row] = await tx`select record from registries where project_id = ${projectId}`;
+        entry = { ...entry, detail: history.detail(row ? (row.record as RegistryRecord) : null) };
+      }
       await tx`
         insert into registries (project_id, record, updated_at)
         values (${projectId}, ${tx.json(record as unknown as postgres.JSONValue)}, now())
         on conflict (project_id) do update set record = excluded.record, updated_at = now()`;
-      if (history) await insertEntries(tx, projectId, [history.entry], history.actor);
+      if (history && entry) await insertEntries(tx, projectId, [entry], history.actor);
       await touch(tx, projectId);
     });
   }
@@ -358,7 +370,7 @@ export class PgStore implements Store {
 
   async listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]> {
     const rows = await this.sql`
-      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client, detail from history
       where project_id = ${projectId} and at < ${before}::timestamptz
       order by at, id limit ${limit}`;
     return rows.map(toArchivedEntry);
@@ -367,7 +379,7 @@ export class PgStore implements Store {
   async listHistoryInDays(projectId: string, fromDay: string, toDay: string): Promise<ArchivedHistoryEntry[]> {
     const next = new Date(Date.parse(`${toDay}T00:00:00.000Z`) + 86_400_000).toISOString();
     const rows = await this.sql`
-      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client from history
+      select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client, detail from history
       where project_id = ${projectId} and at >= ${`${fromDay}T00:00:00.000Z`}::timestamptz and at < ${next}::timestamptz
       order by at, id`;
     return rows.map(toArchivedEntry);

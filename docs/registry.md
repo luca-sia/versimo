@@ -73,7 +73,7 @@ PUT /api/deploy/registry     body: the registry record, answers { registry }
 GET /api/deploy/registry     answers { registry }, or 404 when none is saved
 ```
 
-A holder `version` pins every user to that version, so a save is a release change. When the project asks for change fields (`GET /api/deploy/settings`), send `reason`, `ticket` or `environment` next to the record's own keys. A save without a required one answers 400. They are taken off before the record is checked, so the saved record is the registry alone. A save writes no history line yet (LV-3079).
+A holder `version` pins every user to that version, so a save is a release change. When the project asks for change fields (`GET /api/deploy/settings`), send `reason`, `ticket` or `environment` next to the record's own keys. A save without a required one answers 400. They are taken off before the record is checked, so the saved record is the registry alone. A save writes one `registry` line to the history, with the change fields and the pins it changed in `detail`. The pins are worked out against the registry the save replaced, inside the save, so saves that overlap each log their own changes.
 
 An app holding the read key asks for its holders already filled for one user:
 

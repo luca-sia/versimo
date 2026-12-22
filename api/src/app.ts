@@ -821,9 +821,13 @@ export function createApp(deps: Deps) {
       from: null,
       to: null,
       by: s.name ?? s.email,
-      detail: { change: changeFields(input), pins: changedPins(await store.getRegistry(projectId), saved) },
     };
-    await store.setRegistry(projectId, saved, { entry, actor: actorOf(s) });
+    const change = changeFields(input);
+    await store.setRegistry(projectId, saved, {
+      entry,
+      actor: actorOf(s),
+      detail: (before) => ({ change, pins: changedPins(before, saved) }),
+    });
     return json({ registry: record });
   }
 
