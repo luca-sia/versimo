@@ -591,6 +591,7 @@ export class PgStore implements Store {
     const at = now.toISOString();
     const windowStart = new Date(now.getTime() - limits.senderSeconds * 1000).toISOString();
     const dayStart = new Date(now.getTime() - 86_400_000).toISOString();
+    const senderStart = new Date(now.getTime() - limits.keepSenderSeconds * 1000).toISOString();
     const keptFrom = new Date(now.getTime() - limits.keepDays * 86_400_000).toISOString();
     // A full sender is turned away before the lock, so a flood from one place stays cheap.
     const [before] = await this.sql`
@@ -601,14 +602,17 @@ export class PgStore implements Store {
       const [lock] = await tx`select pg_try_advisory_xact_lock(${ISSUE_REPORT_LOCK}) as locked`;
       if (!lock!.locked) return 'busy';
       await tx`delete from issue_reports where created_at <= ${keptFrom}`;
-      await tx`update issue_reports set sender = null where sender is not null and created_at <= ${windowStart}`;
-      const [own] = await tx`select count(*)::int as n from issue_reports where sender = ${report.sender}`;
+      await tx`update issue_reports set sender = null where sender is not null and created_at <= ${senderStart}`;
+      const [own] = await tx`
+        select count(*) filter (where created_at > ${windowStart})::int as n, count(*)::int as kept
+        from issue_reports where sender = ${report.sender}`;
       if (own!.n >= limits.perSender) return 'sender_limit';
       const [day] = await tx`select count(*)::int as n from issue_reports where created_at > ${dayStart}`;
       if (day!.n >= limits.perDay) return 'day_limit';
       await tx`
-        insert into issue_reports (app, client, page, message, sender, created_at)
-        values (${report.app}, ${report.client}, ${report.page}, ${report.message}, ${report.sender}, ${at})`;
+        insert into issue_reports (app, client, page, message, sender, created_at, forward_refused)
+        values (${report.app}, ${report.client}, ${report.page}, ${report.message}, ${report.sender}, ${at},
+          ${own!.kept >= limits.forwardPerSender})`;
       return 'saved';
     });
   }

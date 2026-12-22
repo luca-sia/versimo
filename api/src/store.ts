@@ -265,7 +265,7 @@ export interface Store {
   /**
    * Saves an issue chat report unless its sender or the day is full, in one step, and deletes reports older
    * than `keepDays`. Never waits for another save: it answers `busy` instead. `sender` is a hash, forgotten
-   * once the sender window has passed.
+   * after `keepSenderSeconds`. A report past `forwardPerSender` is saved but never sent on.
    */
   addIssueReport(report: IssueReport & { sender: string }, limits: IssueReportLimits, now?: Date): Promise<IssueReportResult>;
   /**

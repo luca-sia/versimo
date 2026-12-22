@@ -123,7 +123,7 @@ describe('issue report intake', () => {
 
   it('deletes reports after 180 days', async () => {
     const { store } = setup();
-    const limits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180 };
+    const limits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180, keepSenderSeconds: 86_400, forwardPerSender: 3 };
     const add = (message: string, daysAgo: number) =>
       store.addIssueReport({ ...report, message, sender: message }, limits, new Date(Date.now() - daysAgo * 86_400_000));
     await add('old', 181);

@@ -54,6 +54,11 @@ export async function forwardIssueReports(store: Store, to: IssueForward, send: 
     await response.body?.cancel();
     if (response.ok) await store.settleIssueReport(id, 'sent');
     else if (REFUSED.has(response.status)) await store.settleIssueReport(id, 'refused');
-    else throw new Error(`issue-forward-${response.status}`);
+    else {
+      // The log keeps only an error's name, so the status goes there: a wrong token must be easy to spot.
+      const failed = new Error('issue forward failed');
+      failed.name = `IssueForward${response.status}`;
+      throw failed;
+    }
   }
 }

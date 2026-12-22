@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import { createApp, type Config } from '../src/app.js';
 import { forwardIssueReports, ISSUE_CHAT_INTAKE, ISSUE_FORWARD_RULES, type IssueForward } from '../src/issue-forward.js';
+import { ISSUE_REPORT_LIMITS } from '../src/issue-reports.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { issueForwardFrom } from '../src/worker.js';
 
@@ -30,7 +31,7 @@ function lucaversia() {
 const add = (store: MemoryStore, message: string, daysAgo = 0) =>
   store.addIssueReport(
     { app: 'versimo', client: 'versimo-site', page: '/', message, sender: message },
-    { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180 },
+    { ...ISSUE_REPORT_LIMITS },
     new Date(Date.now() - daysAgo * 86_400_000),
   );
 
@@ -85,7 +86,7 @@ describe('issue report forwarding', () => {
     const store = new MemoryStore();
     await add(store, 'first');
     other.status = 503;
-    await assert.rejects(forwardIssueReports(store, target, fake), /issue-forward-503/);
+    await assert.rejects(forwardIssueReports(store, target, fake), { name: 'IssueForward503' });
     other.status = 201;
     await forwardIssueReports(store, target, fake);
     assert.equal(other.sent.length, 1, 'still held back');
@@ -105,6 +106,15 @@ describe('issue report forwarding', () => {
     assert.deepEqual(other.sent.map((s) => s.body.message), ['r00', 'r01', 'r02']);
     for (let i = 0; i < 5; i += 1) await forwardIssueReports(store, target, fake);
     assert.equal(other.sent.length, ISSUE_FORWARD_RULES.perDay);
+  });
+
+  it('sends at most three reports of one sender a day, and saves them all', async () => {
+    const { other, fake } = lucaversia();
+    const store = new MemoryStore();
+    const app = createApp({ store, config: { ...config, issueForward: target }, fetch: fake });
+    for (let i = 0; i < 5; i += 1) assert.equal((await send(app, `r${i}`)).status, 201);
+    assert.deepEqual(other.sent.map((s) => s.body.message), ['r0', 'r1', 'r2']);
+    assert.equal(store.reports().length, 5);
   });
 
   it('is on only with a token and a whole Access pair or none', () => {
