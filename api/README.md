@@ -234,6 +234,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 
 - If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up and a real read path (the projects and modules tables), served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
 - If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
+- Cloudflare refuses to go back to a version once a Worker secret has changed (error 10220). The script then forces it with `wrangler rollback` and says `FORCED`. The older version runs with its old secret values, so if a secret was changed because it leaked or was revoked, set it again and release a patch.
 - The automatic return runs only during `promote`. A failure later needs `rollback`. Wrangler only lists the last 10 versions, so an older last needs a manual `npx wrangler rollback`.
 - Run migrations before `next`. They must stay readable by current and last, like 0005, which only adds columns. Otherwise a rollback meets a schema it cannot read.
 - 0006 must run before the release that writes `actor_kind`. App changes made between the migration and that release read as the deploy key. Running 0006 again after the release relabels them.
