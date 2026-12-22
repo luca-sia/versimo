@@ -112,6 +112,25 @@ describe('issue report intake', () => {
     assert.equal((await send(report, { 'cf-connecting-ip': '2001:db8:1:3::1' })).status, 201);
   });
 
+  it('asks the sender to try again when another report is being saved', async () => {
+    const { store, send } = setup();
+    store.addIssueReport = async () => 'busy';
+    const res = await send(report);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('retry-after'), '1');
+  });
+
+  it('deletes reports after 180 days', async () => {
+    const { store } = setup();
+    const limits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180 };
+    const add = (message: string, daysAgo: number) =>
+      store.addIssueReport({ ...report, message, sender: message }, limits, new Date(Date.now() - daysAgo * 86_400_000));
+    await add('old', 181);
+    await add('recent', 179);
+    await add('new', 0);
+    assert.deepEqual(store.reports().map((r) => r.message), ['recent', 'new']);
+  });
+
   it('stops taking reports once the day is full', async () => {
     const { send } = setup();
     for (let i = 0; i < 500; i += 1) {

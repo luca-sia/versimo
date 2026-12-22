@@ -41,7 +41,7 @@ function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
     it('keeps issue reports within the sender and day limits, then forgets the sender', async () => {
       const store = await make();
-      const limits = { perSender: 2, senderSeconds: 600, perDay: 4 };
+      const limits = { perSender: 2, senderSeconds: 600, perDay: 4, keepDays: 180 };
       // A day ahead, so no other report falls in the windows.
       const start = Date.now() + 2 * 86_400_000;
       const add = (sender: string, seconds: number) =>
@@ -50,8 +50,13 @@ function contract(name: string, make: () => Promise<Store>) {
           limits,
           new Date(start + seconds * 1000),
         );
+      // Sent at once, some may be busy, but never more than the limit are saved.
       const first = await Promise.all(Array.from({ length: 4 }, () => add('a', 0)));
-      assert.deepEqual(first.sort(), ['saved', 'saved', 'sender_limit', 'sender_limit']);
+      assert.ok(first.every((r) => r === 'saved' || r === 'busy' || r === 'sender_limit'));
+      let saved = first.filter((r) => r === 'saved').length;
+      assert.ok(saved >= 1 && saved <= 2, String(first));
+      for (; saved < 2; saved += 1) assert.equal(await add('a', 0), 'saved');
+      assert.equal(await add('a', 0), 'sender_limit');
       assert.equal(await add('b', 1), 'saved');
       // The window has passed for the first sender.
       assert.equal(await add('a', 601), 'saved');
@@ -654,11 +659,41 @@ if (url) {
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop table if exists ai_credits, ai_credit_days, erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop table if exists issue_reports, ai_credits, ai_credit_days, erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
   contract('postgres', async () => new PgStore(sql));
+
+  describe('postgres issue reports', () => {
+    const limits = { perSender: 1, senderSeconds: 600, perDay: 1000, keepDays: 180 };
+    const report = (sender: string) => ({ app: 'versimo', client: null, page: '/', message: 'Broken', sender });
+
+    it('answers busy at once while another save holds the lock, and still refuses a full sender', async () => {
+      const store = new PgStore(sql);
+      assert.equal(await store.addIssueReport(report('full'), limits), 'saved');
+      const holder = postgres(url, { max: 1, onnotice: () => {} });
+      try {
+        await holder.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(760402686)`;
+          assert.equal(await store.addIssueReport(report('other'), limits), 'busy');
+          assert.equal(await store.addIssueReport(report('full'), limits), 'sender_limit');
+        });
+      } finally {
+        await holder.end();
+      }
+      assert.equal(await store.addIssueReport(report('other'), limits), 'saved');
+    });
+
+    it('deletes reports older than the kept days when the next one is saved', async () => {
+      const store = new PgStore(sql);
+      const old = new Date(Date.now() - 181 * 86_400_000).toISOString();
+      await sql`insert into issue_reports (app, page, message, created_at) values ('versimo', '/', 'Old', ${old})`;
+      assert.equal(await store.addIssueReport(report('new'), limits), 'saved');
+      const [row] = await sql`select count(*)::int as n from issue_reports where message = 'Old'`;
+      assert.equal(row!.n, 0);
+    });
+  });
 
   describe('postgres schema', () => {
     it('rejects a bad slug and a rollout over 100 at the database too', async () => {

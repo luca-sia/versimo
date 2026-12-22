@@ -14,11 +14,14 @@ export interface IssueReportLimits {
   senderSeconds: number;
   /** The most reports from everybody together within any 24 hours. */
   perDay: number;
+  /** Reports older than this many days are deleted when the next one is saved. */
+  keepDays: number;
 }
 
-export type IssueReportResult = 'saved' | 'sender_limit' | 'day_limit';
+/** `busy` means another report was being saved, so this one was not. */
+export type IssueReportResult = 'saved' | 'sender_limit' | 'day_limit' | 'busy';
 
-export const ISSUE_REPORT_LIMITS: IssueReportLimits = { perSender: 5, senderSeconds: 600, perDay: 500 };
+export const ISSUE_REPORT_LIMITS: IssueReportLimits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180 };
 export const ISSUE_REPORT_BODY_MAX = 16 * 1024;
 
 const MESSAGE_MAX = 2000;

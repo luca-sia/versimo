@@ -262,8 +262,9 @@ export interface Store {
    */
   useAccountDataToken(jti: string, keepSeconds: number): Promise<boolean>;
   /**
-   * Saves an issue chat report unless its sender or the day is full, in one step. `sender` is a hash,
-   * forgotten once the sender window has passed.
+   * Saves an issue chat report unless its sender or the day is full, in one step, and deletes reports older
+   * than `keepDays`. Never waits for another save: it answers `busy` instead. `sender` is a hash, forgotten
+   * once the sender window has passed.
    */
   addIssueReport(report: IssueReport & { sender: string }, limits: IssueReportLimits, now?: Date): Promise<IssueReportResult>;
 }

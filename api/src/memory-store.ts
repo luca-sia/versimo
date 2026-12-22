@@ -64,6 +64,7 @@ export class MemoryStore implements Store {
     now = new Date(),
   ): Promise<IssueReportResult> {
     const at = now.getTime();
+    this.issueReports = this.issueReports.filter((r) => r.at > at - limits.keepDays * 86_400_000);
     for (const r of this.issueReports) if (r.at <= at - limits.senderSeconds * 1000) r.sender = null;
     if (this.issueReports.filter((r) => r.sender === report.sender).length >= limits.perSender) return 'sender_limit';
     if (this.issueReports.filter((r) => r.at > at - 86_400_000).length >= limits.perDay) return 'day_limit';

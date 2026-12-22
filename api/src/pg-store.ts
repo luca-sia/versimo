@@ -559,9 +559,16 @@ export class PgStore implements Store {
     const at = now.toISOString();
     const windowStart = new Date(now.getTime() - limits.senderSeconds * 1000).toISOString();
     const dayStart = new Date(now.getTime() - 86_400_000).toISOString();
+    const keptFrom = new Date(now.getTime() - limits.keepDays * 86_400_000).toISOString();
+    // A full sender is turned away before the lock, so a flood from one place stays cheap.
+    const [before] = await this.sql`
+      select count(*)::int as n from issue_reports where sender = ${report.sender} and created_at > ${windowStart}`;
+    if (before!.n >= limits.perSender) return 'sender_limit';
     return this.sql.begin(async (tx): Promise<IssueReportResult> => {
-      // Reports queue here, so neither limit can be passed by sending at once.
-      await tx`select pg_advisory_xact_lock(${ISSUE_REPORT_LOCK})`;
+      // One save at a time, so neither limit can be passed. Nobody waits for it: a waiting call holds a connection.
+      const [lock] = await tx`select pg_try_advisory_xact_lock(${ISSUE_REPORT_LOCK}) as locked`;
+      if (!lock!.locked) return 'busy';
+      await tx`delete from issue_reports where created_at <= ${keptFrom}`;
       await tx`update issue_reports set sender = null where sender is not null and created_at <= ${windowStart}`;
       const [own] = await tx`select count(*)::int as n from issue_reports where sender = ${report.sender}`;
       if (own!.n >= limits.perSender) return 'sender_limit';
