@@ -263,10 +263,15 @@ export class MemoryStore implements Store {
     return found ? structuredClone(found) : null;
   }
 
-  async setRegistry(projectId: string, record: RegistryRecord): Promise<void> {
+  async setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void> {
     // Postgres refuses an unknown project through the foreign key, so this does too.
     if (!this.projects.has(projectId)) throw new Error(`No project ${projectId}`);
     this.registries.set(projectId, structuredClone(record));
+    if (history) {
+      const row = { ...stamp(structuredClone(history.entry), history.actor, projectId), id: this.id() };
+      this.history.push(row);
+      this.rememberHistory(row);
+    }
   }
 
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
@@ -278,6 +283,8 @@ export class MemoryStore implements Store {
   }
 
   private rememberHistory(row: HistoryEntry & { projectId: string }): void {
+    // A registry save is not a module's slot, so it dates nothing.
+    if (row.action === 'registry') return;
     if (row.action !== 'rollout' && row.to !== null) this.slotTimes.set(slotKey(row.projectId, row.module, 'served', row.to), row.at);
     if (row.action === 'promote' && row.from !== null) this.slotTimes.set(slotKey(row.projectId, row.module, 'promoted', row.from), row.at);
     const first = slotKey(row.projectId, row.module, 'first', '');

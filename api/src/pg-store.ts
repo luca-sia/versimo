@@ -8,6 +8,7 @@ import type {
   ArchiveRequestCursor,
   ArchivedHistoryEntry,
   ArchivedHistoryRef,
+  AuditDetail,
   AuditEntry,
   GithubLink,
   HistoryEntry,
@@ -58,6 +59,7 @@ const toEntry = (r: postgres.Row): HistoryEntry => ({
   from: r.from_version,
   to: r.to_version,
   by: r.by_name,
+  ...(r.detail ? { detail: r.detail as AuditDetail } : {}),
   byUser: r.by_user,
   actor: r.actor_kind,
   client: r.actor_client,
@@ -336,19 +338,20 @@ export class PgStore implements Store {
     return row ? (row.record as RegistryRecord) : null;
   }
 
-  async setRegistry(projectId: string, record: RegistryRecord): Promise<void> {
+  async setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void> {
     await this.sql.begin(async (tx) => {
       await tx`
         insert into registries (project_id, record, updated_at)
         values (${projectId}, ${tx.json(record as unknown as postgres.JSONValue)}, now())
         on conflict (project_id) do update set record = excluded.record, updated_at = now()`;
+      if (history) await insertEntries(tx, projectId, [history.entry], history.actor);
       await touch(tx, projectId);
     });
   }
 
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
     const rows = await this.sql`
-      select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client from history
+      select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client, detail from history
       where project_id = ${projectId} order by id desc limit ${limit}`;
     return rows.map(toEntry);
   }
@@ -585,8 +588,9 @@ export class PgStore implements Store {
 async function insertEntries(tx: postgres.TransactionSql, projectId: string, entries: AuditEntry[], actor: Actor) {
   for (const e of entries) {
     await tx`
-      insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client)
-      values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${actor.userId}, ${e.by}, ${actor.kind}, ${actor.client})`;
+      insert into history (project_id, module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client, detail)
+      values (${projectId}, ${e.module}, ${e.at}, ${e.action}, ${e.from}, ${e.to}, ${actor.userId}, ${e.by}, ${actor.kind}, ${actor.client},
+        ${e.detail ? tx.json(e.detail as unknown as postgres.JSONValue) : null})`;
   }
 }
 

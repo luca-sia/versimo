@@ -1,4 +1,4 @@
-import type { ModuleRecord, RegistryRecord } from '../../src/index.js';
+import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 
 export interface User {
@@ -21,7 +21,20 @@ export interface Project {
   updatedAt: string;
 }
 
-export type AuditAction = 'create' | 'draft' | 'promote' | 'rollback' | 'rollout' | 'patch';
+export type AuditAction = 'create' | 'draft' | 'promote' | 'rollback' | 'rollout' | 'patch' | 'registry';
+
+/** One holder whose pinned version a registry save changed. Null means no pin. */
+export interface PinChange {
+  holder: string;
+  from: string | null;
+  to: string | null;
+}
+
+/** What a registry save adds to its history line: the change fields it carried and the pins it changed. */
+export interface AuditDetail {
+  change: ChangeFields;
+  pins: PinChange[];
+}
 
 export interface AuditEntry {
   module: string;
@@ -30,6 +43,8 @@ export interface AuditEntry {
   from: string | null;
   to: string | null;
   by: string | null;
+  /** Only a registry save has one. */
+  detail?: AuditDetail | null;
 }
 
 export type ActorKind = 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
@@ -206,8 +221,8 @@ export interface Store {
   ): Promise<StoredModule | null>;
   /** The project's module registry, or null when none was saved. */
   getRegistry(projectId: string): Promise<RegistryRecord | null>;
-  /** Saves the registry, replacing any earlier one. */
-  setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
+  /** Saves the registry, replacing any earlier one. With `history`, its entry is written in the same transaction. */
+  setRegistry(projectId: string, record: RegistryRecord, history?: { entry: AuditEntry; actor: Actor }): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   /** Every project id, for the nightly archive and other whole-database jobs. */

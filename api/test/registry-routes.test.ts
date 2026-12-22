@@ -91,6 +91,27 @@ function registrySuite(name: string, makeStore?: () => Store) {
         assert.deepEqual((await (await u.deploy('GET', '/registry')).json()).registry, registry);
       });
 
+      it('adds one history line per save with who, the change fields and the pins that changed', async () => {
+        const { deploy } = await setup();
+        const history = async () => (await (await deploy('GET', '/history')).json()).history.filter((h: { action: string }) => h.action === 'registry');
+        assert.equal((await deploy('PUT', '/registry', { ...registry, reason: 'First pin', ticket: 'LV-2768' })).status, 200);
+        let lines = await history();
+        assert.equal(lines.length, 1);
+        assert.equal(lines[0].module, 'registry:shop-app');
+        assert.equal(lines[0].actor, 'deploy');
+        assert.ok(lines[0].by);
+        assert.ok(Date.parse(lines[0].at) > 0);
+        assert.deepEqual(lines[0].detail, { change: { reason: 'First pin', ticket: 'LV-2768' }, pins: [{ holder: 'help', from: null, to: '1.0.0' }] });
+        const next = { ...registry, holders: registry.holders.map((h) => (h.holder === 'help' ? { ...h, version: '1.1.0' } : h)) };
+        assert.equal((await deploy('PUT', '/registry', { ...next, environment: 'production' })).status, 200);
+        lines = await history();
+        assert.equal(lines.length, 2);
+        assert.deepEqual(lines[0].detail, { change: { environment: 'production' }, pins: [{ holder: 'help', from: '1.0.0', to: '1.1.0' }] });
+        const bad = await deploy('PUT', '/registry', { ...registry, routes: [{ path: 'orders', holder: 'nope' }] });
+        assert.equal(bad.status, 400);
+        assert.equal((await history()).length, 2);
+      });
+
       it('needs a deploy key', async () => {
         const { app } = await setup();
         const res = await app(new Request(`${ORIGIN}/api/deploy/registry`, { method: 'PUT', body: JSON.stringify(registry) }));

@@ -460,6 +460,40 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.getRegistry(p.id), null);
     });
 
+    it('writes a registry history line in the same save, with its change fields and pins', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('registry-history'));
+      const p = await store.createProject(u.id, 'Shop');
+      const registry: RegistryRecord = {
+        format: 1,
+        registry: 'shop-app',
+        updatedAt: '2026-03-12T09:30:00Z',
+        routes: [{ path: '/orders/:id', holder: 'order' }],
+        holders: [{ holder: 'order', module: 'billing', version: '1.0.0' }],
+      };
+      const line: AuditEntry = {
+        module: 'registry:shop-app',
+        at: '2026-11-25T11:00:00.000Z',
+        action: 'registry',
+        from: null,
+        to: null,
+        by: 'Catalin',
+        detail: { change: { reason: 'Pin billing', ticket: 'LV-1' }, pins: [{ holder: 'order', from: null, to: '1.0.0' }] },
+      };
+      await store.setRegistry(p.id, registry, { entry: line, actor: app(u.id) });
+      await store.setRegistry(p.id, registry);
+      const history = await store.listHistory(p.id, 10);
+      assert.equal(history.length, 1);
+      assert.equal(history[0]!.action, 'registry');
+      assert.equal(history[0]!.module, 'registry:shop-app');
+      assert.deepEqual(history[0]!.detail, line.detail);
+      assert.equal(history[0]!.by, 'Catalin');
+      assert.equal(history[0]!.actor, 'app');
+      // A registry line is not a module slot, so it dates nothing.
+      assert.equal(await store.servedSince(p.id, 'registry:shop-app', '1.0.0'), null);
+      assert.deepEqual(await store.staleSlots(p.id, 1), []);
+    });
+
     it('lists history before a time without names, deletes named rows and completes open archive requests', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('archive-worker'));
