@@ -116,7 +116,8 @@ describe('issue report intake', () => {
     const { store, send } = setup();
     store.addIssueReport = async () => 'busy';
     const res = await send(report);
-    assert.equal(res.status, 503);
+    // Below 500, so the Worker does not report it as an error.
+    assert.equal(res.status, 429);
     assert.equal(res.headers.get('retry-after'), '1');
   });
 

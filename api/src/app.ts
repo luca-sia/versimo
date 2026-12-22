@@ -1424,7 +1424,8 @@ export function createApp(deps: Deps) {
     const sender = await senderHash(config.sessionSecret, request.headers.get('cf-connecting-ip') ?? 'unknown');
     const result = await store.addIssueReport({ ...report, sender }, ISSUE_REPORT_LIMITS);
     if (result === 'saved') return json({ received: true }, 201);
-    if (result === 'busy') return json({ error: 'Busy. Try again' }, 503, { 'retry-after': '1' });
+    // Not a 5xx: the Worker reports those as errors, and a stranger can cause this answer at will.
+    if (result === 'busy') return json({ error: 'Busy. Try again' }, 429, { 'retry-after': '1' });
     const wait = result === 'sender_limit' ? ISSUE_REPORT_LIMITS.senderSeconds : 3600;
     return json({ error: 'Too many reports. Try again later' }, 429, { 'retry-after': String(wait) });
   }
