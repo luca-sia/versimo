@@ -7,7 +7,7 @@ export interface FreeRequest {
   system: string;
   prompt: string;
   maxTokens: number;
-  /** Only the backup takes a shorter limit than its own. */
+  /** What is left of the job's time. The shorter of this and the model's own limit applies. */
   timeoutMs?: number;
 }
 
@@ -48,10 +48,10 @@ const OUTPUT_RATE = 36_400;
 export function workersAi(ai: WorkersAiBinding, timeoutMs = FREE_TIMEOUT_MS): FreeModel {
   return {
     units: (inputTokens, outputTokens) => Math.ceil((inputTokens * INPUT_RATE + outputTokens * OUTPUT_RATE) / 1_000_000),
-    async run({ system, prompt, maxTokens }) {
+    async run({ system, prompt, maxTokens, timeoutMs: left = timeoutMs }) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new FreeTimeout()), timeoutMs);
+        timer = setTimeout(() => reject(new FreeTimeout()), Math.min(timeoutMs, left));
       });
       try {
         const answer = (await Promise.race([
@@ -70,9 +70,12 @@ export function workersAi(ai: WorkersAiBinding, timeoutMs = FREE_TIMEOUT_MS): Fr
         };
         const choice = answer?.choices?.[0];
         const count = (n: unknown) => (typeof n === 'number' && n >= 0 ? n : undefined);
+        const text = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';
+        const cutOff = choice?.finish_reason === 'length';
+        if (!text && !cutOff) throw new Error('Workers AI gave no answer');
         return {
-          text: typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '',
-          cutOff: choice?.finish_reason === 'length',
+          text,
+          cutOff,
           inputTokens: count(answer?.usage?.prompt_tokens),
           outputTokens: count(answer?.usage?.completion_tokens),
         };
