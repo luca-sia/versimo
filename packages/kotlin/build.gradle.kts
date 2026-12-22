@@ -1,7 +1,8 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
-    kotlin("jvm") version "2.1.0"
+    kotlin("jvm") version "2.5.0"
     `maven-publish`
 }
 
@@ -23,9 +24,15 @@ java {
     withSourcesJar()
 }
 
+// Apps on Kotlin 2.2 and newer can use the library, whatever compiler builds it. These three
+// hold that floor: without them it would need the compiler's own version or one below.
+// consumer-check proves it in CI.
 kotlin {
+    coreLibrariesVersion = "2.2.0"
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_1_8)
+        languageVersion.set(KotlinVersion.KOTLIN_2_2)
+        apiVersion.set(KotlinVersion.KOTLIN_2_2)
     }
 }
 
