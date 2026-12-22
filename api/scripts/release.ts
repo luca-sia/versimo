@@ -13,6 +13,10 @@
  * Needs VERSIMO_DEPLOY_KEY and a Wrangler login. Migrations run before `next`
  * and must stay readable by current and last, so a rollback never meets a schema
  * it cannot read.
+ *
+ * Going back can be refused once a Worker secret has changed (Cloudflare error
+ * 10220). Only then is the older version forced, and it runs with its old secret
+ * values. The output says so.
  */
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -22,9 +26,26 @@ import { compareSemver, createDeployClient, isSemver, type DeployClient, type De
 
 export const MODULE = 'api';
 const WRANGLER = 'wrangler@4.168.0';
+const WORKER = 'versimo-api';
 
-/** Runs a command and returns its output, or throws with it. */
+/** Runs a command and returns its output, or throws a CommandError with what it printed. */
 export type Run = (cmd: string, args: string[]) => string;
+
+export class CommandError extends Error {
+  constructor(
+    message: string,
+    readonly output: string,
+  ) {
+    super(message);
+  }
+}
+
+export const runCommand: Run = (cmd, args) => {
+  const res = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.status !== 0) throw new CommandError(`${cmd} ${args.slice(0, 3).join(' ')} failed`, `${res.stdout}\n${res.stderr}`);
+  return res.stdout;
+};
 
 export interface ReleaseDeps {
   versimo: DeployClient;
@@ -68,6 +89,36 @@ function currentId(deps: ReleaseDeps, record: DeployModule, nextId: string | nul
 function deploy(deps: ReleaseDeps, specs: [string, number][], message: string) {
   const args = ['versions', 'deploy', ...specs.map(([id, pct]) => `${id}@${pct}%`), '--message', message, '--yes'];
   wrangler(deps, args);
+}
+
+const refusedOverSecrets = (error: unknown) => error instanceof CommandError && /code: 10220\b/.test(error.output);
+
+/** The secret names Wrangler lists before it forces a rollback. */
+function changedSecrets(output: string): string[] {
+  const [, listed] = output.split('secrets have changed since');
+  return [...(listed ?? '').matchAll(/^\s*\* (\S+)/gm)].map((m) => m[1]!);
+}
+
+/**
+ * All traffic back to an older version. `versions deploy` cannot force, so when Cloudflare
+ * refuses because a secret changed, `wrangler rollback` does it: it tries without force,
+ * then forces on that refusal only. With its output piped it answers its own prompt.
+ */
+async function goBack(deps: ReleaseDeps, versionId: string, message: string) {
+  try {
+    deploy(deps, [[versionId, 100]], message);
+    return;
+  } catch (error) {
+    if (!refusedOverSecrets(error)) throw error;
+  }
+  deps.log(`Cloudflare refused to go back to ${versionId} because a Worker secret changed after it was deployed (error 10220).`);
+  const output = wrangler(deps, ['rollback', versionId, '--name', WORKER, '--message', message, '--yes']);
+  const live = liveSplit(deps);
+  if (live.length !== 1 || live[0]!.version_id !== versionId) throw new Error(`wrangler rollback did not move traffic to ${versionId}. Check: npx wrangler deployments status`);
+  const names = changedSecrets(output).join(', ') || 'not listed by Wrangler';
+  deps.log(`FORCED: ${versionId} is live again with its old secret values. Secrets changed since then: ${names}.`);
+  deps.log('If a secret was changed because it leaked or was revoked, set it again and release a patch now.');
+  if (!(await deps.healthy())) deps.log(`Warning: ${versionId} is not healthy. Its old secret values may no longer work.`);
 }
 
 async function record(deps: ReleaseDeps): Promise<DeployModule> {
@@ -132,7 +183,7 @@ export async function promote(deps: ReleaseDeps) {
     reason = error instanceof Error ? error.message : String(error);
   }
   // The record is saved by the API being released, so traffic goes back before the record is read or changed.
-  deploy(deps, [[curId, 100]], `versimo-api back to ${tagOf(r.current)}`);
+  await goBack(deps, curId, `versimo-api back to ${tagOf(r.current)}`);
   deps.log(`Traffic is back on v${r.current}.`);
   const after = await record(deps);
   if (after.current === r.next) await deps.versimo.rollback(MODULE);
@@ -143,7 +194,7 @@ export async function promote(deps: ReleaseDeps) {
 export async function rollback(deps: ReleaseDeps) {
   const r = await record(deps);
   if (r.next && r.rollout > 0) {
-    deploy(deps, [[currentId(deps, r, idForTag(deps, r.next)), 100]], `versimo-api ${tagOf(r.next)} rolled back`);
+    await goBack(deps, currentId(deps, r, idForTag(deps, r.next)), `versimo-api ${tagOf(r.next)} rolled back`);
     await deps.versimo.rollout(MODULE, 0);
     deps.log(`next v${r.next} has no traffic again. current v${r.current} serves everyone.`);
     return;
@@ -151,7 +202,7 @@ export async function rollback(deps: ReleaseDeps) {
   if (!r.last) throw new Error('Nothing to roll back to: last is empty.');
   const lastId = idForTag(deps, r.last);
   if (!lastId) throw new Error(`last v${r.last} has no Cloudflare tag. Roll back by hand: npx wrangler rollback`);
-  deploy(deps, [[lastId, 100]], `versimo-api back to ${tagOf(r.last)}`);
+  await goBack(deps, lastId, `versimo-api back to ${tagOf(r.last)}`);
   await deps.versimo.rollback(MODULE);
   deps.log(`v${r.last} is current again. Ship the fix as a patch.`);
 }
@@ -179,11 +230,7 @@ async function main(argv: string[]) {
   const base = process.env.VERSIMO_BASE ?? 'https://versimo.dev';
   const deps: ReleaseDeps = {
     versimo: createDeployClient({ key, base }),
-    run: (cmd, args) => {
-      const res = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
-      if (res.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed`);
-      return res.stdout;
-    },
+    run: runCommand,
     healthy: async (versionId) => {
       for (let i = 0; i < 5; i++) {
         if (await answersHealthy(fetch, base, versionId)) return true;
