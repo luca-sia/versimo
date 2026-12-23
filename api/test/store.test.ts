@@ -41,7 +41,7 @@ function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
     it('keeps issue reports within the sender and day limits, then forgets the sender', async () => {
       const store = await make();
-      const limits = { perSender: 2, senderSeconds: 600, perDay: 4, keepDays: 180 };
+      const limits = { perSender: 2, senderSeconds: 600, perDay: 4, keepDays: 180, keepSenderSeconds: 86_400, forwardPerSender: 3 };
       // A day ahead, so no other report falls in the windows.
       const start = Date.now() + 2 * 86_400_000;
       const add = (sender: string, seconds: number) =>
@@ -62,6 +62,50 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await add('a', 601), 'saved');
       assert.equal(await add('c', 602), 'day_limit');
       assert.equal(await add('c', 86_400 + 602), 'saved');
+    });
+
+    it('hands each waiting report to one caller, within the day limit, until it is settled', async () => {
+      const store = await make();
+      // Far enough ahead that no report of another test is young enough to be claimed.
+      const start = Date.now() + 400 * 86_400_000;
+      const rules = { perDay: 2, maxTries: 2, maxAgeDays: 7, retrySeconds: 600 };
+      const at = (seconds: number) => new Date(start + seconds * 1000);
+      const limits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 1000, keepSenderSeconds: 86_400, forwardPerSender: 3 };
+      for (const [i, message] of ['a', 'b', 'c'].entries()) {
+        await store.addIssueReport({ app: 'versimo', client: null, page: '/', message, sender: message }, limits, at(i));
+      }
+      const both = await Promise.all([store.claimIssueReport(rules, at(10)), store.claimIssueReport(rules, at(10))]);
+      const first = both.find((r) => r)!;
+      assert.equal(first.message, 'a');
+      assert.ok(both.filter((r) => r).length === 1 || both.map((r) => r?.message).sort().join() === 'a,b');
+      const second = both.find((r) => r && r !== first) ?? (await store.claimIssueReport(rules, at(11)));
+      assert.equal(second!.message, 'b');
+      assert.equal(await store.claimIssueReport(rules, at(12)), null, 'two in flight fill the day');
+      await store.settleIssueReport(first.id, 'sent', at(13));
+      await store.settleIssueReport(second!.id, 'refused', at(13));
+      const third = await store.claimIssueReport(rules, at(14));
+      assert.equal(third!.message, 'c');
+      // It failed: tried once more after the wait, then left alone.
+      assert.equal((await store.claimIssueReport(rules, at(700)))?.message, 'c');
+      assert.equal(await store.claimIssueReport(rules, at(1400)), null);
+    });
+
+    it('counts a sender past the rate window and holds back what is over the forwarding share', async () => {
+      const store = await make();
+      const start = Date.now() + 500 * 86_400_000;
+      const limits = { perSender: 2, senderSeconds: 600, perDay: 500, keepDays: 1000, keepSenderSeconds: 86_400, forwardPerSender: 3 };
+      const add = (message: string, seconds: number) =>
+        store.addIssueReport({ app: 'versimo', client: null, page: '/', message, sender: 'share' }, limits, new Date(start + seconds * 1000));
+      for (const [i, seconds] of [0, 1, 700, 701, 1400].entries()) assert.equal(await add(`s${i}`, seconds), 'saved');
+      const rules = { perDay: 50, maxTries: 1, maxAgeDays: 7, retrySeconds: 600 };
+      const sent: string[] = [];
+      for (;;) {
+        const next = await store.claimIssueReport(rules, new Date(start + 1500 * 1000));
+        if (!next) break;
+        sent.push(next.message);
+        await store.settleIssueReport(next.id, 'sent', new Date(start + 1500 * 1000));
+      }
+      assert.deepEqual(sent, ['s0', 's1', 's2']);
     });
 
     it('takes AI credits up to each limit, exactly, and gives them back', async () => {
@@ -753,7 +797,7 @@ if (url) {
   contract('postgres', async () => new PgStore(sql));
 
   describe('postgres issue reports', () => {
-    const limits = { perSender: 1, senderSeconds: 600, perDay: 1000, keepDays: 180 };
+    const limits = { perSender: 1, senderSeconds: 600, perDay: 1000, keepDays: 180, keepSenderSeconds: 86_400, forwardPerSender: 3 };
     const report = (sender: string) => ({ app: 'versimo', client: null, page: '/', message: 'Broken', sender });
 
     it('answers busy at once while another save holds the lock, and still refuses a full sender', async () => {

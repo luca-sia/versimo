@@ -1,4 +1,5 @@
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
+import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 
 export interface User {
@@ -289,7 +290,14 @@ export interface Store {
   /**
    * Saves an issue chat report unless its sender or the day is full, in one step, and deletes reports older
    * than `keepDays`. Never waits for another save: it answers `busy` instead. `sender` is a hash, forgotten
-   * once the sender window has passed.
+   * after `keepSenderSeconds`. A report past `forwardPerSender` is saved but never sent on.
    */
   addIssueReport(report: IssueReport & { sender: string }, limits: IssueReportLimits, now?: Date): Promise<IssueReportResult>;
+  /**
+   * Takes the oldest report still to be sent on and holds it back from other callers for `retrySeconds`.
+   * Null when there is none, the day's limit is reached, or another caller is taking one.
+   */
+  claimIssueReport(rules: IssueForwardRules, now?: Date): Promise<ClaimedIssueReport | null>;
+  /** Records that a claimed report arrived, or that it will never be taken. */
+  settleIssueReport(id: string, outcome: 'sent' | 'refused', now?: Date): Promise<void>;
 }

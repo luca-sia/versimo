@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { createApp, type ProductEventName } from './app.js';
 import { FREE_NEURONS_PER_DAY, openRouter, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
 import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
+import { ISSUE_CHAT_INTAKE, type IssueForward } from './issue-forward.js';
 import { createOidc, type Oidc } from './oidc.js';
 import {
   captureBody,
@@ -51,6 +52,11 @@ export interface Env {
   AI?: WorkersAiBinding;
   /** The most neurons free calls may use in a day, never above the account's free 10,000. */
   OPENROUTER_API_KEY?: string;
+  /** A Lucaversia device token that may write issue reports. Unset means they stay in the database. */
+  LUCAVERSIA_ISSUE_REPORTS_TOKEN?: string;
+  /** The Cloudflare Access service token for Lucaversia. Both or neither. */
+  LUCAVERSIA_ACCESS_CLIENT_ID?: string;
+  LUCAVERSIA_ACCESS_CLIENT_SECRET?: string;
   AI_CREDITS_DAILY_NEURONS?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
@@ -60,6 +66,16 @@ export interface Env {
 export function kmsFrom(env: Pick<Env, 'OKMS' | 'OKMS_URL' | 'OKMS_KEY_ID'>): Kms | undefined {
   if (!env.OKMS || !env.OKMS_URL || !env.OKMS_KEY_ID) return undefined;
   return okms(env.OKMS, env.OKMS_URL, env.OKMS_KEY_ID);
+}
+
+/** Sends issue chat reports to Lucaversia once its token is set, and not with half of an Access pair. */
+export function issueForwardFrom(
+  env: Pick<Env, 'LUCAVERSIA_ISSUE_REPORTS_TOKEN' | 'LUCAVERSIA_ACCESS_CLIENT_ID' | 'LUCAVERSIA_ACCESS_CLIENT_SECRET'>,
+): IssueForward | undefined {
+  const { LUCAVERSIA_ISSUE_REPORTS_TOKEN: token, LUCAVERSIA_ACCESS_CLIENT_ID: clientId, LUCAVERSIA_ACCESS_CLIENT_SECRET: clientSecret } = env;
+  if (!token || !clientId !== !clientSecret) return undefined;
+  const access = clientId && clientSecret ? { clientId, clientSecret } : undefined;
+  return { url: ISSUE_CHAT_INTAKE, token, access };
 }
 
 /** Free AI credits when the binding and a whole number cap are both set, otherwise none. */
@@ -178,6 +194,7 @@ export function createWorker(connect: Connect = postgres) {
               appOrigin: env.APP_ORIGIN,
               github: githubConfig(env),
               kms: kmsFrom(env),
+              issueForward: issueForwardFrom(env),
               aiCredits: aiCreditsFrom(env),
             },
           });

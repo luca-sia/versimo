@@ -24,6 +24,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -90,6 +91,7 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
 
 const ARCHIVE_LOCK_KEY = 760_402_685;
 const ISSUE_REPORT_LOCK = 760_402_686;
+const ISSUE_FORWARD_LOCK = 760_402_687;
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
@@ -566,6 +568,36 @@ export class PgStore implements Store {
     return rows.length === 1;
   }
 
+  async claimIssueReport(rules: IssueForwardRules, now = new Date()): Promise<ClaimedIssueReport | null> {
+    const at = now.toISOString();
+    const dayStart = new Date(now.getTime() - 86_400_000).toISOString();
+    const oldest = new Date(now.getTime() - rules.maxAgeDays * 86_400_000).toISOString();
+    const until = new Date(now.getTime() + rules.retrySeconds * 1000).toISOString();
+    return this.sql.begin(async (tx): Promise<ClaimedIssueReport | null> => {
+      // One claim at a time, so the day's limit holds. Whoever holds the lock sends the waiting reports.
+      const [lock] = await tx`select pg_try_advisory_xact_lock(${ISSUE_FORWARD_LOCK}) as locked`;
+      if (!lock!.locked) return null;
+      const [day] = await tx`
+        select count(*)::int as n from issue_reports
+        where forwarded_at > ${dayStart} or (forwarded_at is null and not forward_refused and forward_after > ${at})`;
+      if (day!.n >= rules.perDay) return null;
+      const [row] = await tx`
+        update issue_reports set forward_tries = forward_tries + 1, forward_after = ${until}
+        where id = (
+          select id from issue_reports
+          where forwarded_at is null and not forward_refused and forward_tries < ${rules.maxTries}
+            and (forward_after is null or forward_after <= ${at}) and created_at > ${oldest}
+          order by created_at limit 1)
+        returning id::text as id, app, client, page, message`;
+      return row ? { id: row.id, app: row.app, client: row.client, page: row.page, message: row.message } : null;
+    });
+  }
+
+  async settleIssueReport(id: string, outcome: 'sent' | 'refused', now = new Date()): Promise<void> {
+    if (outcome === 'sent') await this.sql`update issue_reports set forwarded_at = ${now.toISOString()} where id = ${id}`;
+    else await this.sql`update issue_reports set forward_refused = true where id = ${id}`;
+  }
+
   async addIssueReport(
     report: IssueReport & { sender: string },
     limits: IssueReportLimits,
@@ -574,6 +606,7 @@ export class PgStore implements Store {
     const at = now.toISOString();
     const windowStart = new Date(now.getTime() - limits.senderSeconds * 1000).toISOString();
     const dayStart = new Date(now.getTime() - 86_400_000).toISOString();
+    const senderStart = new Date(now.getTime() - limits.keepSenderSeconds * 1000).toISOString();
     const keptFrom = new Date(now.getTime() - limits.keepDays * 86_400_000).toISOString();
     // A full sender is turned away before the lock, so a flood from one place stays cheap.
     const [before] = await this.sql`
@@ -584,14 +617,17 @@ export class PgStore implements Store {
       const [lock] = await tx`select pg_try_advisory_xact_lock(${ISSUE_REPORT_LOCK}) as locked`;
       if (!lock!.locked) return 'busy';
       await tx`delete from issue_reports where created_at <= ${keptFrom}`;
-      await tx`update issue_reports set sender = null where sender is not null and created_at <= ${windowStart}`;
-      const [own] = await tx`select count(*)::int as n from issue_reports where sender = ${report.sender}`;
+      await tx`update issue_reports set sender = null where sender is not null and created_at <= ${senderStart}`;
+      const [own] = await tx`
+        select count(*) filter (where created_at > ${windowStart})::int as n, count(*)::int as kept
+        from issue_reports where sender = ${report.sender}`;
       if (own!.n >= limits.perSender) return 'sender_limit';
       const [day] = await tx`select count(*)::int as n from issue_reports where created_at > ${dayStart}`;
       if (day!.n >= limits.perDay) return 'day_limit';
       await tx`
-        insert into issue_reports (app, client, page, message, sender, created_at)
-        values (${report.app}, ${report.client}, ${report.page}, ${report.message}, ${report.sender}, ${at})`;
+        insert into issue_reports (app, client, page, message, sender, created_at, forward_refused)
+        values (${report.app}, ${report.client}, ${report.page}, ${report.message}, ${report.sender}, ${at},
+          ${own!.kept >= limits.forwardPerSender})`;
       return 'saved';
     });
   }

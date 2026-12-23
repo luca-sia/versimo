@@ -16,12 +16,23 @@ export interface IssueReportLimits {
   perDay: number;
   /** Reports older than this many days are deleted when the next one is saved. */
   keepDays: number;
+  /** How long a sender's hash is kept, to count how many of their reports may be sent on. */
+  keepSenderSeconds: number;
+  /** The most reports of one sender, within `keepSenderSeconds`, that are sent on. The rest are only saved. */
+  forwardPerSender: number;
 }
 
 /** `busy` means another report was being saved, so this one was not. */
 export type IssueReportResult = 'saved' | 'sender_limit' | 'day_limit' | 'busy';
 
-export const ISSUE_REPORT_LIMITS: IssueReportLimits = { perSender: 5, senderSeconds: 600, perDay: 500, keepDays: 180 };
+export const ISSUE_REPORT_LIMITS: IssueReportLimits = {
+  perSender: 5,
+  senderSeconds: 600,
+  perDay: 500,
+  keepDays: 180,
+  keepSenderSeconds: 86_400,
+  forwardPerSender: 3,
+};
 export const ISSUE_REPORT_BODY_MAX = 16 * 1024;
 
 const MESSAGE_MAX = 2000;

@@ -56,6 +56,7 @@ import {
   parseIssueReport,
   senderHash,
 } from './issue-reports.js';
+import { forwardIssueReports, type IssueForward } from './issue-forward.js';
 import { createOidc, type Oidc } from './oidc.js';
 import { logFailure, type ProductEventName } from './obs.js';
 
@@ -81,6 +82,8 @@ export interface Config {
   github?: GithubConfig;
   /** The KMS that seals customer keys. Without it they are sealed with SESSION_SECRET (v1). */
   kms?: Kms;
+  /** Where saved issue chat reports are sent on. Without it they stay in the database. */
+  issueForward?: IssueForward;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -1452,7 +1455,15 @@ export function createApp(deps: Deps) {
     // Cloudflare sets this header itself, so a caller cannot choose it.
     const sender = await senderHash(config.sessionSecret, request.headers.get('cf-connecting-ip') ?? 'unknown');
     const result = await store.addIssueReport({ ...report, sender }, ISSUE_REPORT_LIMITS);
-    if (result === 'saved') return json({ received: true }, 201);
+    if (result === 'saved') {
+      if (config.issueForward) {
+        // Saved already, so a failed send never changes the answer. It is tried again when a later report arrives.
+        const sending = forwardIssueReports(store, config.issueForward, doFetch).catch((error) => logFailure('issue_forward', error));
+        if (deps.waitUntil) deps.waitUntil(sending);
+        else await sending;
+      }
+      return json({ received: true }, 201);
+    }
     // Not a 5xx: the Worker reports those as errors, and a stranger can cause this answer at will.
     if (result === 'busy') return json({ error: 'Busy. Try again' }, 429, { 'retry-after': '1' });
     const wait = result === 'sender_limit' ? ISSUE_REPORT_LIMITS.senderSeconds : 3600;
