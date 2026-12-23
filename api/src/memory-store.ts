@@ -21,6 +21,7 @@ import type {
   StoredModule,
   User,
 } from './store.js';
+import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -48,7 +49,15 @@ export class MemoryStore implements Store {
   private archiveLocked = false;
   private ended = new Map<string, { sid: string; at: number }>();
   private usedTokens = new Map<string, number>();
-  private issueReports: (IssueReport & { sender: string | null; at: number })[] = [];
+  private issueReports: (IssueReport & {
+    id: string;
+    sender: string | null;
+    at: number;
+    sentAt?: number;
+    after?: number;
+    tries: number;
+    refused?: boolean;
+  })[] = [];
   private credits = new Map<string, Map<string, number>>();
   private creditDays = new Map<string, number>();
   private ids = 0;
@@ -58,6 +67,27 @@ export class MemoryStore implements Store {
     return `00000000-0000-4000-8000-${String(this.ids).padStart(12, '0')}`;
   }
 
+  async claimIssueReport(rules: IssueForwardRules, now = new Date()): Promise<ClaimedIssueReport | null> {
+    const at = now.getTime();
+    const waiting = (r: (typeof this.issueReports)[number]) => r.sentAt === undefined && !r.refused;
+    const today = this.issueReports.filter((r) => (r.sentAt ?? 0) > at - 86_400_000 || (waiting(r) && (r.after ?? 0) > at));
+    if (today.length >= rules.perDay) return null;
+    const next = this.issueReports
+      .filter((r) => waiting(r) && r.tries < rules.maxTries && (r.after ?? 0) <= at && r.at > at - rules.maxAgeDays * 86_400_000)
+      .sort((a, b) => a.at - b.at)[0];
+    if (!next) return null;
+    next.tries += 1;
+    next.after = at + rules.retrySeconds * 1000;
+    return { id: next.id, app: next.app, client: next.client, page: next.page, message: next.message };
+  }
+
+  async settleIssueReport(id: string, outcome: 'sent' | 'refused', now = new Date()): Promise<void> {
+    const found = this.issueReports.find((r) => r.id === id);
+    if (!found) return;
+    if (outcome === 'sent') found.sentAt = now.getTime();
+    else found.refused = true;
+  }
+
   async addIssueReport(
     report: IssueReport & { sender: string },
     limits: IssueReportLimits,
@@ -65,10 +95,11 @@ export class MemoryStore implements Store {
   ): Promise<IssueReportResult> {
     const at = now.getTime();
     this.issueReports = this.issueReports.filter((r) => r.at > at - limits.keepDays * 86_400_000);
-    for (const r of this.issueReports) if (r.at <= at - limits.senderSeconds * 1000) r.sender = null;
-    if (this.issueReports.filter((r) => r.sender === report.sender).length >= limits.perSender) return 'sender_limit';
+    for (const r of this.issueReports) if (r.at <= at - limits.keepSenderSeconds * 1000) r.sender = null;
+    const own = this.issueReports.filter((r) => r.sender === report.sender);
+    if (own.filter((r) => r.at > at - limits.senderSeconds * 1000).length >= limits.perSender) return 'sender_limit';
     if (this.issueReports.filter((r) => r.at > at - 86_400_000).length >= limits.perDay) return 'day_limit';
-    this.issueReports.push({ ...report, at });
+    this.issueReports.push({ ...report, id: this.id(), at, tries: 0, refused: own.length >= limits.forwardPerSender });
     return 'saved';
   }
 
