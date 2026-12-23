@@ -235,6 +235,8 @@ export interface Store {
     history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
   ): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
+  /** The module's latest rollback still online, however many lines have followed it. */
+  lastRollback(projectId: string, module: string): Promise<HistoryEntry | null>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   /** Every project id, for the nightly archive and other whole-database jobs. */
   listProjectIds(): Promise<string[]>;

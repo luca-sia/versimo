@@ -1263,7 +1263,7 @@ export function createApp(deps: Deps) {
     if (!gh?.repo) return null;
     const link = await reviewKey([projectId]);
     if (!link) return null;
-    const entry = (await store.listHistory(projectId, 500)).find((h) => h.module === module && h.action === 'rollback');
+    const entry = await store.lastRollback(projectId, module);
     if (!entry?.from || !entry.to) return null;
     const why = note.trim().slice(0, 2000) || `${module} v${entry.from} was rolled back to v${entry.to}.`;
     return { installationId: gh.installationId, repo: gh.repo, module, failed: entry.from, good: entry.to, note: why, link };
