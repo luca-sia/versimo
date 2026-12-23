@@ -22,6 +22,8 @@ export interface DeployHistoryEntry {
   byUser: string | null;
   actor: 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
   client: string | null;
+  /** Only a registry save has one: the change fields it carried and the pins it changed. */
+  detail?: { change: ChangeFields; pins: { holder: string; from: string | null; to: string | null }[] };
 }
 
 export interface PublishedBundle {

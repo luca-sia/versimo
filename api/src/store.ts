@@ -1,4 +1,4 @@
-import type { ModuleRecord, RegistryRecord } from '../../src/index.js';
+import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 
@@ -22,7 +22,20 @@ export interface Project {
   updatedAt: string;
 }
 
-export type AuditAction = 'create' | 'draft' | 'promote' | 'rollback' | 'rollout' | 'patch';
+export type AuditAction = 'create' | 'draft' | 'promote' | 'rollback' | 'rollout' | 'patch' | 'registry';
+
+/** One holder whose pinned version a registry save changed. Null means no pin. */
+export interface PinChange {
+  holder: string;
+  from: string | null;
+  to: string | null;
+}
+
+/** What a registry save adds to its history line: the change fields it carried and the pins it changed. */
+export interface AuditDetail {
+  change: ChangeFields;
+  pins: PinChange[];
+}
 
 export interface AuditEntry {
   module: string;
@@ -31,6 +44,8 @@ export interface AuditEntry {
   from: string | null;
   to: string | null;
   by: string | null;
+  /** Only a registry save has one. */
+  detail?: AuditDetail | null;
 }
 
 export type ActorKind = 'app' | 'cli' | 'mcp' | 'deploy' | 'github';
@@ -84,6 +99,8 @@ export interface ArchivedHistoryEntry {
   byUser: string | null;
   actor: ActorKind;
   client: string | null;
+  /** Only a registry save has one. Left out of the row when there is none, so older bundles keep their hashes. */
+  detail?: AuditDetail;
 }
 
 /** A history row already moved into the archive, as recorded in the database. */
@@ -207,8 +224,16 @@ export interface Store {
   ): Promise<StoredModule | null>;
   /** The project's module registry, or null when none was saved. */
   getRegistry(projectId: string): Promise<RegistryRecord | null>;
-  /** Saves the registry, replacing any earlier one. */
-  setRegistry(projectId: string, record: RegistryRecord): Promise<void>;
+  /**
+   * Saves the registry, replacing any earlier one. With `history`, its entry is written in the same
+   * transaction. `detail` works out the entry's detail from the registry it replaces, read inside that
+   * transaction with the project locked, so overlapping saves each log the pins they really changed.
+   */
+  setRegistry(
+    projectId: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   servedSince(projectId: string, module: string, version: string): Promise<string | null>;
   /** Every project id, for the nightly archive and other whole-database jobs. */

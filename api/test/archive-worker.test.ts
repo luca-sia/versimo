@@ -165,6 +165,39 @@ describe('archive worker', () => {
     assert.match(delivery.sha256, /^[a-f0-9]{64}$/);
   });
 
+  it('keeps a registry line detail through the archive and the delivery, and rows without one keep the old shape', async (t) => {
+    const dir = await tempArchive(t);
+    const store = new MemoryStore();
+    const { user, project } = await seedProject(store, [{ at: ago(30), to: '1.0.0' }]);
+    const detail = { change: { reason: 'Pin help', ticket: 'LV-1' }, pins: [{ holder: 'help', from: '1.0.0', to: '1.1.0' }] };
+    await store.setRegistry(
+      project.id,
+      { format: 1, registry: 'shop-app', updatedAt: ago(30), routes: [], holders: [] },
+      { entry: { module: 'registry:shop-app', at: ago(29), action: 'registry', from: null, to: null, by: 'Catalina Secret', detail }, actor: actor(user.id) },
+    );
+    assert.deepEqual((await store.listHistoryBefore(project.id, ago(1), 10)).filter((r) => r.action === 'registry').map((r) => r.detail), [detail]);
+
+    const moved = await moveExpiredHistory(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    assert.equal(moved.rowsDeleted, 2);
+    const bundles = await filesUnder(join(dir, 'projects', project.id));
+    const bundle = JSON.parse(await readFile(bundles[0]!, 'utf8')) as { rows: Record<string, unknown>[] };
+    const registryRow = bundle.rows.find((row) => row.action === 'registry')!;
+    assert.deepEqual(registryRow.detail, detail);
+    assert.equal('detail' in bundle.rows.find((row) => row.action !== 'registry')!, false);
+    assert.deepEqual(await verifyArchive(dir), { ok: true, bundles: 1, rows: 2, errors: [] });
+
+    await store.createArchiveRequest(project.id, {
+      requestedBy: user.id,
+      fromDay: dayAgo(31),
+      toDay: dayAgo(9),
+      dueAt: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    await serveArchiveRequests(store, { archiveDir: dir, now: NOW, planOf: () => 'free' });
+    const delivered = (await filesUnder(dir)).filter((f) => f.includes('deliver') || f.includes('request'));
+    const text = (await Promise.all(delivered.map((f) => readFile(f, 'utf8')))).join('\n');
+    assert.ok(text.includes('LV-1'), 'the delivery carries the detail');
+  });
+
   it('refuses to delete anything while an archive bundle is corrupt', async (t) => {
     const dir = await tempArchive(t);
     const store = new MemoryStore();

@@ -91,6 +91,51 @@ function registrySuite(name: string, makeStore?: () => Store) {
         assert.deepEqual((await (await u.deploy('GET', '/registry')).json()).registry, registry);
       });
 
+      it('adds one history line per save with who, the change fields and the pins that changed', async () => {
+        const { deploy } = await setup();
+        const history = async () => (await (await deploy('GET', '/history')).json()).history.filter((h: { action: string }) => h.action === 'registry');
+        assert.equal((await deploy('PUT', '/registry', { ...registry, reason: 'First pin', ticket: 'LV-2768' })).status, 200);
+        let lines = await history();
+        assert.equal(lines.length, 1);
+        assert.equal(lines[0].module, 'registry:shop-app');
+        assert.equal(lines[0].actor, 'deploy');
+        assert.ok(lines[0].by);
+        assert.ok(Date.parse(lines[0].at) > 0);
+        assert.deepEqual(lines[0].detail, { change: { reason: 'First pin', ticket: 'LV-2768' }, pins: [{ holder: 'help', from: null, to: '1.0.0' }] });
+        const next = { ...registry, holders: registry.holders.map((h) => (h.holder === 'help' ? { ...h, version: '1.1.0' } : h)) };
+        assert.equal((await deploy('PUT', '/registry', { ...next, environment: 'production' })).status, 200);
+        lines = await history();
+        assert.equal(lines.length, 2);
+        assert.deepEqual(lines[0].detail, { change: { environment: 'production' }, pins: [{ holder: 'help', from: '1.0.0', to: '1.1.0' }] });
+        const bad = await deploy('PUT', '/registry', { ...registry, routes: [{ path: 'orders', holder: 'nope' }] });
+        assert.equal(bad.status, 400);
+        assert.equal((await history()).length, 2);
+      });
+
+      it('logs the pins each overlapping save really changed, even when a read is slow', async () => {
+        const slow = makeStore?.();
+        if (slow) return; // the Postgres run covers the store contract; a slow read is a memory store probe
+        const { MemoryStore } = await import('../src/memory-store.js');
+        const store = new MemoryStore();
+        const read = store.getRegistry.bind(store);
+        store.getRegistry = async (id: string) => {
+          const found = await read(id);
+          await new Promise((r) => setTimeout(r, 20));
+          return found;
+        };
+        const keyed = await updatesApp({ bucket: null, store, readKey: freshKey('vrk_'), deployKey: freshKey('vdk_') });
+        assert.equal((await keyed.deploy('POST', '/modules', { module: 'help-pages', current: '1.0.0' })).status, 201);
+        const pin = (version: string) => ({ ...registry, routes: [], holders: [{ holder: 'help', module: 'help-pages', version }] });
+        assert.equal((await keyed.deploy('PUT', '/registry', pin('1.0.0'))).status, 200);
+        await Promise.all([keyed.deploy('PUT', '/registry', pin('1.1.0')), keyed.deploy('PUT', '/registry', pin('1.2.0'))]);
+        const lines = ((await (await keyed.deploy('GET', '/history')).json()).history as { action: string; detail: { pins: { from: string | null; to: string }[] } }[])
+          .filter((h) => h.action === 'registry')
+          .reverse();
+        assert.equal(lines.length, 3);
+        assert.equal(lines[1]!.detail.pins[0]!.from, '1.0.0');
+        assert.equal(lines[2]!.detail.pins[0]!.from, lines[1]!.detail.pins[0]!.to);
+      });
+
       it('needs a deploy key', async () => {
         const { app } = await setup();
         const res = await app(new Request(`${ORIGIN}/api/deploy/registry`, { method: 'PUT', body: JSON.stringify(registry) }));

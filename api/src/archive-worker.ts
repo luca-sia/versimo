@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 
 import { KEEP_DAYS, type Plan } from './archive.js';
-import type { ArchiveRequestCursor, ArchivedHistoryEntry, Store } from './store.js';
+import type { ArchiveRequestCursor, ArchivedHistoryEntry, AuditDetail, Store } from './store.js';
 
 export const ARCHIVE_FORMAT = 'versimo-history-archive-v1';
 export const DELIVERY_FORMAT = 'versimo-archive-delivery-v1';
@@ -13,6 +13,8 @@ export const ARCHIVE_MARKER_FORMAT = 'versimo-history-archive-device-v1';
 const DAY_MS = 86_400_000;
 const BATCH = 500;
 const ROW_KEYS = ['action', 'actor', 'at', 'byUser', 'client', 'from', 'id', 'module', 'to'].sort();
+/** Only a registry save has a detail. A row without one has none of the key, so bundles written before it keep their hashes. */
+const ROW_KEYS_WITH_DETAIL = [...ROW_KEYS, 'detail'].sort();
 
 export interface ArchiveMarkerBundle {
   projectId: string;
@@ -93,6 +95,11 @@ export interface ServeResult {
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
+const cleanDetail = (detail: AuditDetail): AuditDetail => ({
+  change: { ...detail.change },
+  pins: detail.pins.map((pin) => ({ holder: pin.holder, from: pin.from, to: pin.to })),
+});
+
 const cleanRow = (row: ArchivedHistoryEntry): ArchivedHistoryEntry => ({
   id: row.id,
   module: row.module,
@@ -103,6 +110,7 @@ const cleanRow = (row: ArchivedHistoryEntry): ArchivedHistoryEntry => ({
   byUser: row.byUser,
   actor: row.actor,
   client: row.client,
+  ...(row.detail ? { detail: cleanDetail(row.detail) } : {}),
 });
 
 const compareIds = (a: string, b: string): number => {
@@ -135,11 +143,28 @@ const mergeRows = (lists: ArchivedHistoryEntry[][]): ArchivedHistoryEntry[] => {
   return sortRows([...byId.values()]);
 };
 
+const isDetail = (value: unknown): value is AuditDetail => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { change, pins } = value as Record<string, unknown>;
+  if (typeof change !== 'object' || change === null || Array.isArray(change)) return false;
+  if (!Object.values(change).every((v) => v === undefined || typeof v === 'string')) return false;
+  return (
+    Array.isArray(pins) &&
+    pins.every(
+      (p) =>
+        typeof p === 'object' && p !== null && typeof p.holder === 'string' &&
+        (p.from === null || typeof p.from === 'string') && (p.to === null || typeof p.to === 'string'),
+    )
+  );
+};
+
 const isRow = (value: unknown): value is ArchivedHistoryEntry => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   const keys = Object.keys(row).sort();
-  if (keys.length !== ROW_KEYS.length || keys.some((key, index) => key !== ROW_KEYS[index])) return false;
+  const expected = 'detail' in row ? ROW_KEYS_WITH_DETAIL : ROW_KEYS;
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) return false;
+  if ('detail' in row && !isDetail(row.detail)) return false;
   return (
     typeof row.id === 'string' &&
     typeof row.module === 'string' &&

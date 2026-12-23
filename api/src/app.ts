@@ -14,6 +14,7 @@ import {
 } from '../../src/index.js';
 import {
   CHANGE_FIELDS,
+  changeFields,
   changeRefusal,
   isClientLabel,
   missingChangeFields,
@@ -66,7 +67,7 @@ import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edg
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
-import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, Store, StoredModule } from './store.js';
+import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, PinChange, Store, StoredModule } from './store.js';
 
 export interface Config {
   /** The OIDC issuer, https://lucasia.ai/api/auth. Its endpoints come from discovery. */
@@ -123,6 +124,20 @@ const historyLimit = (url: URL): number => {
 };
 
 const GITHUB_ACTOR: Actor = { kind: 'github', userId: null, client: null };
+
+/** The holders whose pinned version differs between the saved registry and the new one. */
+function changedPins(before: RegistryRecord | null, after: RegistryRecord): PinChange[] {
+  const pin = (r: RegistryRecord | null) => new Map((r?.holders ?? []).map((h) => [h.holder, h.version ?? null]));
+  const was = pin(before);
+  const now = pin(after);
+  const out: PinChange[] = [];
+  for (const holder of new Set([...was.keys(), ...now.keys()])) {
+    const from = was.get(holder) ?? null;
+    const to = now.get(holder) ?? null;
+    if (from !== to) out.push({ holder, from, to });
+  }
+  return out;
+}
 
 const actorOf = (s: Session): Actor => {
   const kind = s.actor ?? 'app';
@@ -770,7 +785,7 @@ export function createApp(deps: Deps) {
         if (!registry) throw new HttpError(404, 'No registry saved');
         return json({ registry });
       }
-      if (request.method === 'PUT') return putRegistry(owner.projectId, request);
+      if (request.method === 'PUT') return putRegistry(actor, owner.projectId, request);
     }
     if (collection === 'assets' && moduleName && !action) {
       if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
@@ -795,13 +810,27 @@ export function createApp(deps: Deps) {
    * carries the project's required change fields like any other. They travel next to the record's keys
    * and are taken off before the record is checked and saved.
    */
-  async function putRegistry(projectId: string, request: Request): Promise<Response> {
+  async function putRegistry(s: Session, projectId: string, request: Request): Promise<Response> {
     const input = await body(request);
     await checkChange(projectId, input);
     const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
     const result = validateRegistry(record);
     if (!result.ok) throw new HttpError(400, result.errors.join('; '));
-    await store.setRegistry(projectId, record as unknown as RegistryRecord);
+    const saved = record as unknown as RegistryRecord;
+    const entry: AuditEntry = {
+      module: `registry:${saved.registry}`,
+      at: new Date().toISOString(),
+      action: 'registry',
+      from: null,
+      to: null,
+      by: s.name ?? s.email,
+    };
+    const change = changeFields(input);
+    await store.setRegistry(projectId, saved, {
+      entry,
+      actor: actorOf(s),
+      detail: (before) => ({ change, pins: changedPins(before, saved) }),
+    });
     return json({ registry: record });
   }
 

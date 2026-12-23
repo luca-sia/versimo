@@ -20,6 +20,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
 | `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
+| `GET /api/health` | No sign in. `{ status, db, read, version? }`: 200 with `status: "ok"` when the database answers and the projects and modules tables can be read, 503 with `status: "error"` when not. `version` is the id of the Worker version serving the answer, so a release can prove which version is live |
 | `POST /api/issue-reports/intake` `{ app, client?, page, message }` | A report from the issue chat on versimo.dev. No sign in, same origin only, JSON up to 16 KB, `message` up to 2000 characters. Answers `201 { "received": true }`, or `429` after 5 reports in 10 minutes from one network or 500 reports in a day from everybody, and `429` with `retry-after: 1` while another report is being saved |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
@@ -62,7 +63,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/deploy/modules` | CI, with `Authorization: Bearer vdk_...`: the project's modules |
 | `POST /api/deploy/modules` `{ module, current, last? }` | CI: new module |
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
-| `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` carries the project's required change fields next to the record's keys, as every change does. No history line yet (LV-3079) |
+| `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` also adds one `registry` line to the history (the module reads `registry:<name>`, `detail` has the change fields and the pins that changed). A `PUT` carries the project's required change fields next to the record's keys, as every change does. |
 | `GET /api/deploy/history?limit=` | The project's history, the same as the app route. `limit` is 1 to 500, default 50 |
 | `GET /api/deploy/stale?days=N` | CI: `{ stale: [{ module, slot, version, at }] }`, each of last, current and next whose version has not changed for at least N days, dated from the change that put it there: the latest history entry for current and next, the latest promote for last, and the module's first entry when none matches (a last given at create time, an import). Modules marked never stale are left out. `days` is 1 to 365, default 30, anything else answers 400 |
 | `GET /api/deploy/settings` | `{ changeRequest: { required } }`, the change fields (`reason`, `ticket`, `environment`) every change must carry. Writes without one answer 400 |
@@ -204,6 +205,8 @@ The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`
 ```sql
 select created_at, app, client, page, message from issue_reports order by created_at desc limit 50;
 ```
+
+`migrations/0017_registry_history.sql` lets `history.action` be `registry` and adds `history.detail`, which keeps the change fields and the pins that a registry save changed. The slot timestamp trigger skips `registry` lines. The archive carries `detail` with the row, so a registry line keeps its change fields and pins after the plan window. A row with no `detail` has no such key, so bundles written before it verify with the same hashes.
 
 `migrations/0018_issue_report_forwarding.sql` adds `forwarded_at`, `forward_after`, `forward_tries` and `forward_refused` to `issue_reports`.
 
