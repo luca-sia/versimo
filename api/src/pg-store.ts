@@ -370,6 +370,13 @@ export class PgStore implements Store {
     return rows.map(toEntry);
   }
 
+  async lastRollback(projectId: string, module: string): Promise<HistoryEntry | null> {
+    const [row] = await this.sql`
+      select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client, detail from history
+      where project_id = ${projectId} and module = ${module} and action = 'rollback' order by id desc limit 1`;
+    return row ? toEntry(row) : null;
+  }
+
   async listHistoryBefore(projectId: string, before: string, limit: number): Promise<ArchivedHistoryEntry[]> {
     const rows = await this.sql`
       select id::text as id, module, at, action, from_version, to_version, by_user, actor_kind, actor_client, detail from history
