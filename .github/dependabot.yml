@@ -24,6 +24,10 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    # The Node types follow the lowest supported Node (package.json engines).
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     groups:
       npm:
         patterns: ['*']
