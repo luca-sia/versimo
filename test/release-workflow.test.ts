@@ -55,3 +55,18 @@ test('every publish job runs only on a published release', () => {
   assert.match(workflow, /on:\n {2}release:\n {4}types: \[published\]/);
   assert.doesNotMatch(workflow, /workflow_dispatch/);
 });
+
+test('the Python package ships the licence text and no deprecated licence classifier', () => {
+  assert.equal(read('packages/python/LICENSE'), read('LICENSE'));
+  assert.doesNotMatch(read('packages/python/pyproject.toml'), /"License ::/);
+});
+
+// PyPI shows this README on the project page, where relative links lead nowhere.
+test('the Python README has no relative links', () => {
+  assert.doesNotMatch(read('packages/python/README.md'), /\]\((?!https:\/\/|#)/);
+});
+
+// npm@latest can move to a major that drops the Node version this job uses.
+test('the npm job holds npm to major 11', () => {
+  assert.match(job('npm'), /npm install -g npm@11\n/);
+});
