@@ -67,3 +67,19 @@ describe('deploy-api.yml Decide step', () => {
     assert.equal(deploysAfter(['docs/notes.md']), false);
   });
 });
+
+describe('deploy-api.yml Release step', () => {
+  const release = workflow.slice(workflow.indexOf('- name: Release'));
+
+  it('asks whether current was built from this commit before it uploads next', () => {
+    const built = release.indexOf('release -- built "$COMMIT"');
+    const upload = release.indexOf('release -- next patch');
+    assert.ok(built >= 0 && upload > built, 'built is read first');
+    assert.match(release, /built=\$\(npm run --silent release -- built "\$COMMIT"\)/, 'a failed read stops the step, it is not taken as "no"');
+    assert.match(release, /if \[ "\$built" = yes \]; then[\s\S]*else[\s\S]*release -- next patch --commit "\$COMMIT"[\s\S]*release -- promote[\s\S]*fi/);
+  });
+
+  it('uses the commit CI ran for, not the newest main', () => {
+    assert.match(release, /COMMIT: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}/);
+  });
+});
