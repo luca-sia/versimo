@@ -201,11 +201,19 @@ export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<bool
   const serving = live.map((v) => `${v.version_id} at ${v.percentage}%`).join(', ') || 'nothing';
   // `wrangler secret put` puts a new, untagged version live. The untagged version from before the first release is older than current.
   const changedOutside = list.slice(list.indexOf(current) + 1).some((v) => !v.annotations?.['workers/tag'] && live.some((l) => l.version_id === v.id));
+  const nextId = r.next ? list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.next!)).at(-1)?.id : undefined;
+  // Checked before the rollout: after an outside change, promote and rollback can both force current live on its old secrets.
   let wayOut = 'If a promote failed and the record was not corrected, run npx versimo rollback api, then run the deploy again.';
-  if (r.next && r.rollout > 0) {
+  if (changedOutside) {
+    const release = 'release a patch (npm run release -- next patch, then promote). Do not roll back.';
+    wayOut =
+      r.next && r.rollout > 0
+        ? `A secret or other change outside this script went live during the rollout of next v${r.next}. Set the rollout to 0 (npx versimo rollout api 0), then ${release}`
+        : `A secret or other change outside this script went live. ${release[0]!.toUpperCase()}${release.slice(1)}`;
+  } else if (r.next && r.rollout > 0) {
     wayOut = `next v${r.next} is rolling out. Finish it with npm run release -- promote, or take it off with npm run release -- rollback.`;
-  } else if (changedOutside) {
-    wayOut = 'A secret or other change outside this script went live. Release a patch (npm run release -- next patch, then promote). Do not roll back.';
+  } else if (live.some((l) => l.version_id === nextId)) {
+    wayOut = `next v${r.next} is live but has no rollout on the record. Finish it with npm run release -- promote, or go back to current by hand (npx wrangler rollback ${current.id} --name ${WORKER}). Do not run npx versimo rollback api.`;
   }
   throw new Error(`The record says current v${r.current} (${current.id}) was built from this commit, but Cloudflare serves ${serving}. ${wayOut}`);
 }

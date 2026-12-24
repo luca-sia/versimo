@@ -304,6 +304,59 @@ describe('a second deploy of the same commit', () => {
     assert.equal(await builtFrom(t.deps, sha), true);
   });
 
+  it('sets the rollout to 0 before a patch when a secret changed during a rollout', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 10);
+    t.secretPut();
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /during the rollout of next v1\.1\.0.*versimo rollout api 0.*release -- next patch.*Do not roll back/);
+      assert.doesNotMatch(error.message, /release -- (promote|rollback)|versimo rollback api/);
+      return true;
+    });
+    // The way out it names: with no rollout on the record the patch is accepted and goes live.
+    await t.deps.versimo.rollout('api', 0);
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(await builtFrom(t.deps, sha), true);
+    assert.deepEqual(t.forced, []);
+  });
+
+  it('asks to finish or undo by hand when a next with no rollout stayed live', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    const run = t.deps.run;
+    t.deps.run = (cmd, args) => {
+      if (args.includes('cf-v1.0.1@100%')) throw new Error('Cloudflare is down');
+      return run(cmd, args);
+    };
+    t.deps.healthy = async () => false;
+    await assert.rejects(promote(t.deps), /Cloudflare is down/);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.1\.0 at 100%.*next v1\.1\.0 is live.*release -- promote.*wrangler rollback cf-v1\.0\.1 --name versimo-api.*Do not run npx versimo rollback api/);
+      return true;
+    });
+    assert.deepEqual([t.rec().current, t.rec().next, t.rec().rollout], ['1.0.1', '1.1.0', 0]);
+  });
+
+  it('does not take a tagged upload for a change outside the script', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.0.2');
+    await next(t.deps, '1.0.3');
+    t.deps.run('npx', ['wrangler', 'versions', 'deploy', 'cf-v1.0.2@100%', '--message', 'by hand', '--yes']);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.0\.2 at 100%.*npx versimo rollback api/);
+      assert.doesNotMatch(error.message, /outside this script/);
+      return true;
+    });
+  });
+
   it('refuses a commit id that is not a full hash', async () => {
     const t = setup();
     await assert.rejects(builtFrom(t.deps, 'main'), /full commit id/);
