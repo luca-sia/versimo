@@ -202,6 +202,52 @@ describe('API release through Versimo', () => {
     assert.deepEqual([t.rec().current, t.rec().next], ['1.1.0', null]);
   });
 
+  it('checks the health of last after going back to it, and fails when it is not healthy', async () => {
+    const t = setup();
+    await next(t.deps, '1.1.0');
+    await promote(t.deps);
+    await next(t.deps, '1.2.0');
+    await promote(t.deps);
+    t.checked.length = 0;
+    t.deps.healthy = async (id) => {
+      t.checked.push(id);
+      return false;
+    };
+    await assert.rejects(rollback(t.deps), /v1\.1\.0 has all the traffic but fails its health check/);
+    assert.deepEqual(t.checked, ['cf-v1.1.0']);
+    // The record follows the traffic even though the check failed.
+    assert.deepEqual(t.split(), [{ version_id: 'cf-v1.1.0', percentage: 100 }]);
+    assert.equal(t.rec().current, '1.1.0');
+  });
+
+  it('checks the health of current after taking next off, and fails when it is not healthy', async () => {
+    const t = setup({ healthy: false });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    await assert.rejects(rollback(t.deps), /v1\.0\.0 has all the traffic but fails its health check/);
+    assert.deepEqual(t.checked, ['cf-untagged']);
+    assert.equal(t.rec().rollout, 0);
+  });
+
+  it('says the health check failed even when the record cannot be saved either', async () => {
+    const t = setup({ healthy: false });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    t.deps.versimo.rollout = async () => {
+      throw new Error('Versimo is down');
+    };
+    await assert.rejects(rollback(t.deps), /Versimo is down/);
+    assert.match(t.lines.join('\n'), /fails its health check/);
+  });
+
+  it('says when current fails its health check too after a failed promote', async () => {
+    const t = setup({ healthy: false });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(promote(t.deps), /back on v1\.0\.0/);
+    assert.deepEqual(t.checked, ['cf-v1.1.0', 'cf-untagged']);
+    assert.match(t.lines.join('\n'), /v1\.0\.0 fails its health check too/);
+  });
+
   it('refuses a lower version, a share outside 1 to 99, a second next with traffic and an untagged last', async () => {
     const t = setup();
     await assert.rejects(next(t.deps, '0.9.0'), /above current/);

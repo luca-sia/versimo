@@ -244,6 +244,10 @@ The archive stores ids, versions and action metadata, and for a registry save it
 
 Running `init` once creates the marker on a new archive (it is safe to run again on an existing one). `DATABASE_URL` is needed for `move`, `serve` and `nightly`. `--plans` reads a JSON object of project id to plan (`free`, `pro` or `team`). Projects not named use `--plan`, which defaults to `free` while plans are not stored yet. Run `nightly` on every always-on device, with a backup device ready, so the copy, check and handoff keep moving if one machine stops. A database lock lets one device work at a time, and another that starts meanwhile does nothing and exits cleanly. The Team plan promises an answer within 1 hour, so also run `serve` every 15 minutes, for example from cron. A cheaper or free tier runs `nightly` on the local machine with the cloud or another device as backup. The full archive always lives on the local NAS. Deleting a project or a Lucasia account does not reach the NAS at once: the next `move`, `serve` or `nightly` run removes that project's bundles and deliveries, and `verify` with `DATABASE_URL` set reports any still there. Slot and version timestamps used by the stale-slot report and update manifests are kept in `slot_timestamps` when history rows move to the archive.
 
+## Backups
+
+What is backed up, what is not yet, and the restore steps: [BACKUP.md](BACKUP.md).
+
 ## Tests
 
     npm ci
@@ -263,9 +267,10 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
     npm run release -- built <sha>        # prints yes when current was uploaded from that commit
     npm run release -- rollout 10         # 10% of requests on next
     npm run release -- promote            # next to 100%, then checks /api/health
-    npm run release -- rollback           # next off again, or current back to last
+    npm run release -- rollback           # next off again, or current back to last, then checks /api/health
 
 - If the deploy, the `/api/health` check or saving the promote fails, all traffic goes back to current first, then the record is corrected. The check needs a 200 with the database up and a real read path (the projects and modules tables), served by the promoted Worker version (its id is in the health answer), up to 5 tries 3 seconds apart.
+- `rollback` checks `/api/health` for the version it went back to. The record follows the traffic either way, and the command fails if that version is not healthy.
 - If the script cannot correct the record after a failed promote, run `npx versimo list`. If `api` shows the failed version as current, run `npx versimo rollback api`. Otherwise run `npx versimo rollout api 0`.
 - The deploy workflow asks `built <sha>` first. When CI reports twice for one merge, the second run finds current already built from that commit and releases nothing, so last keeps the code from before the merge. If the record says current was built from that commit but Cloudflare does not give that version all the traffic, `built` fails and the run goes red, and the error names the way out. After a secret or other change outside the script put an untagged version live, release a patch (`npm run release -- next patch`, then `promote`) and do not roll back. If that happened during a manual rollout, run `npx versimo rollout api 0` first, because `next` refuses while next has a share. Otherwise, during a manual rollout, finish it with `npm run release -- promote` or take next off with `npm run release -- rollback`. When next is live with no rollout on the record (a promote failed and so did going back), finish it with `npm run release -- promote` or go back to current by hand (`npx wrangler rollback <current version id> --name versimo-api`), and do not run `npx versimo rollback api`. After a failed promote whose record was not corrected, run `npx versimo rollback api`, then run the deploy again. Read only Wrangler calls (`deployments status`, `versions list`) are tried again up to four times on a network error; upload, deploy and rollback run once.
 - Cloudflare refuses to go back to a version once a Worker secret has changed (error 10220). The script then forces it with `wrangler rollback` and says `FORCED`. The older version runs with its old secret values, so if a secret was changed because it leaked or was revoked, set it again and release a patch.
