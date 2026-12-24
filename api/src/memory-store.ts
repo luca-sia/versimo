@@ -41,6 +41,7 @@ export class MemoryStore implements Store {
   private projects = new Map<string, ProjectRow>();
   private modules = new Map<string, Map<string, StoredModule>>();
   private registries = new Map<string, RegistryRecord>();
+  private planRecords = new Map<string, RegistryRecord>();
   private history: (HistoryEntry & { projectId: string; id: string })[] = [];
   private archive: (ArchiveRequest & { projectId: string })[] = [];
   private archiveId: string | null = null;
@@ -314,6 +315,37 @@ export class MemoryStore implements Store {
     }
   }
 
+  async getPlanRecord(projectId: string, plan: string): Promise<RegistryRecord | null> {
+    const found = this.planRecords.get(`${projectId}/${plan}`);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listPlanRecords(projectId: string): Promise<string[]> {
+    return [...this.planRecords.keys()]
+      .filter((k) => k.startsWith(`${projectId}/`))
+      .map((k) => k.slice(projectId.length + 1))
+      .sort();
+  }
+
+  async setPlanRecord(
+    projectId: string,
+    plan: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void> {
+    if (!this.projects.has(projectId)) throw new Error(`No project ${projectId}`);
+    const key = `${projectId}/${plan}`;
+    const before = this.planRecords.get(key) ?? null;
+    this.planRecords.set(key, structuredClone(record));
+    if (history) {
+      const entry = structuredClone(history.entry);
+      if (history.detail) entry.detail = history.detail(before ? structuredClone(before) : null);
+      const row = { ...stamp(entry, history.actor, projectId), id: this.id() };
+      this.history.push(row);
+      this.rememberHistory(row);
+    }
+  }
+
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
     return this.history
       .filter((h) => h.projectId === projectId)
@@ -434,6 +466,7 @@ export class MemoryStore implements Store {
     this.projects.delete(projectId);
     this.modules.delete(projectId);
     this.registries.delete(projectId);
+    for (const key of [...this.planRecords.keys()]) if (key.startsWith(`${projectId}/`)) this.planRecords.delete(key);
     this.history = this.history.filter((h) => h.projectId !== projectId);
     this.archive = this.archive.filter((a) => a.projectId !== projectId);
     this.archived.delete(projectId);
