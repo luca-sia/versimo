@@ -37,11 +37,10 @@ test('release publishes Kotlin to Maven after its tests', () => {
   assert.match(maven, /packages: write/);
 });
 
-// Change this when the first PyPI release is live.
-test('the Python README installs from the repository until PyPI has the package', () => {
+// PyPI shows this README for each release and it cannot be edited after the upload.
+test('the Python README installs from PyPI', () => {
   const install = read('packages/python/README.md').match(/## Install\n[\s\S]*?```sh\n([\s\S]*?)```/)?.[1];
-  assert.match(install ?? '', /pip install "git\+https:\/\/github\.com\/luca-sia\/versimo#subdirectory=packages\/python"/);
-  assert.doesNotMatch(install ?? '', /pip install versimo/);
+  assert.equal(install?.trim(), 'pip install versimo');
 });
 
 test('CONTRIBUTING names the PyPI trusted publisher setup', () => {
@@ -54,4 +53,19 @@ test('CONTRIBUTING names the PyPI trusted publisher setup', () => {
 test('every publish job runs only on a published release', () => {
   assert.match(workflow, /on:\n {2}release:\n {4}types: \[published\]/);
   assert.doesNotMatch(workflow, /workflow_dispatch/);
+});
+
+test('the Python package ships the licence text and no deprecated licence classifier', () => {
+  assert.equal(read('packages/python/LICENSE'), read('LICENSE'));
+  assert.doesNotMatch(read('packages/python/pyproject.toml'), /"License ::/);
+});
+
+// PyPI shows this README on the project page, where relative links lead nowhere.
+test('the Python README has no relative links', () => {
+  assert.doesNotMatch(read('packages/python/README.md'), /\]\((?!https:\/\/|#)/);
+});
+
+// npm@latest can move to a major that drops the Node version this job uses.
+test('the npm job holds npm to major 11', () => {
+  assert.match(job('npm'), /npm install -g npm@11\n/);
 });

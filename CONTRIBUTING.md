@@ -48,7 +48,7 @@ Before the first PyPI release, a maintainer sets this up once, or the PyPI job f
 1. On PyPI, add a pending trusted publisher for the project name `versimo`: owner and repository `luca-sia/versimo`, workflow `release.yml`, environment `pypi`.
 2. On GitHub, add an environment named `pypi` to the repository.
 
-After the first release, make `pip install versimo` the install line in the Python README.
+After the first release, make `pip install versimo` the install line in the main README.
 
 ## Style
 

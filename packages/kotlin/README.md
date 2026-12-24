@@ -17,7 +17,7 @@ Then add it to your project:
 
 ```kotlin
 repositories { mavenLocal() }
-dependencies { implementation("dev.versimo:versimo:0.5.0") }
+dependencies { implementation("dev.versimo:versimo:0.6.0") }
 ```
 
 ## Quick start
