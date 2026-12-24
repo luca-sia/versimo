@@ -161,8 +161,10 @@ jobs:
               ;;
             rollback) npm run release -- rollback ;;
             github-app)
-              # The same code again, with the GitHub app keys added to the new version only. Last is
-              # then the version without them, so going back switches the GitHub app off and nothing else.
+              # The same code again, with the GitHub app keys added to the new version. Last is then the
+              # version without them, so going back switches the GitHub app off until the next release:
+              # Cloudflare copies secrets from the newest upload, live or not. To keep it off, see
+              # api/README.md, Registering the GitHub app.
               built=$(npm run --silent release -- built "$COMMIT")
               [ "$built" = yes ] || { echo "current was not built from $COMMIT. Run deploy first."; exit 1; }
               keys="$RUNNER_TEMP/github-app.json"

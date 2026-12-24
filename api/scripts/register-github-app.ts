@@ -10,15 +10,17 @@
  * filled in. After Create, GitHub sends the browser back here with a code that works once, within an
  * hour. This process swaps it for the keys, saves them in 1Password, reads them back and stops.
  *
+ * It stops by itself an hour after the link was last opened, but never while it swaps or saves.
+ *
  * `check` proves that the vault can be written and read, with a test item that it deletes again.
  *
  * Needs a 1Password service account token in OP_SERVICE_ACCOUNT_TOKEN that can write to OP_VAULT.
  * The output never holds the code, a key or a secret.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 export const ITEM = 'versimo-github-app';
@@ -41,10 +43,10 @@ export interface AppKeys {
 }
 
 export interface Vault {
-  save(title: string, keys: AppKeys): void;
-  read(title: string): AppKeys;
-  remove(title: string): void;
-  has(title: string): boolean;
+  save(title: string, keys: AppKeys): Promise<void>;
+  read(title: string): Promise<AppKeys>;
+  remove(title: string): Promise<void>;
+  has(title: string): Promise<boolean>;
 }
 
 const FIELDS = ['app_id', 'slug', 'client_id', 'client_secret', 'webhook_secret', 'private_key_base64'] as const;
@@ -101,6 +103,7 @@ export interface RegistrationDeps {
   log: (line: string) => void;
   /** Random parts of the link and the state. Set by tests. */
   token?: () => string;
+  now?: () => number;
 }
 
 export interface Reply {
@@ -112,6 +115,8 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 const page = (title: string, body: string) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem}button{font:inherit;padding:.75rem 1.25rem}</style><h1>${escapeHtml(title)}</h1>${body}</html>`;
 
+/** GitHub's code lives this long too. */
+const OPEN_MS = 60 * 60 * 1000;
 const CODE_TRIES = 5;
 /** About ten minutes, so a short 1Password outage loses nothing. */
 const SAVE_TRIES = 40;
@@ -121,6 +126,9 @@ export function createRegistration(deps: RegistrationDeps) {
   const token = deps.token ?? (() => randomBytes(24).toString('base64url'));
   const start = `/${token()}`;
   const state = token();
+  const now = deps.now ?? Date.now;
+  let opened = now();
+  let expired = false;
   let work: Promise<Reply> | undefined;
   let finish: (ok: boolean) => void = () => undefined;
   const finished = new Promise<boolean>((done) => (finish = done));
@@ -151,10 +159,10 @@ export function createRegistration(deps: RegistrationDeps) {
       made = true;
       const keys = keysFrom(answer);
       let saved = false;
-      await retry('Saving to 1Password', SAVE_TRIES, () => {
-        if (!saved && !deps.vault.has(ITEM)) deps.vault.save(ITEM, keys);
+      await retry('Saving to 1Password', SAVE_TRIES, async () => {
+        if (!saved && !(await deps.vault.has(ITEM))) await deps.vault.save(ITEM, keys);
         saved = true;
-        if (!same(deps.vault.read(ITEM), keys)) throw new Error('1Password holds something else than what was saved.');
+        if (!same(await deps.vault.read(ITEM), keys)) throw new Error('1Password holds something else than what was saved.');
       });
       deps.log(`Registered ${keys.slug}, app id ${keys.app_id}, client id ${keys.client_id}. Keys saved in 1Password item ${ITEM} and read back.`);
       const wrong = problems(answer, deps.manifest, deps.org);
@@ -174,9 +182,16 @@ export function createRegistration(deps: RegistrationDeps) {
   }
 
   async function handle(method: string, path: string): Promise<Reply> {
-    const url = new URL(path, 'http://page');
+    let url: URL;
+    try {
+      url = new URL(path, 'http://page');
+    } catch {
+      return { status: 400, html: page('Wrong link', '') };
+    }
     if (method !== 'GET') return { status: 405, html: page('Not allowed', '') };
+    if (expired) return { status: 410, html: page('Too late', '<p>This link has ended. Ask for a new one.</p>') };
     if (url.pathname === start) {
+      opened = now();
       const manifest = JSON.stringify({ ...deps.manifest, redirect_url: `${deps.pageUrl}/done` });
       const action = `https://github.com/organizations/${encodeURIComponent(deps.org)}/settings/apps/new?state=${encodeURIComponent(state)}`;
       return {
@@ -196,7 +211,39 @@ export function createRegistration(deps: RegistrationDeps) {
     return { status: 404, html: page('Not found', '') };
   }
 
-  return { link: `${deps.pageUrl}${start}`, handle, finished };
+  /** Ends an unused page after its time. A swap or save that has begun always runs to its own end. */
+  function expire(): boolean {
+    if (work || expired || now() - opened < OPEN_MS) return false;
+    expired = true;
+    deps.log('Nobody used the link in time. Nothing was registered here.');
+    finish(false);
+    return true;
+  }
+
+  return { link: `${deps.pageUrl}${start}`, handle, expire, finished };
+}
+
+/** The web server. No request, however odd, may end the process: it may hold keys that are not saved yet. */
+export function serve(registration: Pick<ReturnType<typeof createRegistration>, 'handle'>): Server {
+  const server = createServer((req, res) => {
+    res.on('error', () => undefined);
+    registration
+      .handle(req.method ?? 'GET', req.url ?? '/')
+      .catch((): Reply => ({ status: 500, html: page('Something went wrong', '') }))
+      .then((reply) => {
+        res.writeHead(reply.status, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-robots-tag': 'noindex',
+        });
+        res.end(reply.html);
+      })
+      .catch(() => res.destroy());
+  });
+  // A save can take minutes, and the last page waits for it.
+  server.requestTimeout = 0;
+  return server;
 }
 
 /** Swaps the code. GitHub needs no sign-in for it. The code goes in the path, so errors never show the URL. */
@@ -213,46 +260,92 @@ export const convertAt =
     } catch {
       throw new Error('GitHub could not be reached.');
     }
-    if (res.ok) return res.json();
+    if (res.ok) {
+      // The parser's own error can quote the text it read, which holds the keys.
+      return res.json().catch(() => {
+        throw Object.assign(new Error("GitHub's answer could not be read."), { final: true });
+      });
+    }
     throw Object.assign(new Error(`GitHub answered ${res.status} to the code.`), { final: res.status < 500 });
   };
 
-export type Op = (args: string[], input?: string) => { status: number | null; stdout: string };
+const OP_TIMEOUT_MS = 30_000;
 
-const runOp: Op = (args, input) => {
-  const res = spawnSync(process.env.OP_BIN || 'op', args, { encoding: 'utf8', input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'] });
-  return { status: res.status, stdout: res.stdout ?? '' };
-};
+export type Op = (args: string[], input?: string) => Promise<{ status: number | null; stdout: string }>;
+
+/**
+ * op ignores its input unless it is a real pipe, and Node hands a child a socket. `cat` makes it a pipe.
+ * A call that hangs is killed with everything it started, so a late save cannot follow the next try.
+ */
+export const opRunner =
+  (timeoutMs = OP_TIMEOUT_MS): Op =>
+  (args, input) =>
+    new Promise((done) => {
+      const bin = process.env.OP_BIN || 'op';
+      const [cmd, argv] = input === undefined ? [bin, args] : ['sh', ['-c', 'cat | "$0" "$@"', bin, ...args]];
+      const child = spawn(cmd, argv, { stdio: ['pipe', 'pipe', 'ignore'], detached: true });
+      const out: Buffer[] = [];
+      const end = (status: number | null) => {
+        clearTimeout(timer);
+        done({ status, stdout: status === null ? '' : Buffer.concat(out).toString('utf8') });
+      };
+      const timer = setTimeout(() => {
+        try {
+          process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          // It ended by itself just now.
+        }
+        end(null);
+      }, timeoutMs);
+      child.stdout.on('data', (d: Buffer) => out.push(d));
+      child.stdin.on('error', () => undefined);
+      child.on('error', () => end(null));
+      child.on('close', (code) => end(code));
+      child.stdin.end(input ?? '');
+    });
 
 /** 1Password through its command line. Values go in on stdin, so they are never in a process list. */
-export function opVault(vault: string, op: Op = runOp): Vault {
-  const must = (what: string, args: string[], input?: string) => {
-    const res = op(args, input);
+export function opVault(vault: string, op: Op = opRunner()): Vault {
+  const must = async (what: string, args: string[], input?: string) => {
+    const res = await op(args, input);
     if (res.status !== 0) throw new Error(`1Password could not ${what}.`);
     return res.stdout;
   };
-  const titles = () => (JSON.parse(must('list the vault', ['item', 'list', '--vault', vault, '--format', 'json']) || '[]') as Array<{ title: string }>).map((i) => i.title);
+  // The parser's own error can quote the text it read, which holds the keys.
+  const parse = <T>(text: string): T => {
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new Error("1Password's answer could not be read.");
+    }
+  };
   return {
-    has: (title) => titles().includes(title),
-    save(title, keys) {
+    async has(title) {
+      const items = parse<Array<{ title: string }>>((await must('list the vault', ['item', 'list', '--vault', vault, '--format', 'json'])) || '[]');
+      return items.some((i) => i.title === title);
+    },
+    async save(title, keys) {
       const item = {
         title,
         category: 'API_CREDENTIAL',
         fields: FIELDS.map((f) => ({ id: f, label: f, type: PLAIN.includes(f) ? 'STRING' : 'CONCEALED', value: keys[f] })),
       };
-      must('save the item', ['item', 'create', '--vault', vault, '--format', 'json', '-'], JSON.stringify(item));
+      // op reads its input only when the dash comes first.
+      await must('save the item', ['item', 'create', '-', '--vault', vault, '--format', 'json'], JSON.stringify(item));
     },
-    read(title) {
-      const item = JSON.parse(must('read the item', ['item', 'get', title, '--vault', vault, '--format', 'json'])) as { fields?: Array<{ label?: string; value?: string }> };
+    async read(title) {
+      const item = parse<{ fields?: Array<{ label?: string; value?: string }> }>(await must('read the item', ['item', 'get', title, '--vault', vault, '--format', 'json']));
       return Object.fromEntries(FIELDS.map((f) => [f, item.fields?.find((x) => x.label === f)?.value ?? ''])) as unknown as AppKeys;
     },
-    remove: (title) => void must('delete the item', ['item', 'delete', title, '--vault', vault]),
+    async remove(title) {
+      await must('delete the item', ['item', 'delete', title, '--vault', vault]);
+    },
   };
 }
 
 /** Saves, reads back and deletes a test item of the same shape, and makes sure the real one is not there yet. */
-export function checkVault(vault: Vault): void {
-  if (vault.has(ITEM)) throw new Error(`1Password already has an item ${ITEM}. Look at it before you register again.`);
+export async function checkVault(vault: Vault): Promise<void> {
+  if (await vault.has(ITEM)) throw new Error(`1Password already has an item ${ITEM}. Look at it before you register again.`);
   const title = `${ITEM}-test-${randomBytes(4).toString('hex')}`;
   const random = () => randomBytes(20).toString('hex');
   const keys: AppKeys = {
@@ -263,11 +356,11 @@ export function checkVault(vault: Vault): void {
     webhook_secret: random(),
     private_key_base64: randomBytes(1700).toString('base64'),
   };
-  vault.save(title, keys);
+  await vault.save(title, keys);
   try {
-    if (!same(vault.read(title), keys)) throw new Error('1Password gave back something else than what was saved.');
+    if (!same(await vault.read(title), keys)) throw new Error('1Password gave back something else than what was saved.');
   } finally {
-    vault.remove(title);
+    await vault.remove(title);
   }
 }
 
@@ -276,12 +369,12 @@ async function main([command]: string[]) {
   if (!OP_VAULT) throw new Error('Set OP_VAULT.');
   const vault = opVault(OP_VAULT);
   if (command === 'check') {
-    checkVault(vault);
+    await checkVault(vault);
     return console.log('1Password: saved, read back and deleted a test item.');
   }
   if (command !== 'serve') throw new Error('Use: check | serve');
   if (!PAGE_URL || new URL(PAGE_URL).protocol !== 'https:') throw new Error('Set PAGE_URL to the private https address of this page.');
-  checkVault(vault);
+  await checkVault(vault);
   const registration = createRegistration({
     manifest: JSON.parse(readFileSync(new URL('../../github-app/manifest.json', import.meta.url), 'utf8')) as Manifest,
     org: GITHUB_ORG,
@@ -291,19 +384,11 @@ async function main([command]: string[]) {
     pause: (ms) => new Promise((done) => setTimeout(done, ms)),
     log: (line) => console.log(line),
   });
-  const server = createServer((req, res) => {
-    void registration.handle(req.method ?? 'GET', req.url ?? '/').then((reply) => {
-      res.writeHead(reply.status, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-        'x-robots-tag': 'noindex',
-      });
-      res.end(reply.html);
-    });
-  });
+  const server = serve(registration);
   server.listen(Number(PORT), '127.0.0.1', () => console.log(`Open: ${registration.link}`));
+  const clock = setInterval(() => registration.expire(), 60_000);
   const ok = await registration.finished;
+  clearInterval(clock);
   // Leaves time for the last page to reach the browser.
   setTimeout(() => process.exit(ok ? 0 : 1), 5000);
 }

@@ -2,13 +2,13 @@
 // keeps serving everything else. Secrets are set with `wrangler secret put`:
 //   CLIENT_SECRET   of the Versimo client on Lucasia ID
 //   SESSION_SECRET  32 random bytes or more
-//   GITHUB_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
-//                   from the Versimo GitHub app
+//   GITHUB_APP_ID, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
+//                   from the Versimo GitHub app, set by the github-app action of Deploy API.
+//                   Never put them in vars too: a var with the same name deletes the secret.
 //   UPDATES_SIGNING_KEY  RSA private key, PKCS8 PEM, signs update manifests
 //   OPENROUTER_API_KEY   optional backup for free AI credits (README, Free AI credits)
 //   LUCAVERSIA_ISSUE_REPORTS_TOKEN, LUCAVERSIA_ACCESS_CLIENT_ID, LUCAVERSIA_ACCESS_CLIENT_SECRET
 //                   send issue chat reports to Lucaversia (README, Issue reports)
-// GITHUB_APP_ID and GITHUB_CLIENT_ID go in vars once the app is registered.
 {
   "name": "versimo-api",
   "main": "src/worker.ts",
