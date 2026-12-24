@@ -8,7 +8,7 @@
  *   npm run release -- next patch       the same, one patch above current
  *   npm run release -- rollout 10       10% of requests on next
  *   npm run release -- promote          next to 100%, checked, or back to current
- *   npm run release -- rollback         next off, or current back to last
+ *   npm run release -- rollback         next off, or current back to last, checked
  *
  * Needs VERSIMO_DEPLOY_KEY and a Wrangler login. Migrations run before `next`
  * and must stay readable by current and last, so a rollback never meets a schema
@@ -250,26 +250,40 @@ export async function promote(deps: ReleaseDeps) {
   // The record is saved by the API being released, so traffic goes back before the record is read or changed.
   await goBack(deps, curId, `versimo-api back to ${tagOf(r.current)}`);
   deps.log(`Traffic is back on v${r.current}.`);
+  if (!(await deps.healthy(curId))) deps.log(`Warning: v${r.current} fails its health check too. Check the database: GET /api/health`);
   const after = await record(deps);
   if (after.current === r.next) await deps.versimo.rollback(MODULE);
   else await deps.versimo.rollout(MODULE, 0);
   throw new Error(`v${r.next} was not promoted: ${reason}. Traffic is back on v${r.current}.`);
 }
 
+/**
+ * Traffic back, the record corrected, then an error if the version now serving is not healthy.
+ * The record follows the traffic either way; the error turns a workflow run red.
+ */
+async function backTo(deps: ReleaseDeps, versionId: string, version: string, message: string, save: () => Promise<unknown>) {
+  await goBack(deps, versionId, message);
+  const healthy = await deps.healthy(versionId);
+  const failed = `v${version} has all the traffic but fails its health check. Check GET /api/health and the database, then fix forward with a patch.`;
+  // Said before the record is saved: the save goes through the same API and can fail too.
+  if (!healthy) deps.log(`Warning: ${failed}`);
+  await save();
+  if (!healthy) throw new Error(failed);
+}
+
 export async function rollback(deps: ReleaseDeps) {
   const r = await record(deps);
   if (r.next && r.rollout > 0) {
-    await goBack(deps, currentId(deps, r, idForTag(deps, r.next)), `versimo-api ${tagOf(r.next)} rolled back`);
-    await deps.versimo.rollout(MODULE, 0);
-    deps.log(`next v${r.next} has no traffic again. current v${r.current} serves everyone.`);
+    const curId = currentId(deps, r, idForTag(deps, r.next));
+    await backTo(deps, curId, r.current, `versimo-api ${tagOf(r.next)} rolled back`, () => deps.versimo.rollout(MODULE, 0));
+    deps.log(`next v${r.next} has no traffic again. current v${r.current} serves everyone and is healthy.`);
     return;
   }
   if (!r.last) throw new Error('Nothing to roll back to: last is empty.');
   const lastId = idForTag(deps, r.last);
   if (!lastId) throw new Error(`last v${r.last} has no Cloudflare tag. Roll back by hand: npx wrangler rollback`);
-  await goBack(deps, lastId, `versimo-api back to ${tagOf(r.last)}`);
-  await deps.versimo.rollback(MODULE);
-  deps.log(`v${r.last} is current again. Ship the fix as a patch.`);
+  await backTo(deps, lastId, r.last, `versimo-api back to ${tagOf(r.last)}`, () => deps.versimo.rollback(MODULE));
+  deps.log(`v${r.last} is current again and healthy. Ship the fix as a patch.`);
 }
 
 /**
