@@ -45,6 +45,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     },
   };
   const calls: string[] = [];
+  const uploads: string[][] = [];
   let networkLeft = opts.networkFailures ?? 0;
   const run = (cmd: string, args: string[]) => {
     assert.equal(cmd, 'npx');
@@ -59,6 +60,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       return JSON.stringify(versions.map((v) => ({ id: v.id, annotations: v.tag ? { 'workers/tag': v.tag, ...(v.message ? { 'workers/message': v.message } : {}) } : {} })));
     }
     if (a[0] === 'versions' && a[1] === 'upload') {
+      uploads.push(a);
       const tag = a[a.indexOf('--tag') + 1]!;
       const again = versions.some((v) => v.tag === tag) ? '-again' : '';
       versions.push({ id: `cf-${tag}${again}`, tag, message: a[a.indexOf('--message') + 1] });
@@ -110,7 +112,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     versions.push({ id: 'cf-secret' });
     split = [{ version_id: 'cf-secret', percentage: 100 }];
   };
-  return { deps, calls, waits, deploys, forced, lines, checked, secretPut, rec: () => rec, split: () => split };
+  return { deps, calls, uploads, waits, deploys, forced, lines, checked, secretPut, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -278,6 +280,18 @@ describe('API release through Versimo', () => {
     const t = setup();
     await next(t.deps, 'patch');
     assert.equal(t.rec().next, '1.0.1');
+  });
+});
+
+describe('a release that adds Worker secrets', () => {
+  it('uploads them with next, so nothing changes on live until promote', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', 'a'.repeat(40), '/tmp/keys.json');
+    assert.deepEqual(t.uploads.at(-1)!.slice(-2), ['--secrets-file', '/tmp/keys.json']);
+    assert.equal(t.deploys.length, 0);
+    const plain = setup();
+    await next(plain.deps, 'patch');
+    assert.ok(!plain.uploads.at(-1)!.includes('--secrets-file'));
   });
 });
 

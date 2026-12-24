@@ -298,6 +298,31 @@ Secrets are read at run time from the 1Password item named by the environment va
 
 A migration file is never edited once applied: the run stops if a recorded file has changed. Add a new one instead.
 
+## Registering the GitHub app
+
+One press, and no code or key is copied by hand. The app's name is `Versimo App` and its address is `github.com/apps/versimo-app` (`GITHUB_APP_SLUG`).
+
+1. Put a private https address in front of port 8791 on the machine that runs the script. With Tailscale, run `tailscale serve status` and `tailscale funnel status` first: `tailscale serve --bg 8791` can replace what the machine already serves, and funnel, which is public, must be off.
+2. Start the page, with a 1Password service account token that can write to the deploy vault in `OP_SERVICE_ACCOUNT_TOKEN`:
+
+       OP_VAULT="Versimo Deploy" PAGE_URL=https://box.example.ts.net npx tsx scripts/register-github-app.ts serve
+
+   It first saves, reads back and deletes a test item, so a vault problem shows before the press. `check` does only that. `OP_BIN` picks another `op` program. The page stops by itself an hour after the link was last opened, but never while it saves.
+3. Open the printed link, sign in to GitHub and press Create once. GitHub sends the browser back to the page with a code that works once. The script swaps it for the keys, saves them as the item `versimo-github-app`, reads them back and stops.
+4. Set the environment variable `VERSIMO_GITHUB_APP_ITEM` to `Versimo Deploy/versimo-github-app`. Run Deploy API with the action `github-app` and the dry run unticked. It releases the current code again with the five values, through next and promote, so last is the same code without them. Later deploys keep them.
+
+   Going back does not remove the keys for good. Cloudflare copies secrets from the newest uploaded version, live or not, so after a rollback or a failed promote the next deploy brings them back. To keep the app off, suspend it in its GitHub settings, or delete all five in a new version with no traffic and then deploy:
+
+       for name in GITHUB_APP_ID GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET; do
+         npx wrangler versions secret delete "$name" --name versimo-api
+       done
+
+5. Done when an unsigned `POST /api/github/webhook` answers 401 instead of 503. Take the private address down again.
+
+If the script stops after Create without saving, the app exists without known keys. Make a new private key, client secret and webhook secret in its settings, or delete the app and start again.
+
+To change a key later, update the item and run the `github-app` action again. Do not go back past that version, because an older version runs with the old values.
+
 ## First deploy
 
 1. **The client.** Lucasia ID has a confidential client called Versimo: redirect URI `https://versimo.dev/app/callback`, scopes `openid profile email`, PKCE required, `client_secret_basic`. For one sign-out everywhere it also needs the back channel logout address `https://versimo.dev/api/auth/back-channel-logout` (Lucasia ID asks `https://versimo.dev/api/auth/account-data` for export and delete from it, so deploy migration 0010 and this route before the address is registered on live accounts) and the post logout redirect `https://versimo.dev/app`. Its id is `CLIENT_ID` in `wrangler.jsonc` and its secret is `CLIENT_SECRET` in step 4.
@@ -326,11 +351,7 @@ A migration file is never edited once applied: the run stops if a recorded file 
        npx wrangler secret put CLIENT_SECRET
        npx wrangler secret put SESSION_SECRET    # openssl rand -base64 48
 
-5. **Register the GitHub app** from [`github-app/manifest.json`](../github-app/manifest.json), as in [docs/github-app.md](../docs/github-app.md). Put the app id and client id in `vars` (`GITHUB_APP_ID`, `GITHUB_CLIENT_ID`) and the rest as secrets:
-
-       npx wrangler secret put GITHUB_CLIENT_SECRET
-       npx wrangler secret put GITHUB_APP_PRIVATE_KEY
-       npx wrangler secret put GITHUB_WEBHOOK_SECRET
+5. **Register the GitHub app** from [`github-app/manifest.json`](../github-app/manifest.json), as in [docs/github-app.md](../docs/github-app.md). The script and the `github-app` action below set all five values as Worker secrets.
 
 6. **Deploy.** `npm run deploy`. Then deploy the site with the app change that calls this API.
 
