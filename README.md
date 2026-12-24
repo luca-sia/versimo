@@ -26,9 +26,9 @@ Every port gives the same answer for the same record and user. They are checked 
 | Language | Package | Install | Docs |
 | --- | --- | --- | --- |
 | TypeScript and JavaScript, including React Native | Versimo for TypeScript | `npm install versimo` | This page |
-| Python 3.10 and later | Versimo for Python | `pip install "git+https://github.com/luca-sia/versimo#subdirectory=packages/python"` | [packages/python](packages/python/README.md) |
+| Python 3.10 and later | Versimo for Python | `pip install versimo` | [packages/python](packages/python/README.md) |
 | Go 1.22 and later | Versimo for Go | `go get github.com/luca-sia/versimo/packages/go` | [packages/go](packages/go/README.md) |
-| Kotlin and Android | Versimo for Kotlin | Build from source with `gradle publishToMavenLocal`. Not on Maven Central or JitPack yet | [packages/kotlin](packages/kotlin/README.md) |
+| Kotlin and Android | Versimo for Kotlin | `dev.versimo:versimo` from GitHub Packages, which needs a GitHub token. Not on Maven Central or JitPack yet | [packages/kotlin](packages/kotlin/README.md) |
 | Swift and iOS | Versimo for Swift | SwiftPM URL `https://github.com/luca-sia/versimo` | [packages/swift](packages/swift/README.md) |
 
 Writing another port? See [docs/porting.md](docs/porting.md).
