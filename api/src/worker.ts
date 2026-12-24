@@ -17,9 +17,12 @@ import {
 import { PgStore } from './pg-store.js';
 import { okms, type Fetcher, type Kms } from './seal.js';
 import type { EdgeCache, UpdatesBucket } from './updates.js';
+import { planLimitsFrom } from './plan-limits.js';
 import { purgeVia, type RecordsEdge } from './records-edge.js';
 
 export interface Env {
+  /** "on" holds everyone to the free plan's limits: one project and 100 free AI credits a month. Off otherwise. */
+  PLAN_LIMITS?: string;
   HYPERDRIVE: { connectionString: string };
   ISSUER: string;
   CLIENT_ID: string;
@@ -186,6 +189,7 @@ export function createWorker(connect: Connect = postgres) {
             product: (name, action) => events.push(action ? { name, action } : { name }),
             updates: { bucket: env.UPDATES, signingKey: env.UPDATES_SIGNING_KEY, cache: edgeCache() },
             records: recordsEdge(env),
+            planLimits: planLimitsFrom(env),
             config: {
               issuer: env.ISSUER,
               clientId: env.CLIENT_ID,

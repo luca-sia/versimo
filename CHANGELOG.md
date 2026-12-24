@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- Free plan limits: with the Worker var `PLAN_LIMITS` set to `on`, a person may own one project (a second `POST /api/projects` answers 403 in plain English) and gets 100 free AI credits a month, read from the plan limits. Off by default. Until plans are stored per person, everyone is on the free plan. See [api/README.md](api/README.md#plan-limits)
 - Plan records: a project stores one registry shaped record per plan (`plan-free`, `plan-starter` and so on) with `PUT /api/deploy/plans/<plan id>`, and an app holding the read key reads it at `/api/records/<read key>/plan-<plan id>.json`, in the shape it was saved, with the same edge cache, purge and signature as module records. A save writes a `registry` history line. A module of the same name wins over the record. Needs migration 0019. See [api/README.md](api/README.md)
 - A registry save (`PUT /api/deploy/registry`) writes one `registry` line to the history, with who, when, the change fields and the pins that changed, on both stores. It shows in `GET /api/deploy/history`. The pins are worked out inside the save, so overlapping saves each log their own. The archive keeps the line's detail. Needs migration 0017. See [api/README.md](api/README.md)
 - Issue chat reports can be sent on to the Lucasia team, off until its token is set, at most 10 a day. Needs migration 0018. See [api/README.md](api/README.md#issue-reports)

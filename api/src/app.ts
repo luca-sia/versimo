@@ -25,7 +25,6 @@ import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../sr
 import {
   checkAnthropicKey,
   draftPatch,
-  FREE_CREDITS_PER_MONTH,
   isQuality,
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
@@ -63,6 +62,7 @@ import { logFailure, type ProductEventName } from './obs.js';
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal, type Kms } from './seal.js';
+import { FREE_PLAN_LIMITS, projectLimitSentence, type PlanLimits, type PlanLimitsOf } from './plan-limits.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
@@ -102,6 +102,8 @@ export interface Deps {
   product?: (name: ProductEventName, action?: string) => void;
   /** The update server bucket, signing key and edge cache. Without a bucket the update routes answer 503. */
   updates?: UpdatesDeps;
+  /** What each person's plan allows. Without it there are no project limits and the free credits are the free plan's. */
+  planLimits?: PlanLimitsOf;
   /** The edge cache of module records, purged per module on every change. Without it every read goes to the store. */
   records?: RecordsEdge;
 }
@@ -1142,12 +1144,18 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /** The limits of the person's plan: the free plan's when plan limits are not wired in. */
+  async function limitsOf(uid: string): Promise<PlanLimits> {
+    return deps.planLimits ? deps.planLimits(uid) : FREE_PLAN_LIMITS;
+  }
+
   /** This month's free credits, or undefined while they are switched off. */
   async function creditsOf(uid: string) {
     if (!config.aiCredits) return undefined;
     const month = thisMonth();
     const used = (await store.listAiCredits(uid)).find((c) => c.month === month)?.used ?? 0;
-    return { monthly: FREE_CREDITS_PER_MONTH, used, left: Math.max(FREE_CREDITS_PER_MONTH - used, 0) };
+    const { aiCreditsPerMonth: monthly } = await limitsOf(uid);
+    return { monthly, used, left: Math.max(monthly - used, 0) };
   }
 
   /** The project's AI review: the customer's own Anthropic key, shown back only as a hint, or free credits. */
@@ -1257,7 +1265,8 @@ export function createApp(deps: Deps) {
       quality: 'fast',
       free: { ownerId, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
     });
-    const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, neurons, cap);
+    const monthly = (await limitsOf(ownerId)).aiCreditsPerMonth;
+    const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, monthly, day, neurons, cap);
     const onBackup = async (other: FreeModel) => {
       try {
         return { result: await call(timed(other)) };
@@ -1594,6 +1603,10 @@ export function createApp(deps: Deps) {
     if (!id) {
       if (method === 'GET') return json({ projects: await store.listProjects(s.uid) });
       if (method === 'POST') {
+        if (deps.planLimits) {
+          const { projects } = await deps.planLimits(s.uid);
+          if ((await store.listProjects(s.uid)).length >= projects) throw new HttpError(403, projectLimitSentence(projects));
+        }
         const p = await store.createProject(s.uid, projectName((await body(request)).name));
         tell('project_created');
         return json({ project: p, modules: [] }, 201);
