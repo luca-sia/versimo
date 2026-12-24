@@ -50,6 +50,8 @@ export const runCommand: Run = (cmd, args) => {
 export interface ReleaseDeps {
   versimo: DeployClient;
   run: Run;
+  /** Waits between tries of a read only call. Optional: tests leave it out and do not wait. */
+  pause?: (ms: number) => void;
   /** Answers true when the live API is healthy, and when a version id is given, that version answers. */
   healthy: (versionId?: string) => Promise<boolean>;
   log: (line: string) => void;
@@ -66,14 +68,37 @@ function wrangler(deps: ReleaseDeps, args: string[]): string {
   return deps.run('npx', [WRANGLER, ...args]);
 }
 
+/** A failure to reach Cloudflare at all, as Node and Wrangler print it. Nothing was changed by the call. */
+const networkError = (error: unknown) =>
+  error instanceof CommandError && /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EPIPE|socket hang up|network error/i.test(error.output);
+
+const READ_TRIES = 4;
+const READ_WAIT_MS = 5000;
+
+/**
+ * A read only Wrangler call (deployments status, versions list), tried again after a network
+ * error. Never used for upload, deploy or rollback: those change traffic and run once.
+ */
+function wranglerRead(deps: ReleaseDeps, args: string[]): string {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return wrangler(deps, args);
+    } catch (error) {
+      if (!networkError(error) || attempt >= READ_TRIES) throw error;
+      deps.log(`wrangler ${args.slice(0, 2).join(' ')} could not reach Cloudflare (try ${attempt} of ${READ_TRIES}). Trying again.`);
+      deps.pause?.(READ_WAIT_MS * attempt);
+    }
+  }
+}
+
 function liveSplit(deps: ReleaseDeps): { version_id: string; percentage: number }[] {
-  const status = JSON.parse(wrangler(deps, ['deployments', 'status', '--json'])) as { versions?: { version_id: string; percentage: number }[] };
+  const status = JSON.parse(wranglerRead(deps, ['deployments', 'status', '--json'])) as { versions?: { version_id: string; percentage: number }[] };
   return status.versions ?? [];
 }
 
 /** The newest Cloudflare version with this Versimo version's tag. Wrangler lists the last 10, oldest first. */
 function idForTag(deps: ReleaseDeps, version: string): string | null {
-  const list = JSON.parse(wrangler(deps, ['versions', 'list', '--json'])) as CfVersion[];
+  const list = JSON.parse(wranglerRead(deps, ['versions', 'list', '--json'])) as CfVersion[];
   return list.filter((v) => v.annotations?.['workers/tag'] === tagOf(version)).at(-1)?.id ?? null;
 }
 
@@ -240,6 +265,7 @@ async function main(argv: string[]) {
     },
     log: (line) => console.log(line),
   };
+  deps.pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   const [command, arg] = argv;
   if (command === 'status') return status(deps);
   if (command === 'next' && arg) return next(deps, arg);

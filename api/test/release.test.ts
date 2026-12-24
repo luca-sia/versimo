@@ -6,7 +6,7 @@ import type { DeployClient, DeployModule } from '../../src/index.js';
 import { answersHealthy, CommandError, next, nextPatch, promote, rollback, rollout, runCommand, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
-function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean } = {}) {
+function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean; networkFailures?: number; networkFailsOn?: string } = {}) {
   let rec: ModuleRecord = { module: 'api', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z', ...opts.record };
   // The live version from before Versimo has no tag.
   const versions: { id: string; tag?: string }[] = [{ id: 'cf-untagged' }];
@@ -37,9 +37,16 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       throw new Error('not used');
     },
   };
+  const calls: string[] = [];
+  let networkLeft = opts.networkFailures ?? 0;
   const run = (cmd: string, args: string[]) => {
     assert.equal(cmd, 'npx');
     const a = args.slice(1);
+    calls.push(a.slice(0, 2).join(' '));
+    if (networkLeft > 0 && calls.at(-1) === (opts.networkFailsOn ?? 'deployments status')) {
+      networkLeft--;
+      throw new CommandError('npx wrangler failed', 'TypeError: fetch failed');
+    }
     if (a[0] === 'deployments' && a[1] === 'status') return JSON.stringify({ versions: split });
     if (a[0] === 'versions' && a[1] === 'list') {
       return JSON.stringify(versions.map((v) => ({ id: v.id, annotations: v.tag ? { 'workers/tag': v.tag } : {} })));
@@ -79,6 +86,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     throw new Error(`unexpected wrangler ${a.join(' ')}`);
   };
   const lines: string[] = [];
+  const waits: number[] = [];
   const checked: Array<string | undefined> = [];
   const deps: ReleaseDeps = {
     versimo,
@@ -88,8 +96,9 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       return opts.healthy ?? true;
     },
     log: (l) => lines.push(l),
+    pause: (ms) => void waits.push(ms),
   };
-  return { deps, deploys, forced, lines, checked, rec: () => rec, split: () => split };
+  return { deps, calls, waits, deploys, forced, lines, checked, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -211,6 +220,62 @@ describe('API release through Versimo', () => {
     const t = setup();
     await next(t.deps, 'patch');
     assert.equal(t.rec().next, '1.0.1');
+  });
+});
+
+describe('read only Wrangler calls on a network error', () => {
+  it('tries the status read again and then reports it', async () => {
+    const t = setup({ networkFailures: 2 });
+    await status(t.deps);
+    assert.equal(t.calls.filter((c) => c === 'deployments status').length, 3);
+    assert.deepEqual(t.waits, [5000, 10000]);
+    assert.ok(t.lines.some((l) => /cloudflare: cf-untagged at 100%/.test(l)));
+  });
+
+  it('tries the versions list again, so a promote still finds next', async () => {
+    const t = setup({ networkFailures: 1, networkFailsOn: 'versions list' });
+    await next(t.deps, '1.1.0');
+    await promote(t.deps);
+    assert.equal(t.rec().current, '1.1.0');
+    assert.equal(t.waits.length, 1);
+  });
+
+  it('gives up after four tries with the original error', async () => {
+    const t = setup({ networkFailures: 9 });
+    await assert.rejects(status(t.deps), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'deployments status').length, 4);
+  });
+
+  it('does not try again after another failure', async () => {
+    const t = setup();
+    const run = t.deps.run;
+    let n = 0;
+    t.deps.run = (cmd, args) => {
+      if (args.includes('status')) {
+        n++;
+        throw new CommandError('npx wrangler failed', 'Authentication error [code: 10000]');
+      }
+      return run(cmd, args);
+    };
+    await assert.rejects(status(t.deps));
+    assert.equal(n, 1);
+  });
+
+  it('never tries an upload or a deploy again', async () => {
+    const t = setup();
+    const run = t.deps.run;
+    const seen: string[] = [];
+    t.deps.run = (cmd, args) => {
+      const a = args.slice(1, 3).join(' ');
+      if (a === 'versions upload') {
+        seen.push(a);
+        throw new CommandError('npx wrangler failed', 'TypeError: fetch failed');
+      }
+      return run(cmd, args);
+    };
+    await assert.rejects(next(t.deps, '1.1.0'));
+    assert.deepEqual(seen, ['versions upload']);
+    assert.equal(t.rec().next, null, 'the record is not changed when the upload failed');
   });
 });
 
