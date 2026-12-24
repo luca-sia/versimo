@@ -105,7 +105,12 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     log: (l) => lines.push(l),
     pause: (ms) => void waits.push(ms),
   };
-  return { deps, calls, waits, deploys, forced, lines, checked, rec: () => rec, split: () => split };
+  // `wrangler secret put` puts a new, untagged version live, outside the script.
+  const secretPut = () => {
+    versions.push({ id: 'cf-secret' });
+    split = [{ version_id: 'cf-secret', percentage: 100 }];
+  };
+  return { deps, calls, waits, deploys, forced, lines, checked, secretPut, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -275,7 +280,28 @@ describe('a second deploy of the same commit', () => {
     await promote(t.deps);
     await next(t.deps, '1.1.0');
     await rollout(t.deps, 10);
-    await assert.rejects(builtFrom(t.deps, sha), /serves cf-v1\.0\.1 at 90%, cf-v1\.1\.0 at 10%/);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.0\.1 at 90%, cf-v1\.1\.0 at 10%/);
+      assert.match(error.message, /next v1\.1\.0 is rolling out.*release -- promote.*release -- rollback/);
+      assert.doesNotMatch(error.message, /versimo rollback api/);
+      return true;
+    });
+  });
+
+  it('asks for a patch, not a rollback, when a change outside the script went live', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    t.secretPut();
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-secret at 100%.*outside this script.*release -- next patch.*Do not roll back/);
+      assert.doesNotMatch(error.message, /versimo rollback api/);
+      return true;
+    });
+    // The way out it names: the patch goes live and the record matches what serves.
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(await builtFrom(t.deps, sha), true);
   });
 
   it('refuses a commit id that is not a full hash', async () => {
