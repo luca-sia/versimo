@@ -50,6 +50,8 @@ export const runCommand: Run = (cmd, args) => {
 export interface ReleaseDeps {
   versimo: DeployClient;
   run: Run;
+  /** Waits between tries of a read only call. Optional: tests leave it out and do not wait. */
+  pause?: (ms: number) => void;
   /** Answers true when the live API is healthy, and when a version id is given, that version answers. */
   healthy: (versionId?: string) => Promise<boolean>;
   log: (line: string) => void;
@@ -60,20 +62,47 @@ interface CfVersion {
   annotations?: Record<string, string>;
 }
 
+/** The commit goes into the upload message, so a later run can tell which commit a version holds. */
+const COMMIT_LENGTH = 12;
+const commitNote = (commit: string) => `commit ${commit.slice(0, COMMIT_LENGTH)}`;
+
 const tagOf = (version: string) => `v${version}`;
 
 function wrangler(deps: ReleaseDeps, args: string[]): string {
   return deps.run('npx', [WRANGLER, ...args]);
 }
 
+/** A failure to reach Cloudflare at all, as Node and Wrangler print it. Nothing was changed by the call. */
+const networkError = (error: unknown) =>
+  error instanceof CommandError && /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EPIPE|socket hang up|network error/i.test(error.output);
+
+const READ_TRIES = 4;
+const READ_WAIT_MS = 5000;
+
+/**
+ * A read only Wrangler call (deployments status, versions list), tried again after a network
+ * error. Never used for upload, deploy or rollback: those change traffic and run once.
+ */
+function wranglerRead(deps: ReleaseDeps, args: string[]): string {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return wrangler(deps, args);
+    } catch (error) {
+      if (!networkError(error) || attempt >= READ_TRIES) throw error;
+      deps.log(`wrangler ${args.slice(0, 2).join(' ')} could not reach Cloudflare (try ${attempt} of ${READ_TRIES}). Trying again.`);
+      deps.pause?.(READ_WAIT_MS * attempt);
+    }
+  }
+}
+
 function liveSplit(deps: ReleaseDeps): { version_id: string; percentage: number }[] {
-  const status = JSON.parse(wrangler(deps, ['deployments', 'status', '--json'])) as { versions?: { version_id: string; percentage: number }[] };
+  const status = JSON.parse(wranglerRead(deps, ['deployments', 'status', '--json'])) as { versions?: { version_id: string; percentage: number }[] };
   return status.versions ?? [];
 }
 
 /** The newest Cloudflare version with this Versimo version's tag. Wrangler lists the last 10, oldest first. */
 function idForTag(deps: ReleaseDeps, version: string): string | null {
-  const list = JSON.parse(wrangler(deps, ['versions', 'list', '--json'])) as CfVersion[];
+  const list = JSON.parse(wranglerRead(deps, ['versions', 'list', '--json'])) as CfVersion[];
   return list.filter((v) => v.annotations?.['workers/tag'] === tagOf(version)).at(-1)?.id ?? null;
 }
 
@@ -140,7 +169,7 @@ export function nextPatch(r: Pick<DeployModule, 'current' | 'next'>): string {
   return pre ? `${major}.${minor}.${patch}` : `${major}.${minor}.${Number(patch) + 1}`;
 }
 
-export async function next(deps: ReleaseDeps, requested: string) {
+export async function next(deps: ReleaseDeps, requested: string, commit?: string) {
   const r = await record(deps);
   const version = requested === 'patch' ? nextPatch(r) : requested;
   if (!isSemver(version) || compareSemver(version, r.current) <= 0) {
@@ -148,9 +177,45 @@ export async function next(deps: ReleaseDeps, requested: string) {
   }
   if (r.next && r.rollout > 0) throw new Error(`next v${r.next} has ${r.rollout}% of traffic. Promote it or roll it back first.`);
   // Upload first: a version with no traffic changes nothing, and Versimo only records next once it exists.
-  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}`]);
+  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}${commit ? ` (${commitNote(commit)})` : ''}`]);
   await deps.versimo.draft(MODULE, version);
   deps.log(`next v${version} uploaded with no traffic. Run rollout to give it a share.`);
+}
+
+/**
+ * True when current was uploaded from this commit and serves all traffic. A second Deploy API run
+ * for the same merge then ends with no release, so last keeps the code from before it (LV-4150).
+ *
+ * The record alone does not say what is live: a promote can be saved while traffic goes back
+ * (LV-4157). That mismatch throws, so the run does not end green with the old code serving.
+ * The error names the way out of the state it found (LV-4162).
+ */
+export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<boolean> {
+  if (!/^[0-9a-f]{12,64}$/i.test(commit)) throw new Error('built needs a full commit id.');
+  const r = await record(deps);
+  const list = JSON.parse(wranglerRead(deps, ['versions', 'list', '--json'])) as CfVersion[];
+  const current = list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.current)).at(-1);
+  if (!current?.annotations?.['workers/message']?.includes(commitNote(commit))) return false;
+  const live = liveSplit(deps);
+  if (live.some((v) => v.version_id === current.id && v.percentage === 100)) return true;
+  const serving = live.map((v) => `${v.version_id} at ${v.percentage}%`).join(', ') || 'nothing';
+  // `wrangler secret put` puts a new, untagged version live. The untagged version from before the first release is older than current.
+  const changedOutside = list.slice(list.indexOf(current) + 1).some((v) => !v.annotations?.['workers/tag'] && live.some((l) => l.version_id === v.id));
+  const nextId = r.next ? list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.next!)).at(-1)?.id : undefined;
+  // Checked before the rollout: after an outside change, promote and rollback can both force current live on its old secrets.
+  let wayOut = 'If a promote failed and the record was not corrected, run npx versimo rollback api, then run the deploy again.';
+  if (changedOutside) {
+    const release = 'release a patch (npm run release -- next patch, then promote). Do not roll back.';
+    wayOut =
+      r.next && r.rollout > 0
+        ? `A secret or other change outside this script went live during the rollout of next v${r.next}. Set the rollout to 0 (npx versimo rollout api 0), then ${release}`
+        : `A secret or other change outside this script went live. ${release[0]!.toUpperCase()}${release.slice(1)}`;
+  } else if (r.next && r.rollout > 0) {
+    wayOut = `next v${r.next} is rolling out. Finish it with npm run release -- promote, or take it off with npm run release -- rollback.`;
+  } else if (live.some((l) => l.version_id === nextId)) {
+    wayOut = `next v${r.next} is live but has no rollout on the record. Finish it with npm run release -- promote, or go back to current by hand (npx wrangler rollback ${current.id} --name ${WORKER}). Do not run npx versimo rollback api.`;
+  }
+  throw new Error(`The record says current v${r.current} (${current.id}) was built from this commit, but Cloudflare serves ${serving}. ${wayOut}`);
 }
 
 export async function rollout(deps: ReleaseDeps, share: number) {
@@ -240,13 +305,16 @@ async function main(argv: string[]) {
     },
     log: (line) => console.log(line),
   };
-  const [command, arg] = argv;
+  deps.pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const [command, arg, flag, flagValue] = argv;
   if (command === 'status') return status(deps);
-  if (command === 'next' && arg) return next(deps, arg);
+  // Prints yes or no and nothing else, so a workflow can read it.
+  if (command === 'built' && arg) return console.log((await builtFrom({ ...deps, log: (line) => console.error(line) }, arg)) ? 'yes' : 'no');
+  if (command === 'next' && arg) return next(deps, arg, flag === '--commit' ? flagValue : undefined);
   if (command === 'rollout' && arg) return rollout(deps, Number(arg));
   if (command === 'promote') return promote(deps);
   if (command === 'rollback') return rollback(deps);
-  throw new Error('Use: status | next <version> | rollout <1-99> | promote | rollback');
+  throw new Error('Use: status | built <commit> | next <version> [--commit <commit>] | rollout <1-99> | promote | rollback');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

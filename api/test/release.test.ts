@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
-import { answersHealthy, CommandError, next, nextPatch, promote, rollback, rollout, runCommand, status, type ReleaseDeps } from '../scripts/release.js';
+import { answersHealthy, builtFrom, CommandError, next, nextPatch, promote, rollback, rollout, runCommand, status, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
-function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean } = {}) {
+function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean; networkFailures?: number; networkFailsOn?: string } = {}) {
   let rec: ModuleRecord = { module: 'api', last: null, current: '1.0.0', next: null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z', ...opts.record };
   // The live version from before Versimo has no tag.
-  const versions: { id: string; tag?: string }[] = [{ id: 'cf-untagged' }];
+  const versions: { id: string; tag?: string; message?: string }[] = [{ id: 'cf-untagged' }];
   let split: { version_id: string; percentage: number }[] = [{ version_id: 'cf-untagged', percentage: 100 }];
   const deploys: string[][] = [];
   const forced: string[] = [];
@@ -37,17 +44,24 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       throw new Error('not used');
     },
   };
+  const calls: string[] = [];
+  let networkLeft = opts.networkFailures ?? 0;
   const run = (cmd: string, args: string[]) => {
     assert.equal(cmd, 'npx');
     const a = args.slice(1);
+    calls.push(a.slice(0, 2).join(' '));
+    if (networkLeft > 0 && calls.at(-1) === (opts.networkFailsOn ?? 'deployments status')) {
+      networkLeft--;
+      throw new CommandError('npx wrangler failed', 'TypeError: fetch failed');
+    }
     if (a[0] === 'deployments' && a[1] === 'status') return JSON.stringify({ versions: split });
     if (a[0] === 'versions' && a[1] === 'list') {
-      return JSON.stringify(versions.map((v) => ({ id: v.id, annotations: v.tag ? { 'workers/tag': v.tag } : {} })));
+      return JSON.stringify(versions.map((v) => ({ id: v.id, annotations: v.tag ? { 'workers/tag': v.tag, ...(v.message ? { 'workers/message': v.message } : {}) } : {} })));
     }
     if (a[0] === 'versions' && a[1] === 'upload') {
       const tag = a[a.indexOf('--tag') + 1]!;
       const again = versions.some((v) => v.tag === tag) ? '-again' : '';
-      versions.push({ id: `cf-${tag}${again}`, tag });
+      versions.push({ id: `cf-${tag}${again}`, tag, message: a[a.indexOf('--message') + 1] });
       return `Worker Version ID: cf-${tag}${again}`;
     }
     if (a[0] === 'versions' && a[1] === 'deploy') {
@@ -79,6 +93,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     throw new Error(`unexpected wrangler ${a.join(' ')}`);
   };
   const lines: string[] = [];
+  const waits: number[] = [];
   const checked: Array<string | undefined> = [];
   const deps: ReleaseDeps = {
     versimo,
@@ -88,8 +103,14 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
       return opts.healthy ?? true;
     },
     log: (l) => lines.push(l),
+    pause: (ms) => void waits.push(ms),
   };
-  return { deps, deploys, forced, lines, checked, rec: () => rec, split: () => split };
+  // `wrangler secret put` puts a new, untagged version live, outside the script.
+  const secretPut = () => {
+    versions.push({ id: 'cf-secret' });
+    split = [{ version_id: 'cf-secret', percentage: 100 }];
+  };
+  return { deps, calls, waits, deploys, forced, lines, checked, secretPut, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -211,6 +232,268 @@ describe('API release through Versimo', () => {
     const t = setup();
     await next(t.deps, 'patch');
     assert.equal(t.rec().next, '1.0.1');
+  });
+});
+
+describe('a second deploy of the same commit', () => {
+  const sha = '7bb65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b';
+
+  it('sees that current was built from the commit, so no second release is made', async () => {
+    const t = setup();
+    assert.equal(await builtFrom(t.deps, sha), false, 'the first deploy has nothing to skip');
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(t.rec().current, '1.0.1');
+    assert.equal(await builtFrom(t.deps, sha), true, 'the second run for this merge ends here');
+    assert.equal(t.rec().last, '1.0.0', 'last still holds the code from before the merge');
+  });
+
+  it('releases another commit, and a commit that differs late in the id', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(await builtFrom(t.deps, '8cc65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b'), false);
+    assert.equal(await builtFrom(t.deps, '7bb65c0f1d2fFFFFFFFFFFFFFFFFFFFFFFFFFFFF'), false);
+  });
+
+  it('is not fooled by a next that holds the commit but was never promoted', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    assert.equal(await builtFrom(t.deps, sha), false, 'current is still the old version');
+  });
+
+  it('fails when the record was promoted but the old version still serves', async () => {
+    const t = setup({ promoteFails: 'after' });
+    t.deps.versimo.rollback = async () => {
+      throw new Error('Versimo is down');
+    };
+    await next(t.deps, 'patch', sha);
+    await assert.rejects(promote(t.deps), /Versimo is down/);
+    assert.equal(t.rec().current, '1.0.1');
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    await assert.rejects(builtFrom(t.deps, sha), /cf-v1\.0\.1.*serves cf-untagged at 100%.*npx versimo rollback api/);
+  });
+
+  it('fails when current only has a share of the traffic', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 10);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.0\.1 at 90%, cf-v1\.1\.0 at 10%/);
+      assert.match(error.message, /next v1\.1\.0 is rolling out.*release -- promote.*release -- rollback/);
+      assert.doesNotMatch(error.message, /versimo rollback api/);
+      return true;
+    });
+  });
+
+  it('asks for a patch, not a rollback, when a change outside the script went live', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    t.secretPut();
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-secret at 100%.*outside this script.*release -- next patch.*Do not roll back/);
+      assert.doesNotMatch(error.message, /versimo rollback api/);
+      return true;
+    });
+    // The way out it names: the patch goes live and the record matches what serves.
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(await builtFrom(t.deps, sha), true);
+  });
+
+  it('sets the rollout to 0 before a patch when a secret changed during a rollout', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 10);
+    t.secretPut();
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /during the rollout of next v1\.1\.0.*versimo rollout api 0.*release -- next patch.*Do not roll back/);
+      assert.doesNotMatch(error.message, /release -- (promote|rollback)|versimo rollback api/);
+      return true;
+    });
+    // The way out it names: with no rollout on the record the patch is accepted and goes live.
+    await t.deps.versimo.rollout('api', 0);
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    assert.equal(await builtFrom(t.deps, sha), true);
+    assert.deepEqual(t.forced, []);
+  });
+
+  it('asks to finish or undo by hand when a next with no rollout stayed live', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    const run = t.deps.run;
+    t.deps.run = (cmd, args) => {
+      if (args.includes('cf-v1.0.1@100%')) throw new Error('Cloudflare is down');
+      return run(cmd, args);
+    };
+    t.deps.healthy = async () => false;
+    await assert.rejects(promote(t.deps), /Cloudflare is down/);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.1\.0 at 100%.*next v1\.1\.0 is live.*release -- promote.*wrangler rollback cf-v1\.0\.1 --name versimo-api.*Do not run npx versimo rollback api/);
+      return true;
+    });
+    assert.deepEqual([t.rec().current, t.rec().next, t.rec().rollout], ['1.0.1', '1.1.0', 0]);
+  });
+
+  it('does not take a tagged upload for a change outside the script', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.0.2');
+    await next(t.deps, '1.0.3');
+    t.deps.run('npx', ['wrangler', 'versions', 'deploy', 'cf-v1.0.2@100%', '--message', 'by hand', '--yes']);
+    await assert.rejects(builtFrom(t.deps, sha), (error: Error) => {
+      assert.match(error.message, /serves cf-v1\.0\.2 at 100%.*npx versimo rollback api/);
+      assert.doesNotMatch(error.message, /outside this script/);
+      return true;
+    });
+  });
+
+  it('refuses a commit id that is not a full hash', async () => {
+    const t = setup();
+    await assert.rejects(builtFrom(t.deps, 'main'), /full commit id/);
+    await assert.rejects(builtFrom(t.deps, ''), /full commit id/);
+  });
+});
+
+// The workflow runs the script itself and reads what built prints.
+describe('the release script', () => {
+  const sha = '7bb65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b';
+
+  it('records the commit on next, then answers built with yes, no or an error', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-cli-'));
+    const state = join(dir, 'state.json');
+    // A fake npx in place of Wrangler: it keeps the uploaded version and the live version in a file.
+    writeFileSync(
+      join(dir, 'npx'),
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(3);
+const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
+const flag = (name) => args[args.indexOf(name) + 1];
+if (args[1] === 'upload') {
+  s.version = { id: 'cf-next', annotations: { 'workers/tag': flag('--tag'), 'workers/message': flag('--message') } };
+  fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
+} else if (args[1] === 'list') console.log(JSON.stringify([s.version]));
+else console.log(JSON.stringify({ versions: [{ version_id: s.live, percentage: 100 }] }));
+`,
+    );
+    chmodSync(join(dir, 'npx'), 0o755);
+    const set = (live: string) => writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), live }));
+    writeFileSync(state, JSON.stringify({ live: 'cf-old' }));
+
+    const record = { module: 'api', last: null, current: '1.0.0', next: null as string | null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z' };
+    const server = createServer((req, res) => {
+      if (req.url === '/api/deploy/modules/api/draft') record.next = '1.0.1';
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ module: record, modules: [record] }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    t.after(() => {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const script = fileURLToPath(new URL('../scripts/release.ts', import.meta.url));
+    const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, VERSIMO_DEPLOY_KEY: 'vdk_test', VERSIMO_BASE: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+    const release = (...args: string[]) =>
+      new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
+        execFile(process.execPath, ['--import', 'tsx', script, ...args], { env, timeout: 30_000 }, (error, stdout, stderr) => done({ code: error ? 1 : 0, stdout, stderr }));
+      });
+
+    assert.equal((await release('next', 'patch', '--commit', sha)).code, 0);
+    // What a saved promote leaves in the record.
+    Object.assign(record, { last: '1.0.0', current: '1.0.1', next: null });
+
+    set('cf-next');
+    assert.deepEqual(await release('built', sha), { code: 0, stdout: 'yes\n', stderr: '' });
+    assert.deepEqual(await release('built', '8cc65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b'), { code: 0, stdout: 'no\n', stderr: '' });
+
+    set('cf-old');
+    const mismatch = await release('built', sha);
+    assert.deepEqual([mismatch.code, mismatch.stdout], [1, '']);
+    assert.match(mismatch.stderr, /serves cf-old at 100%/);
+  });
+});
+
+describe('read only Wrangler calls on a network error', () => {
+  it('tries the status read again and then reports it', async () => {
+    const t = setup({ networkFailures: 2 });
+    await status(t.deps);
+    assert.equal(t.calls.filter((c) => c === 'deployments status').length, 3);
+    assert.deepEqual(t.waits, [5000, 10000]);
+    assert.ok(t.lines.some((l) => /cloudflare: cf-untagged at 100%/.test(l)));
+  });
+
+  it('tries the versions list again, so a promote still finds next', async () => {
+    const t = setup({ networkFailures: 1, networkFailsOn: 'versions list' });
+    await next(t.deps, '1.1.0');
+    await promote(t.deps);
+    assert.equal(t.rec().current, '1.1.0');
+    assert.equal(t.waits.length, 1);
+  });
+
+  it('gives up after four tries with the original error', async () => {
+    const t = setup({ networkFailures: 9 });
+    await assert.rejects(status(t.deps), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'deployments status').length, 4);
+  });
+
+  it('does not try again after another failure', async () => {
+    const t = setup();
+    const run = t.deps.run;
+    let n = 0;
+    t.deps.run = (cmd, args) => {
+      if (args.includes('status')) {
+        n++;
+        throw new CommandError('npx wrangler failed', 'Authentication error [code: 10000]');
+      }
+      return run(cmd, args);
+    };
+    await assert.rejects(status(t.deps));
+    assert.equal(n, 1);
+  });
+
+  it('never tries an upload or a deploy again', async () => {
+    const t = setup();
+    const run = t.deps.run;
+    const seen: string[] = [];
+    t.deps.run = (cmd, args) => {
+      const a = args.slice(1, 3).join(' ');
+      if (a === 'versions upload') {
+        seen.push(a);
+        throw new CommandError('npx wrangler failed', 'TypeError: fetch failed');
+      }
+      return run(cmd, args);
+    };
+    await assert.rejects(next(t.deps, '1.1.0'));
+    assert.deepEqual(seen, ['versions upload']);
+    assert.equal(t.rec().next, null, 'the record is not changed when the upload failed');
+  });
+
+  it('runs versions deploy once', async () => {
+    const t = setup({ networkFailures: 9, networkFailsOn: 'versions deploy' });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(rollout(t.deps, 25), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'versions deploy').length, 1);
+    assert.deepEqual(t.waits, []);
+  });
+
+  it('runs a forced rollback once', async () => {
+    const t = setup({ secretChangedFor: ['cf-untagged'], networkFailures: 9, networkFailsOn: 'rollback cf-untagged' });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    await assert.rejects(rollback(t.deps), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'rollback cf-untagged').length, 1);
+    assert.deepEqual(t.waits, []);
   });
 });
 

@@ -125,13 +125,21 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.op.outputs.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           VERSIMO_DEPLOY_KEY: ${{ steps.op.outputs.VERSIMO_DEPLOY_KEY }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           npm run release -- status
           [ "$DRY_RUN" = true ] && exit 0
           case "$ACTION" in
             deploy)
-              npm run release -- next patch
-              npm run release -- promote
+              # The CI run can report twice for one merge. Current already built from this commit
+              # means a second release would make last hold the same code (LV-4150).
+              built=$(npm run --silent release -- built "$COMMIT")
+              if [ "$built" = yes ]; then
+                echo "current was already built from $COMMIT, nothing to release."
+              else
+                npm run release -- next patch --commit "$COMMIT"
+                npm run release -- promote
+              fi
               ;;
             rollback) npm run release -- rollback ;;
           esac
