@@ -183,15 +183,25 @@ export async function next(deps: ReleaseDeps, requested: string, commit?: string
 }
 
 /**
- * True when current was uploaded from this commit. A second Deploy API run for the same merge
- * then ends with no release, so last keeps the code from before it (LV-4150).
+ * True when current was uploaded from this commit and serves all traffic. A second Deploy API run
+ * for the same merge then ends with no release, so last keeps the code from before it (LV-4150).
+ *
+ * The record alone does not say what is live: a promote can be saved while traffic goes back
+ * (LV-4157). That mismatch throws, so the run does not end green with the old code serving.
  */
 export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<boolean> {
   if (!/^[0-9a-f]{12,64}$/i.test(commit)) throw new Error('built needs a full commit id.');
   const r = await record(deps);
   const list = JSON.parse(wranglerRead(deps, ['versions', 'list', '--json'])) as CfVersion[];
-  const message = list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.current)).at(-1)?.annotations?.['workers/message'];
-  return !!message && message.includes(commitNote(commit));
+  const current = list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.current)).at(-1);
+  if (!current?.annotations?.['workers/message']?.includes(commitNote(commit))) return false;
+  const live = liveSplit(deps);
+  if (live.some((v) => v.version_id === current.id && v.percentage === 100)) return true;
+  const serving = live.map((v) => `${v.version_id} at ${v.percentage}%`).join(', ') || 'nothing';
+  throw new Error(
+    `The record says current v${r.current} (${current.id}) was built from this commit, but Cloudflare serves ${serving}. ` +
+      'If a promote failed and the record was not corrected, run npx versimo rollback api, then run the deploy again.',
+  );
 }
 
 export async function rollout(deps: ReleaseDeps, share: number) {
