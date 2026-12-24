@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
@@ -250,10 +257,91 @@ describe('a second deploy of the same commit', () => {
     assert.equal(await builtFrom(t.deps, sha), false, 'current is still the old version');
   });
 
+  it('fails when the record was promoted but the old version still serves', async () => {
+    const t = setup({ promoteFails: 'after' });
+    t.deps.versimo.rollback = async () => {
+      throw new Error('Versimo is down');
+    };
+    await next(t.deps, 'patch', sha);
+    await assert.rejects(promote(t.deps), /Versimo is down/);
+    assert.equal(t.rec().current, '1.0.1');
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    await assert.rejects(builtFrom(t.deps, sha), /cf-v1\.0\.1.*serves cf-untagged at 100%.*npx versimo rollback api/);
+  });
+
+  it('fails when current only has a share of the traffic', async () => {
+    const t = setup();
+    await next(t.deps, 'patch', sha);
+    await promote(t.deps);
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 10);
+    await assert.rejects(builtFrom(t.deps, sha), /serves cf-v1\.0\.1 at 90%, cf-v1\.1\.0 at 10%/);
+  });
+
   it('refuses a commit id that is not a full hash', async () => {
     const t = setup();
     await assert.rejects(builtFrom(t.deps, 'main'), /full commit id/);
     await assert.rejects(builtFrom(t.deps, ''), /full commit id/);
+  });
+});
+
+// The workflow runs the script itself and reads what built prints.
+describe('the release script', () => {
+  const sha = '7bb65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b';
+
+  it('records the commit on next, then answers built with yes, no or an error', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-cli-'));
+    const state = join(dir, 'state.json');
+    // A fake npx in place of Wrangler: it keeps the uploaded version and the live version in a file.
+    writeFileSync(
+      join(dir, 'npx'),
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(3);
+const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
+const flag = (name) => args[args.indexOf(name) + 1];
+if (args[1] === 'upload') {
+  s.version = { id: 'cf-next', annotations: { 'workers/tag': flag('--tag'), 'workers/message': flag('--message') } };
+  fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
+} else if (args[1] === 'list') console.log(JSON.stringify([s.version]));
+else console.log(JSON.stringify({ versions: [{ version_id: s.live, percentage: 100 }] }));
+`,
+    );
+    chmodSync(join(dir, 'npx'), 0o755);
+    const set = (live: string) => writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), live }));
+    writeFileSync(state, JSON.stringify({ live: 'cf-old' }));
+
+    const record = { module: 'api', last: null, current: '1.0.0', next: null as string | null, rollout: 0, healthy: true, updatedAt: '2026-11-30T00:00:00Z' };
+    const server = createServer((req, res) => {
+      if (req.url === '/api/deploy/modules/api/draft') record.next = '1.0.1';
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ module: record, modules: [record] }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    t.after(() => {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const script = fileURLToPath(new URL('../scripts/release.ts', import.meta.url));
+    const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, VERSIMO_DEPLOY_KEY: 'vdk_test', VERSIMO_BASE: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+    const release = (...args: string[]) =>
+      new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
+        execFile(process.execPath, ['--import', 'tsx', script, ...args], { env, timeout: 30_000 }, (error, stdout, stderr) => done({ code: error ? 1 : 0, stdout, stderr }));
+      });
+
+    assert.equal((await release('next', 'patch', '--commit', sha)).code, 0);
+    // What a saved promote leaves in the record.
+    Object.assign(record, { last: '1.0.0', current: '1.0.1', next: null });
+
+    set('cf-next');
+    assert.deepEqual(await release('built', sha), { code: 0, stdout: 'yes\n', stderr: '' });
+    assert.deepEqual(await release('built', '8cc65c0f1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b'), { code: 0, stdout: 'no\n', stderr: '' });
+
+    set('cf-old');
+    const mismatch = await release('built', sha);
+    assert.deepEqual([mismatch.code, mismatch.stdout], [1, '']);
+    assert.match(mismatch.stderr, /serves cf-old at 100%/);
   });
 });
 
@@ -310,6 +398,23 @@ describe('read only Wrangler calls on a network error', () => {
     await assert.rejects(next(t.deps, '1.1.0'));
     assert.deepEqual(seen, ['versions upload']);
     assert.equal(t.rec().next, null, 'the record is not changed when the upload failed');
+  });
+
+  it('runs versions deploy once', async () => {
+    const t = setup({ networkFailures: 9, networkFailsOn: 'versions deploy' });
+    await next(t.deps, '1.1.0');
+    await assert.rejects(rollout(t.deps, 25), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'versions deploy').length, 1);
+    assert.deepEqual(t.waits, []);
+  });
+
+  it('runs a forced rollback once', async () => {
+    const t = setup({ secretChangedFor: ['cf-untagged'], networkFailures: 9, networkFailsOn: 'rollback cf-untagged' });
+    await next(t.deps, '1.1.0');
+    await rollout(t.deps, 25);
+    await assert.rejects(rollback(t.deps), (error: unknown) => error instanceof CommandError && /fetch failed/.test(error.output));
+    assert.equal(t.calls.filter((c) => c === 'rollback cf-untagged').length, 1);
+    assert.deepEqual(t.waits, []);
   });
 });
 
