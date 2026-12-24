@@ -62,6 +62,10 @@ interface CfVersion {
   annotations?: Record<string, string>;
 }
 
+/** The commit goes into the upload message, so a later run can tell which commit a version holds. */
+const COMMIT_LENGTH = 12;
+const commitNote = (commit: string) => `commit ${commit.slice(0, COMMIT_LENGTH)}`;
+
 const tagOf = (version: string) => `v${version}`;
 
 function wrangler(deps: ReleaseDeps, args: string[]): string {
@@ -165,7 +169,7 @@ export function nextPatch(r: Pick<DeployModule, 'current' | 'next'>): string {
   return pre ? `${major}.${minor}.${patch}` : `${major}.${minor}.${Number(patch) + 1}`;
 }
 
-export async function next(deps: ReleaseDeps, requested: string) {
+export async function next(deps: ReleaseDeps, requested: string, commit?: string) {
   const r = await record(deps);
   const version = requested === 'patch' ? nextPatch(r) : requested;
   if (!isSemver(version) || compareSemver(version, r.current) <= 0) {
@@ -173,9 +177,21 @@ export async function next(deps: ReleaseDeps, requested: string) {
   }
   if (r.next && r.rollout > 0) throw new Error(`next v${r.next} has ${r.rollout}% of traffic. Promote it or roll it back first.`);
   // Upload first: a version with no traffic changes nothing, and Versimo only records next once it exists.
-  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}`]);
+  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}${commit ? ` (${commitNote(commit)})` : ''}`]);
   await deps.versimo.draft(MODULE, version);
   deps.log(`next v${version} uploaded with no traffic. Run rollout to give it a share.`);
+}
+
+/**
+ * True when current was uploaded from this commit. A second Deploy API run for the same merge
+ * then ends with no release, so last keeps the code from before it (LV-4150).
+ */
+export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<boolean> {
+  if (!/^[0-9a-f]{12,64}$/i.test(commit)) throw new Error('built needs a full commit id.');
+  const r = await record(deps);
+  const list = JSON.parse(wranglerRead(deps, ['versions', 'list', '--json'])) as CfVersion[];
+  const message = list.filter((v) => v.annotations?.['workers/tag'] === tagOf(r.current)).at(-1)?.annotations?.['workers/message'];
+  return !!message && message.includes(commitNote(commit));
 }
 
 export async function rollout(deps: ReleaseDeps, share: number) {
@@ -266,13 +282,15 @@ async function main(argv: string[]) {
     log: (line) => console.log(line),
   };
   deps.pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  const [command, arg] = argv;
+  const [command, arg, flag, flagValue] = argv;
   if (command === 'status') return status(deps);
-  if (command === 'next' && arg) return next(deps, arg);
+  // Prints yes or no and nothing else, so a workflow can read it.
+  if (command === 'built' && arg) return console.log((await builtFrom({ ...deps, log: (line) => console.error(line) }, arg)) ? 'yes' : 'no');
+  if (command === 'next' && arg) return next(deps, arg, flag === '--commit' ? flagValue : undefined);
   if (command === 'rollout' && arg) return rollout(deps, Number(arg));
   if (command === 'promote') return promote(deps);
   if (command === 'rollback') return rollback(deps);
-  throw new Error('Use: status | next <version> | rollout <1-99> | promote | rollback');
+  throw new Error('Use: status | built <commit> | next <version> [--commit <commit>] | rollout <1-99> | promote | rollback');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
