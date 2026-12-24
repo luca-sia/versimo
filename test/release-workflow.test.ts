@@ -69,3 +69,18 @@ test('the Python README has no relative links', () => {
 test('the npm job holds npm to major 11', () => {
   assert.match(job('npm'), /npm install -g npm@11\n/);
 });
+
+test('the main README installs Python and Kotlin from the published packages', () => {
+  const readme = read('README.md');
+  assert.match(readme, /\| `pip install versimo` \|/);
+  assert.match(readme, /`dev\.versimo:versimo` from GitHub Packages, which needs a GitHub token/);
+  assert.doesNotMatch(readme, /git\+https|publishToMavenLocal/);
+});
+
+// GitHub Packages refuses a download without a token, even for a public repository.
+test('the Kotlin README shows how to install from GitHub Packages with a token', () => {
+  const install = read('packages/kotlin/README.md').match(/## Install\n([\s\S]*?)\n## /)?.[1] ?? '';
+  for (const value of ['https://maven.pkg.github.com/luca-sia/versimo', 'read:packages', 'credentials', 'implementation("dev.versimo:versimo:']) {
+    assert.ok(install.includes(value), value);
+  }
+});
