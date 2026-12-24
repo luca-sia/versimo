@@ -164,7 +164,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 ## Free AI credits
 
-Off unless the Worker has both the Workers AI binding `AI` and the var `AI_CREDITS_DAILY_NEURONS` (see `wrangler.jsonc`). Migration `0013_ai_credits.sql` must run first. No key is needed.
+On when the Worker has both the Workers AI binding `AI` and the var `AI_CREDITS_DAILY_NEURONS` (see `wrangler.jsonc`). Migration `0013_ai_credits.sql` must run first. No key is needed.
 
 - Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on a basic model (GLM 4.7 Flash on Cloudflare Workers AI), not on Claude. Cloudflare does not train on the prompts or keep them.
 - A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. No code is sent to the free model for a project that has not asked. A saved own key always wins.
@@ -195,7 +195,7 @@ Customer keys (PostHog and Anthropic) are sealed with AES-GCM before they reach 
 The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`, `OKMS_URL` (`https://<region>.okms.ovh.net/api/<okmsId>`) and `OKMS_KEY_ID` (an AES service key with wrapKey and unwrapKey, protection level HSM, not the SOFTWARE default). `v1` values keep opening after the switch, and a value is sealed as `v2` the next time it is saved. If the KMS refuses or takes longer than 3 seconds, the key reads as unreadable and the app asks for it again, it never falls back to another key.
 
 1. Upload the client certificate: `npx wrangler mtls-certificate upload --cert kms.pem --key kms.key --name versimo-okms`.
-2. Uncomment the block at the end of `wrangler.jsonc` with the certificate id and key id (add a comma after the `observability` line, and put the two vars in `vars`), merge, and let the deploy take it through next and promote.
+2. Uncomment the block at the end of `wrangler.jsonc` with the certificate id and key id (add a comma after the `ai` line, and put the two vars in `vars`), merge, and let the deploy take it through next and promote.
 3. Save a key in the app and check the stored value starts with `v2.`.
 
 ## Data
