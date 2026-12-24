@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import type { RegistryRecord } from '../../src/index.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
@@ -111,7 +112,10 @@ describe('the account-data address', () => {
   it('exports everything held for the person and nothing of anyone else', async () => {
     const { idp, store, app } = setUp();
     const mine = await person(store, 'test-user', 'Test User');
-    await person(store, 'someone-else', 'Someone Else');
+    const other = await person(store, 'someone-else', 'Someone Else');
+    const plan = (name: string): RegistryRecord => ({ format: 1, registry: 'plan-free', updatedAt: '2026-12-10T09:00:00Z', routes: [], holders: [{ holder: name, module: name }] });
+    await store.setPlanRecord(mine.project.id, 'free', plan('checkout'));
+    await store.setPlanRecord(other.project.id, 'free', plan('not-yours'));
     const res = await post(app, await idp.accountDataToken('export'));
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -124,8 +128,9 @@ describe('the account-data address', () => {
     assert.equal(data.projects[0].id, mine.project.id);
     assert.equal(data.projects[0].modules[0].module, 'checkout');
     assert.equal(data.projects[0].history[0].action, 'create');
+    assert.deepEqual(data.projects[0].planRecords, [{ plan: 'free', record: plan('checkout') }]);
     const text = JSON.stringify(answer);
-    assert.ok(!text.includes('Someone Else') && !text.includes('someone-else'));
+    assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours'));
   });
 
   it('leaves out every key and sealed secret', async () => {

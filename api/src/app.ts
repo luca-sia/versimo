@@ -567,6 +567,9 @@ export function createApp(deps: Deps) {
         },
         modules: await store.listModules(p.id),
         registry: await store.getRegistry(p.id),
+        planRecords: await Promise.all(
+          (await store.listPlanRecords(p.id)).map(async (plan) => ({ plan, record: await store.getPlanRecord(p.id, plan) })),
+        ),
         history: await store.listHistory(p.id, EXPORT_HISTORY_MAX),
         archiveRequests: await store.listArchiveRequests(p.id, EXPORT_HISTORY_MAX),
       });
@@ -1402,6 +1405,8 @@ export function createApp(deps: Deps) {
       const entry: AuditEntry = { module: name, at: record.updatedAt, action: 'create', from: null, to: record.current, by };
       if (await store.createModule(projectId, fromRecord(record), entry, actor)) imported.push(name);
     }
+    // A module of a plan record's name wins over the record, so the cached copy must go.
+    await purgeRecords(projectId, imported);
     return imported;
   }
 

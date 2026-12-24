@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { describe, it } from 'node:test';
 
-import { createApp } from '../src/app.js';
+import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { recordCacheUrl } from '../src/records-edge.js';
+import { sign } from '../src/session.js';
+import { fakeIdp, ISSUER } from './idp.js';
 import { DEPLOY_KEY, ORIGIN, READ_KEY, updatesApp } from './updates-helpers.js';
 
 const free = {
@@ -92,7 +94,8 @@ describe('plan records', () => {
     assert.deepEqual((await (await deploy('GET', '/plans/free')).json()).record, free);
   });
 
-  it('purges the edge copy on a save, so a changed plan shows at once', async () => {
+  /** A signed in owner of a project with both keys, on an app whose record cache notes what it drops. */
+  async function cached() {
     const entries = new Map<string, Response>();
     const deletes: string[] = [];
     const cache = {
@@ -107,25 +110,73 @@ describe('plan records', () => {
         return entries.delete(r.url);
       },
     };
+    const idp = fakeIdp('test-user', 'Test User');
     const store = new MemoryStore();
-    const project = await store.createProject('owner-1', 'Shop');
-    await store.setKey('owner-1', project.id, 'read', hex(READ_KEY));
-    await store.setKey('owner-1', project.id, 'deploy', hex(DEPLOY_KEY));
-    const app = createApp({
-      store,
-      config: { issuer: 'https://idp.test', clientId: 'versimo', clientSecret: 'x', sessionSecret: 's'.repeat(40), appOrigin: ORIGIN },
-      records: { cache },
-    });
+    const user = await store.upsertUser({ issuer: ISSUER, subject: 'test-user', email: 't@example.com', name: 'Test User' });
+    const project = await store.createProject(user.id, 'Shop');
+    await store.setKey(user.id, project.id, 'read', hex(READ_KEY));
+    await store.setKey(user.id, project.id, 'deploy', hex(DEPLOY_KEY));
+    const config: Config = {
+      issuer: ISSUER,
+      clientId: 'versimo',
+      clientSecret: 'x',
+      sessionSecret: 's'.repeat(40),
+      appOrigin: ORIGIN,
+      github: { appId: '1', slug: 'versimo', privateKey: 'unused', webhookSecret: 'hook-secret', clientId: 'gh', clientSecret: 'gh-secret' },
+    };
+    const app = createApp({ store, config, fetch: idp.fetch, records: { cache } });
     const put = (body: unknown) =>
       app(new Request(`${ORIGIN}/api/deploy/plans/free`, { method: 'PUT', headers: { authorization: `Bearer ${DEPLOY_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
     const read = () => app(new Request(`${ORIGIN}/api/records/${READ_KEY}/plan-free.json`));
+    const planUrl = recordCacheUrl(ORIGIN, project.id, 'plan-free');
+    return { app, idp, store, user, project, config, put, read, deletes, planUrl };
+  }
+
+  it('purges the edge copy when the project is deleted', async () => {
+    const { app, user, project, config, put, read, deletes, planUrl } = await cached();
+    await put(free);
+    await read();
+    deletes.length = 0;
+    const token = await sign({ uid: user.id, name: 'Test User', email: 't@example.com' }, config.sessionSecret, 3600);
+    const res = await app(new Request(`${ORIGIN}/api/projects/${project.id}`, { method: 'DELETE', headers: { cookie: `versimo_session=${token}`, origin: ORIGIN } }));
+    assert.equal(res.status, 204);
+    assert.deepEqual(deletes, [planUrl]);
+  });
+
+  it('purges the edge copy when the account is erased', async () => {
+    const { app, idp, put, read, deletes, planUrl } = await cached();
+    await put(free);
+    await read();
+    deletes.length = 0;
+    const body = new URLSearchParams({ account_data_token: await idp.accountDataToken('erase') }).toString();
+    const res = await app(new Request(`${ORIGIN}/api/auth/account-data`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body }));
+    assert.deepEqual(await res.json(), { status: 'erased' });
+    assert.deepEqual(deletes, [planUrl]);
+  });
+
+  it('purges the cached plan when a GitHub tag creates a module of its name', async () => {
+    const { app, store, user, project, put, read, deletes, planUrl } = await cached();
+    await store.setGithub(user.id, project.id, { installationId: 5, repo: 'acme/shop' });
+    await put(free);
+    assert.deepEqual(await (await read()).json(), free);
+    deletes.length = 0;
+    const raw = JSON.stringify({ ref_type: 'tag', ref: 'plan-free/v1.0.0', installation: { id: 5 }, repository: { full_name: 'acme/shop' } });
+    const signature = `sha256=${createHmac('sha256', 'hook-secret').update(raw).digest('hex')}`;
+    const res = await app(new Request(`${ORIGIN}/api/github/webhook`, { method: 'POST', headers: { 'x-github-event': 'create', 'x-hub-signature-256': signature }, body: raw }));
+    assert.equal((await res.json()).projects, 1);
+    assert.deepEqual(deletes, [planUrl]);
+    assert.equal((await (await read()).json()).module, 'plan-free');
+  });
+
+  it('purges the edge copy on a save, so a changed plan shows at once', async () => {
+    const { put, read, deletes, planUrl } = await cached();
     assert.equal((await put(free)).status, 200);
     assert.equal((await read()).headers.get('x-versimo-edge'), 'miss');
     assert.equal((await read()).headers.get('x-versimo-edge'), 'hit');
     const next = { ...free, updatedAt: '2026-12-11T00:00:00Z' };
     deletes.length = 0;
     assert.equal((await put(next)).status, 200);
-    assert.deepEqual(deletes, [recordCacheUrl(ORIGIN, project.id, 'plan-free')]);
+    assert.deepEqual(deletes, [planUrl]);
     const after = await read();
     assert.equal(after.headers.get('x-versimo-edge'), 'miss');
     assert.equal((await after.json()).updatedAt, next.updatedAt);

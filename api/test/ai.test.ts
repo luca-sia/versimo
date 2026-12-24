@@ -7,6 +7,7 @@ import { createApp, type Config } from '../src/app.js';
 import { openRouter, workersAi } from '../src/free-ai.js';
 import { check, restBinding } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
+import type { PlanLimitsOf } from '../src/plan-limits.js';
 import { sign } from '../src/session.js';
 
 const ORIGIN = 'https://versimo.test';
@@ -105,14 +106,14 @@ function fakes(over: Partial<Fake> = {}) {
   return { fetch: f, state: s };
 }
 
-async function setup(over: Partial<Fake> = {}, extra: Partial<Config> = {}) {
+async function setup(over: Partial<Fake> = {}, extra: Partial<Config> = {}, planLimits?: PlanLimitsOf) {
   const fake = fakes(over);
   const store = new MemoryStore();
   const user = await store.upsertUser({ issuer: config.issuer, subject: 'catalin', email: 'c@example.com', name: 'Catalin' });
   const project = await store.createProject(user.id, 'Shop');
   const token = await sign({ uid: user.id, name: 'Catalin', email: 'c@example.com' }, config.sessionSecret, 3600);
   const pending: Promise<unknown>[] = [];
-  const app = createApp({ store, config: { ...config, ...extra }, fetch: fake.fetch, waitUntil: (p) => pending.push(p) });
+  const app = createApp({ store, config: { ...config, ...extra }, fetch: fake.fetch, waitUntil: (p) => pending.push(p), planLimits });
   const call = (method: string, path: string, body?: unknown) =>
     app(
       new Request(ORIGIN + path, {
@@ -395,8 +396,8 @@ describe('free AI credits', () => {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12));
   };
 
-  async function ready(extra?: Partial<Config>, over: Partial<Fake> = {}, ai = freeAi()) {
-    const ctx = await setup(over, extra ?? ai.aiCredits());
+  async function ready(extra?: Partial<Config>, over: Partial<Fake> = {}, ai = freeAi(), planLimits?: PlanLimitsOf) {
+    const ctx = await setup(over, extra ?? ai.aiCredits(), planLimits);
     await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
     const path = `/api/projects/${ctx.project.id}/ai`;
     const optIn = await ctx.call('PUT', path, { quality: 'fast' });
@@ -504,6 +505,18 @@ describe('free AI credits', () => {
     } finally {
       mock.timers.reset();
     }
+  });
+
+  it("holds the monthly credits to the person's plan: under, at and over", async () => {
+    const { review, ai, used, call, path } = await ready(undefined, {}, freeAi(), async () => ({ projects: 1, aiCreditsPerMonth: 2 }));
+    const credits = async () => (await (await call('GET', path)).json()).credits;
+    await review();
+    assert.deepEqual(await credits(), { monthly: 2, used: 1, left: 1 });
+    await review('synchronize');
+    assert.deepEqual(await credits(), { monthly: 2, used: 2, left: 0 });
+    await review('reopened');
+    assert.equal(ai.calls.length, 2);
+    assert.equal(await used(), 2);
   });
 
   it('stops at the daily cap and says so', async () => {
