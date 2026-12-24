@@ -4,6 +4,8 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- The GitHub app is named Versimo App (`github.com/apps/versimo-app`). It is registered with one press: a script saves its keys in the password vault, and the Deploy API workflow's `github-app` action gives them to the API in a new version. See [docs/github-app.md](docs/github-app.md#registering-the-app)
+
 ## 0.6.0
 
 - Free plan limits: with the Worker var `PLAN_LIMITS` set to `on`, a person may own one project (a second `POST /api/projects` answers 403 in plain English) and gets 100 free AI credits a month, read from the plan limits. Off by default. Until plans are stored per person, everyone is on the free plan. See [api/README.md](api/README.md#plan-limits)

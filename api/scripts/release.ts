@@ -6,6 +6,7 @@
  *   npm run release -- status
  *   npm run release -- next 1.1.0       upload v1.1.0, 0% of traffic
  *   npm run release -- next patch       the same, one patch above current
+ *                      --secrets-file f adds the Worker secrets in f (JSON) to that version only
  *   npm run release -- rollout 10       10% of requests on next
  *   npm run release -- promote          next to 100%, checked, or back to current
  *   npm run release -- rollback         next off, or current back to last, checked
@@ -21,6 +22,7 @@
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { compareSemver, createDeployClient, isSemver, type DeployClient, type DeployModule } from '../../src/index.js';
 
@@ -169,7 +171,7 @@ export function nextPatch(r: Pick<DeployModule, 'current' | 'next'>): string {
   return pre ? `${major}.${minor}.${patch}` : `${major}.${minor}.${Number(patch) + 1}`;
 }
 
-export async function next(deps: ReleaseDeps, requested: string, commit?: string) {
+export async function next(deps: ReleaseDeps, requested: string, commit?: string, secretsFile?: string) {
   const r = await record(deps);
   const version = requested === 'patch' ? nextPatch(r) : requested;
   if (!isSemver(version) || compareSemver(version, r.current) <= 0) {
@@ -177,7 +179,7 @@ export async function next(deps: ReleaseDeps, requested: string, commit?: string
   }
   if (r.next && r.rollout > 0) throw new Error(`next v${r.next} has ${r.rollout}% of traffic. Promote it or roll it back first.`);
   // Upload first: a version with no traffic changes nothing, and Versimo only records next once it exists.
-  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}${commit ? ` (${commitNote(commit)})` : ''}`]);
+  wrangler(deps, ['versions', 'upload', '--tag', tagOf(version), '--message', `versimo-api ${tagOf(version)}${commit ? ` (${commitNote(commit)})` : ''}`, ...(secretsFile ? ['--secrets-file', secretsFile] : [])]);
   await deps.versimo.draft(MODULE, version);
   deps.log(`next v${version} uploaded with no traffic. Run rollout to give it a share.`);
 }
@@ -320,15 +322,18 @@ async function main(argv: string[]) {
     log: (line) => console.log(line),
   };
   deps.pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  const [command, arg, flag, flagValue] = argv;
+  const [command, arg] = argv;
   if (command === 'status') return status(deps);
   // Prints yes or no and nothing else, so a workflow can read it.
   if (command === 'built' && arg) return console.log((await builtFrom({ ...deps, log: (line) => console.error(line) }, arg)) ? 'yes' : 'no');
-  if (command === 'next' && arg) return next(deps, arg, flag === '--commit' ? flagValue : undefined);
+  if (command === 'next' && arg) {
+    const { values } = parseArgs({ args: argv.slice(2), options: { commit: { type: 'string' }, 'secrets-file': { type: 'string' } } });
+    return next(deps, arg, values.commit, values['secrets-file']);
+  }
   if (command === 'rollout' && arg) return rollout(deps, Number(arg));
   if (command === 'promote') return promote(deps);
   if (command === 'rollback') return rollback(deps);
-  throw new Error('Use: status | built <commit> | next <version> [--commit <commit>] | rollout <1-99> | promote | rollback');
+  throw new Error('Use: status | built <commit> | next <version> [--commit <commit>] [--secrets-file <file>] | rollout <1-99> | promote | rollback');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

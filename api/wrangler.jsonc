@@ -27,7 +27,7 @@
     "ISSUER": "https://lucasia.ai/api/auth",
     "CLIENT_ID": "BHZunKpXwayhbXJZXtAuNCEoUjBtizQF",
     "APP_ORIGIN": "https://versimo.dev",
-    "GITHUB_APP_SLUG": "versimo",
+    "GITHUB_APP_SLUG": "versimo-app",
     "AI_CREDITS_DAILY_NEURONS": "8000"
   },
   "hyperdrive": [

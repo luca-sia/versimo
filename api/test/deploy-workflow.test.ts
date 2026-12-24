@@ -79,6 +79,28 @@ describe('deploy-api.yml Release step', () => {
     assert.match(release, /if \[ "\$built" = yes \]; then[\s\S]*else[\s\S]*release -- next patch --commit "\$COMMIT"[\s\S]*release -- promote[\s\S]*fi/);
   });
 
+  it('adds the GitHub app keys only by hand, to a new version of the same code', () => {
+    const read = workflow.slice(workflow.indexOf('- name: Read the GitHub app keys'), workflow.indexOf('- name: Release'));
+    assert.match(read, /if: env\.ACTION == 'github-app' && env\.DRY_RUN == 'false'/);
+    const branch = release.slice(release.indexOf('github-app)'));
+    const at = ['built "$COMMIT"', "trap 'rm -f \"$keys\"' EXIT", 'umask 077', '--secrets-file "$keys"', 'release -- promote'].map((s) => branch.indexOf(s));
+    assert.ok(at.every((n, i) => n >= 0 && (i === 0 || n > at[i - 1]!)), `the steps are in order: ${at.join(', ')}`);
+    assert.doesNotMatch(workflow, /secret put/, 'a secret never goes live outside next and promote');
+  });
+
+  it('writes the five values the Worker needs, with the private key as GitHub gave it', () => {
+    const script = /node -e '([\s\S]+?)' > "\$keys"/.exec(release)![1]!;
+    const env = { APP_ID: '42', CLIENT_ID: 'ci', CLIENT_SECRET: 'cs', WEBHOOK_SECRET: 'ws', PRIVATE_KEY_BASE64: Buffer.from('-----BEGIN\nkey\n').toString('base64') };
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['-e', script], { env, encoding: 'utf8' })), {
+      GITHUB_APP_ID: '42',
+      GITHUB_CLIENT_ID: 'ci',
+      GITHUB_CLIENT_SECRET: 'cs',
+      GITHUB_WEBHOOK_SECRET: 'ws',
+      GITHUB_APP_PRIVATE_KEY: '-----BEGIN\nkey\n',
+    });
+    assert.notEqual(spawnSync(process.execPath, ['-e', script], { env: { ...env, PRIVATE_KEY_BASE64: '' } }).status, 0, 'an empty value stops it');
+  });
+
   it('uses the commit CI ran for, not the newest main', () => {
     assert.match(release, /COMMIT: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}/);
   });

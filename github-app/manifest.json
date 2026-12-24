@@ -1,5 +1,5 @@
 {
-  "name": "Versimo",
+  "name": "Versimo App",
   "url": "https://versimo.dev",
   "description": "Reads module tags and opens pull requests for drafts and patches. Never pushes to main.",
   "hook_attributes": {
