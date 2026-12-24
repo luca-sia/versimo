@@ -57,6 +57,17 @@ jobs:
         id: plan
         working-directory: .
         run: |
+          # Read main after entering the shared deployment concurrency group. An old
+          # CI completion or manual rerun must not replace newer code (LV-4155).
+          if [ "$ACTION" = deploy ]; then
+            tip=$(git ls-remote --exit-code origin refs/heads/main)
+            tip=${tip%%[[:space:]]*}
+            if [ "$(git rev-parse HEAD)" != "$tip" ]; then
+              echo "This commit is no longer main, nothing to deploy."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           run=true
           if [ "$GITHUB_EVENT_NAME" = workflow_run ] && git diff --quiet HEAD~1 HEAD -- api src package.json package-lock.json; then
             run=false
