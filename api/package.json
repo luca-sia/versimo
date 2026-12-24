@@ -13,7 +13,7 @@
     "archive": "tsx scripts/archive-device.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
+    "@anthropic-ai/sdk": "^1.22.0",
     "postgres": "^4.3.0"
   },
   "devDependencies": {
