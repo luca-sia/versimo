@@ -188,6 +188,7 @@ export async function next(deps: ReleaseDeps, requested: string, commit?: string
  *
  * The record alone does not say what is live: a promote can be saved while traffic goes back
  * (LV-4157). That mismatch throws, so the run does not end green with the old code serving.
+ * The error names the way out of the state it found (LV-4162).
  */
 export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<boolean> {
   if (!/^[0-9a-f]{12,64}$/i.test(commit)) throw new Error('built needs a full commit id.');
@@ -198,10 +199,15 @@ export async function builtFrom(deps: ReleaseDeps, commit: string): Promise<bool
   const live = liveSplit(deps);
   if (live.some((v) => v.version_id === current.id && v.percentage === 100)) return true;
   const serving = live.map((v) => `${v.version_id} at ${v.percentage}%`).join(', ') || 'nothing';
-  throw new Error(
-    `The record says current v${r.current} (${current.id}) was built from this commit, but Cloudflare serves ${serving}. ` +
-      'If a promote failed and the record was not corrected, run npx versimo rollback api, then run the deploy again.',
-  );
+  // `wrangler secret put` puts a new, untagged version live. The untagged version from before the first release is older than current.
+  const changedOutside = list.slice(list.indexOf(current) + 1).some((v) => !v.annotations?.['workers/tag'] && live.some((l) => l.version_id === v.id));
+  let wayOut = 'If a promote failed and the record was not corrected, run npx versimo rollback api, then run the deploy again.';
+  if (r.next && r.rollout > 0) {
+    wayOut = `next v${r.next} is rolling out. Finish it with npm run release -- promote, or take it off with npm run release -- rollback.`;
+  } else if (changedOutside) {
+    wayOut = 'A secret or other change outside this script went live. Release a patch (npm run release -- next patch, then promote). Do not roll back.';
+  }
+  throw new Error(`The record says current v${r.current} (${current.id}) was built from this commit, but Cloudflare serves ${serving}. ${wayOut}`);
 }
 
 export async function rollout(deps: ReleaseDeps, share: number) {
