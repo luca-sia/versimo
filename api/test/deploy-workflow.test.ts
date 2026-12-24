@@ -105,3 +105,57 @@ describe('deploy-api.yml Release step', () => {
     assert.match(release, /COMMIT: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}/);
   });
 });
+
+// Run the actual workflow shell against local Git history, without live services.
+describe('deploy-api.yml stale deployment guard', () => {
+  const start = workflow.indexOf('- name: Decide');
+  const step = workflow.slice(start, workflow.indexOf('\n      - ', start + 1));
+  const script = step.split('run: |\n')[1]!.split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
+  const output = join(repo, '.git', 'decision-output');
+
+  function decide(event = 'workflow_run', action = 'deploy') {
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      cwd: repo,
+      env: { ...process.env, GITHUB_EVENT_NAME: event, ACTION: action, GITHUB_OUTPUT: output, GIT_TERMINAL_PROMPT: '0' },
+      encoding: 'utf8',
+    });
+    return { status: result.status, output: readFileSync(output, 'utf8'), stderr: result.stderr };
+  }
+
+  it('releases A then B, but skips a late second run of A', () => {
+    git('remote', 'add', 'origin', repo);
+    deploysAfter(['api/src/index.ts']);
+    const a = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', a);
+    assert.equal(decide().output, 'run=true\n');
+    deploysAfter(['api/src/index.ts']);
+    const b = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', b);
+    assert.equal(decide().output, 'run=true\n');
+    git('checkout', '--detach', a);
+    assert.equal(decide().output, 'run=false\n');
+    assert.equal(decide('workflow_dispatch').output, 'run=false\n');
+    git('checkout', '--detach', b);
+  });
+
+  it('keeps the existing API path filter at the latest main', () => {
+    deploysAfter(['docs/notes.md']);
+    git('update-ref', 'refs/heads/main', 'HEAD');
+    assert.equal(decide().output, 'run=false\n');
+    assert.equal(decide('workflow_dispatch').output, 'run=true\n');
+  });
+
+  it('fails closed when main cannot be resolved, but permits explicit rollback and status', () => {
+    git('remote', 'set-url', 'origin', join(repo, 'missing-remote'));
+    assert.notEqual(decide().status, 0);
+    assert.equal(decide().output, '');
+    for (const action of ['rollback', 'status']) {
+      assert.equal(decide('workflow_dispatch', action).output, 'run=true\n');
+    }
+    git('remote', 'set-url', 'origin', repo);
+    git('update-ref', '-d', 'refs/heads/main');
+    assert.notEqual(decide().status, 0);
+    assert.equal(decide().output, '');
+  });
+});
