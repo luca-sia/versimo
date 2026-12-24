@@ -363,6 +363,39 @@ export class PgStore implements Store {
     });
   }
 
+  async getPlanRecord(projectId: string, plan: string): Promise<RegistryRecord | null> {
+    const [row] = await this.sql`select record from plan_records where project_id = ${projectId} and plan = ${plan}`;
+    return row ? (row.record as RegistryRecord) : null;
+  }
+
+  async listPlanRecords(projectId: string): Promise<string[]> {
+    const rows = await this.sql`select plan from plan_records where project_id = ${projectId} order by plan`;
+    return rows.map((r) => String(r.plan));
+  }
+
+  async setPlanRecord(
+    projectId: string,
+    plan: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      // Lock the project row first: a first save has no row to lock yet, and overlapping saves must line up.
+      await tx`select id from projects where id = ${projectId} for update`;
+      let entry = history?.entry;
+      if (history?.detail && entry) {
+        const [row] = await tx`select record from plan_records where project_id = ${projectId} and plan = ${plan}`;
+        entry = { ...entry, detail: history.detail(row ? (row.record as RegistryRecord) : null) };
+      }
+      await tx`
+        insert into plan_records (project_id, plan, record, updated_at)
+        values (${projectId}, ${plan}, ${tx.json(record as unknown as postgres.JSONValue)}, now())
+        on conflict (project_id, plan) do update set record = excluded.record, updated_at = now()`;
+      if (history && entry) await insertEntries(tx, projectId, [entry], history.actor);
+      await touch(tx, projectId);
+    });
+  }
+
   async listHistory(projectId: string, limit: number): Promise<HistoryEntry[]> {
     const rows = await this.sql`
       select module, at, action, from_version, to_version, by_user, by_name, actor_kind, actor_client, detail from history

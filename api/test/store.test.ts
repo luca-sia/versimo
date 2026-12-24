@@ -517,6 +517,34 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.getRegistry(p.id), null);
     });
 
+    it('keeps one record per plan in a project, replaces it, lists the plans and drops them with the project', async () => {
+      const store = await make();
+      const u = await store.upsertUser(identity('plan-records'));
+      const p = await store.createProject(u.id, 'Shop');
+      const other = await store.createProject(u.id, 'Other');
+      const record: RegistryRecord = {
+        format: 1,
+        registry: 'plan-free',
+        updatedAt: '2026-12-10T09:00:00Z',
+        routes: [],
+        holders: [{ holder: 'versimo', module: 'versimo', props: { projects: 1, aiCreditsPerMonth: 100 } }],
+      };
+      assert.equal(await store.getPlanRecord(p.id, 'free'), null);
+      await store.setPlanRecord(p.id, 'free', record);
+      await store.setPlanRecord(p.id, 'starter', { ...record, registry: 'plan-starter' });
+      assert.deepEqual(await store.getPlanRecord(p.id, 'free'), record);
+      assert.deepEqual(await store.listPlanRecords(p.id), ['free', 'starter']);
+      assert.equal(await store.getPlanRecord(other.id, 'free'), null);
+      assert.equal(await store.getRegistry(p.id), null);
+      const next: RegistryRecord = { ...record, updatedAt: '2026-12-11T00:00:00Z' };
+      await store.setPlanRecord(p.id, 'free', next);
+      assert.deepEqual(await store.getPlanRecord(p.id, 'free'), next);
+      await assert.rejects(store.setPlanRecord(crypto.randomUUID(), 'free', record));
+      assert.equal(await store.deleteProject(u.id, p.id), true);
+      assert.equal(await store.getPlanRecord(p.id, 'free'), null);
+      assert.deepEqual(await store.listPlanRecords(p.id), []);
+    });
+
     it('writes a registry history line in the same save, with its change fields and pins', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('registry-history'));

@@ -263,6 +263,13 @@ const KEY_PREFIX: Record<KeyKind, string> = { read: 'vrk_', deploy: 'vdk_' };
 const KEY_ROUTE: Record<string, KeyKind> = { 'read-key': 'read', 'deploy-key': 'deploy' };
 const isKey = (kind: KeyKind, value: string | undefined): value is string =>
   !!value && value.startsWith(KEY_PREFIX[kind]) && /^[A-Za-z0-9_-]{32,64}$/.test(value.slice(4));
+const PLAN_PREFIX = 'plan-';
+const PLAN_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** A plan id from a route, or a 404. */
+function planId(value: string): string {
+  if (!PLAN_ID.test(value)) throw new HttpError(404, 'Not found');
+  return value;
+}
 const RECORD_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 const BADGE_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.svg$/;
 const RUNTIME_CORS = {
@@ -530,7 +537,10 @@ export function createApp(deps: Deps) {
     if (ask.action === 'erase') {
       const names = new Map<string, string[]>();
       for (const p of await store.listProjects(user.id)) {
-        names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+        names.set(p.id, [
+          ...(await store.listModules(p.id)).map((m) => m.module),
+          ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
+        ]);
         await updates.deleteProject(p.id);
       }
       await store.eraseUser(user.id);
@@ -787,6 +797,17 @@ export function createApp(deps: Deps) {
       }
       if (request.method === 'PUT') return putRegistry(actor, owner.projectId, request);
     }
+    if (collection === 'plans' && moduleName && !action) {
+      if (request.method === 'GET') {
+        const record = await store.getPlanRecord(owner.projectId, planId(moduleName));
+        if (!record) throw new HttpError(404, 'No record saved for that plan');
+        return json({ record });
+      }
+      if (request.method === 'PUT') return putPlanRecord(actor, owner.projectId, planId(moduleName), request);
+    }
+    if (collection === 'plans' && !moduleName && request.method === 'GET') {
+      return json({ plans: await store.listPlanRecords(owner.projectId) });
+    }
     if (collection === 'assets' && moduleName && !action) {
       if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
       if (request.method === 'PUT') return updates.putAsset(owner.projectId, moduleName, request);
@@ -832,6 +853,38 @@ export function createApp(deps: Deps) {
       detail: (before) => ({ change, pins: changedPins(before, saved) }),
     });
     return json({ registry: record });
+  }
+
+  /**
+   * Replaces one plan's record. It has the shape of a registry record and is named plan-<plan id>. It is
+   * served at /api/records/<read key>/plan-<plan id>.json, so a change shows at once in this app and
+   * within the edge cache time elsewhere, with no deploy. Like a registry save it is a release change and
+   * carries the project's required change fields.
+   */
+  async function putPlanRecord(s: Session, projectId: string, plan: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    await checkChange(projectId, input);
+    const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
+    const result = validateRegistry(record);
+    if (!result.ok) throw new HttpError(400, result.errors.join('; '));
+    const saved = record as unknown as RegistryRecord;
+    if (saved.registry !== `plan-${plan}`) throw new HttpError(400, `registry must be plan-${plan} for this plan`);
+    const entry: AuditEntry = {
+      module: `registry:${saved.registry}`,
+      at: new Date().toISOString(),
+      action: 'registry',
+      from: null,
+      to: null,
+      by: s.name ?? s.email,
+    };
+    const change = changeFields(input);
+    await store.setPlanRecord(projectId, plan, saved, {
+      entry,
+      actor: actorOf(s),
+      detail: (before) => ({ change, pins: changedPins(before, saved) }),
+    });
+    await purgeRecords(projectId, [saved.registry]);
+    return json({ record });
   }
 
   /**
@@ -929,8 +982,10 @@ export function createApp(deps: Deps) {
     const cached = await edge?.cache.match(cacheKey);
     if (cached) return answer(await cached.text(), cached.headers.get('x-versimo-signature'), 'hit');
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === slug);
-    if (!found) return missing();
-    const body = JSON.stringify(toRecord(found));
+    // A module of that name wins. Otherwise plan-<plan id> is that plan's record, in the shape it was saved.
+    const plan = !found && slug.startsWith(PLAN_PREFIX) ? await store.getPlanRecord(owner.projectId, slug.slice(PLAN_PREFIX.length)) : null;
+    if (!found && !plan) return missing();
+    const body = JSON.stringify(found ? toRecord(found) : plan);
     if (!edge) return answer(body, null, null);
     // A set but unusable signing key must not take record reads down: log it and serve the record unsigned.
     let signature: string | null = null;
@@ -1555,7 +1610,10 @@ export function createApp(deps: Deps) {
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
-        const names = (await store.listModules(p.id)).map((m) => m.module);
+        const names = [
+          ...(await store.listModules(p.id)).map((m) => m.module),
+          ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
+        ];
         await updates.deleteProject(p.id);
         await store.deleteProject(s.uid, p.id);
         await purgeRecords(p.id, names);
