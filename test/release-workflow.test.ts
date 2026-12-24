@@ -37,11 +37,10 @@ test('release publishes Kotlin to Maven after its tests', () => {
   assert.match(maven, /packages: write/);
 });
 
-// Change this when the first PyPI release is live.
-test('the Python README installs from the repository until PyPI has the package', () => {
+// PyPI shows this README for each release and it cannot be edited after the upload.
+test('the Python README installs from PyPI', () => {
   const install = read('packages/python/README.md').match(/## Install\n[\s\S]*?```sh\n([\s\S]*?)```/)?.[1];
-  assert.match(install ?? '', /pip install "git\+https:\/\/github\.com\/luca-sia\/versimo#subdirectory=packages\/python"/);
-  assert.doesNotMatch(install ?? '', /pip install versimo/);
+  assert.equal(install?.trim(), 'pip install versimo');
 });
 
 test('CONTRIBUTING names the PyPI trusted publisher setup', () => {
