@@ -6,19 +6,24 @@ Versimo is a release model with no staging. See the [main README](../../README.m
 
 ## Install
 
-Each GitHub release publishes the library to GitHub Packages (`https://maven.pkg.github.com/luca-sia/versimo`, group `dev.versimo`), which needs a GitHub token to read. It is not on Maven Central yet. To use a checkout instead, publish it to your local Maven repository:
-
-```sh
-cd packages/kotlin
-gradle publishToMavenLocal
-```
-
-Then add it to your project:
+Releases from 0.6.0 are published to GitHub Packages. It is not on Maven Central yet. GitHub Packages needs a token for every download, even though this repository is public. Create a [personal access token (classic)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry) with the `read:packages` scope, and keep it out of your repository, for example as `gpr.user` and `gpr.key` in `~/.gradle/gradle.properties`.
 
 ```kotlin
-repositories { mavenLocal() }
+repositories {
+    mavenCentral()
+    maven {
+        url = uri("https://maven.pkg.github.com/luca-sia/versimo")
+        credentials {
+            username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
+            password = providers.gradleProperty("gpr.key").orNull ?: System.getenv("GITHUB_TOKEN")
+        }
+    }
+}
+
 dependencies { implementation("dev.versimo:versimo:0.6.0") }
 ```
+
+To use a checkout instead, run `gradle publishToMavenLocal` in `packages/kotlin` and add `mavenLocal()` to your repositories.
 
 ## Quick start
 
