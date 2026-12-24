@@ -234,6 +234,20 @@ export interface Store {
     record: RegistryRecord,
     history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
   ): Promise<void>;
+  /** One plan's record (plan-<plan id>), or null when none was saved. */
+  getPlanRecord(projectId: string, plan: string): Promise<RegistryRecord | null>;
+  /** The plan ids that have a record in the project, in name order. */
+  listPlanRecords(projectId: string): Promise<string[]>;
+  /**
+   * Saves one plan's record, replacing any earlier one. With `history`, its entry is written in the same
+   * transaction, as for a registry save.
+   */
+  setPlanRecord(
+    projectId: string,
+    plan: string,
+    record: RegistryRecord,
+    history?: { entry: AuditEntry; actor: Actor; detail?: (before: RegistryRecord | null) => AuditDetail },
+  ): Promise<void>;
   listHistory(projectId: string, limit: number): Promise<HistoryEntry[]>;
   /** The module's latest rollback still online, however many lines have followed it. */
   lastRollback(projectId: string, module: string): Promise<HistoryEntry | null>;

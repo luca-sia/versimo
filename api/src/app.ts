@@ -25,7 +25,6 @@ import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../sr
 import {
   checkAnthropicKey,
   draftPatch,
-  FREE_CREDITS_PER_MONTH,
   isQuality,
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
@@ -63,6 +62,7 @@ import { logFailure, type ProductEventName } from './obs.js';
 export type { ProductEventName };
 import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from './posthog.js';
 import { seal, unseal, type Kms } from './seal.js';
+import { FREE_PLAN_LIMITS, projectLimitSentence, type PlanLimits, type PlanLimitsOf } from './plan-limits.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
@@ -102,6 +102,8 @@ export interface Deps {
   product?: (name: ProductEventName, action?: string) => void;
   /** The update server bucket, signing key and edge cache. Without a bucket the update routes answer 503. */
   updates?: UpdatesDeps;
+  /** What each person's plan allows. Without it there are no project limits and the free credits are the free plan's. */
+  planLimits?: PlanLimitsOf;
   /** The edge cache of module records, purged per module on every change. Without it every read goes to the store. */
   records?: RecordsEdge;
 }
@@ -263,6 +265,13 @@ const KEY_PREFIX: Record<KeyKind, string> = { read: 'vrk_', deploy: 'vdk_' };
 const KEY_ROUTE: Record<string, KeyKind> = { 'read-key': 'read', 'deploy-key': 'deploy' };
 const isKey = (kind: KeyKind, value: string | undefined): value is string =>
   !!value && value.startsWith(KEY_PREFIX[kind]) && /^[A-Za-z0-9_-]{32,64}$/.test(value.slice(4));
+const PLAN_PREFIX = 'plan-';
+const PLAN_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** A plan id from a route, or a 404. */
+function planId(value: string): string {
+  if (!PLAN_ID.test(value)) throw new HttpError(404, 'Not found');
+  return value;
+}
 const RECORD_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 const BADGE_FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.svg$/;
 const RUNTIME_CORS = {
@@ -530,7 +539,10 @@ export function createApp(deps: Deps) {
     if (ask.action === 'erase') {
       const names = new Map<string, string[]>();
       for (const p of await store.listProjects(user.id)) {
-        names.set(p.id, (await store.listModules(p.id)).map((m) => m.module));
+        names.set(p.id, [
+          ...(await store.listModules(p.id)).map((m) => m.module),
+          ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
+        ]);
         await updates.deleteProject(p.id);
       }
       await store.eraseUser(user.id);
@@ -555,6 +567,9 @@ export function createApp(deps: Deps) {
         },
         modules: await store.listModules(p.id),
         registry: await store.getRegistry(p.id),
+        planRecords: await Promise.all(
+          (await store.listPlanRecords(p.id)).map(async (plan) => ({ plan, record: await store.getPlanRecord(p.id, plan) })),
+        ),
         history: await store.listHistory(p.id, EXPORT_HISTORY_MAX),
         archiveRequests: await store.listArchiveRequests(p.id, EXPORT_HISTORY_MAX),
       });
@@ -787,6 +802,17 @@ export function createApp(deps: Deps) {
       }
       if (request.method === 'PUT') return putRegistry(actor, owner.projectId, request);
     }
+    if (collection === 'plans' && moduleName && !action) {
+      if (request.method === 'GET') {
+        const record = await store.getPlanRecord(owner.projectId, planId(moduleName));
+        if (!record) throw new HttpError(404, 'No record saved for that plan');
+        return json({ record });
+      }
+      if (request.method === 'PUT') return putPlanRecord(actor, owner.projectId, planId(moduleName), request);
+    }
+    if (collection === 'plans' && !moduleName && request.method === 'GET') {
+      return json({ plans: await store.listPlanRecords(owner.projectId) });
+    }
     if (collection === 'assets' && moduleName && !action) {
       if (moduleName === 'missing' && request.method === 'POST') return updates.missingAssets(owner.projectId, await body(request));
       if (request.method === 'PUT') return updates.putAsset(owner.projectId, moduleName, request);
@@ -832,6 +858,38 @@ export function createApp(deps: Deps) {
       detail: (before) => ({ change, pins: changedPins(before, saved) }),
     });
     return json({ registry: record });
+  }
+
+  /**
+   * Replaces one plan's record. It has the shape of a registry record and is named plan-<plan id>. It is
+   * served at /api/records/<read key>/plan-<plan id>.json, so a change shows at once in this app and
+   * within the edge cache time elsewhere, with no deploy. Like a registry save it is a release change and
+   * carries the project's required change fields.
+   */
+  async function putPlanRecord(s: Session, projectId: string, plan: string, request: Request): Promise<Response> {
+    const input = await body(request);
+    await checkChange(projectId, input);
+    const record = Object.fromEntries(Object.entries(input).filter(([k]) => !(CHANGE_FIELDS as readonly string[]).includes(k)));
+    const result = validateRegistry(record);
+    if (!result.ok) throw new HttpError(400, result.errors.join('; '));
+    const saved = record as unknown as RegistryRecord;
+    if (saved.registry !== `plan-${plan}`) throw new HttpError(400, `registry must be plan-${plan} for this plan`);
+    const entry: AuditEntry = {
+      module: `registry:${saved.registry}`,
+      at: new Date().toISOString(),
+      action: 'registry',
+      from: null,
+      to: null,
+      by: s.name ?? s.email,
+    };
+    const change = changeFields(input);
+    await store.setPlanRecord(projectId, plan, saved, {
+      entry,
+      actor: actorOf(s),
+      detail: (before) => ({ change, pins: changedPins(before, saved) }),
+    });
+    await purgeRecords(projectId, [saved.registry]);
+    return json({ record });
   }
 
   /**
@@ -929,8 +987,10 @@ export function createApp(deps: Deps) {
     const cached = await edge?.cache.match(cacheKey);
     if (cached) return answer(await cached.text(), cached.headers.get('x-versimo-signature'), 'hit');
     const found = (await store.listModules(owner.projectId)).find((m) => m.module === slug);
-    if (!found) return missing();
-    const body = JSON.stringify(toRecord(found));
+    // A module of that name wins. Otherwise plan-<plan id> is that plan's record, in the shape it was saved.
+    const plan = !found && slug.startsWith(PLAN_PREFIX) ? await store.getPlanRecord(owner.projectId, slug.slice(PLAN_PREFIX.length)) : null;
+    if (!found && !plan) return missing();
+    const body = JSON.stringify(found ? toRecord(found) : plan);
     if (!edge) return answer(body, null, null);
     // A set but unusable signing key must not take record reads down: log it and serve the record unsigned.
     let signature: string | null = null;
@@ -1087,12 +1147,18 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /** The limits of the person's plan: the free plan's when plan limits are not wired in. */
+  async function limitsOf(uid: string): Promise<PlanLimits> {
+    return deps.planLimits ? deps.planLimits(uid) : FREE_PLAN_LIMITS;
+  }
+
   /** This month's free credits, or undefined while they are switched off. */
   async function creditsOf(uid: string) {
     if (!config.aiCredits) return undefined;
     const month = thisMonth();
     const used = (await store.listAiCredits(uid)).find((c) => c.month === month)?.used ?? 0;
-    return { monthly: FREE_CREDITS_PER_MONTH, used, left: Math.max(FREE_CREDITS_PER_MONTH - used, 0) };
+    const { aiCreditsPerMonth: monthly } = await limitsOf(uid);
+    return { monthly, used, left: Math.max(monthly - used, 0) };
   }
 
   /** The project's AI review: the customer's own Anthropic key, shown back only as a hint, or free credits. */
@@ -1202,7 +1268,8 @@ export function createApp(deps: Deps) {
       quality: 'fast',
       free: { ownerId, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
     });
-    const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, FREE_CREDITS_PER_MONTH, day, neurons, cap);
+    const monthly = (await limitsOf(ownerId)).aiCreditsPerMonth;
+    const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, monthly, day, neurons, cap);
     const onBackup = async (other: FreeModel) => {
       try {
         return { result: await call(timed(other)) };
@@ -1338,6 +1405,8 @@ export function createApp(deps: Deps) {
       const entry: AuditEntry = { module: name, at: record.updatedAt, action: 'create', from: null, to: record.current, by };
       if (await store.createModule(projectId, fromRecord(record), entry, actor)) imported.push(name);
     }
+    // A module of a plan record's name wins over the record, so the cached copy must go.
+    await purgeRecords(projectId, imported);
     return imported;
   }
 
@@ -1539,6 +1608,10 @@ export function createApp(deps: Deps) {
     if (!id) {
       if (method === 'GET') return json({ projects: await store.listProjects(s.uid) });
       if (method === 'POST') {
+        if (deps.planLimits) {
+          const { projects } = await deps.planLimits(s.uid);
+          if ((await store.listProjects(s.uid)).length >= projects) throw new HttpError(403, projectLimitSentence(projects));
+        }
         const p = await store.createProject(s.uid, projectName((await body(request)).name));
         tell('project_created');
         return json({ project: p, modules: [] }, 201);
@@ -1555,7 +1628,10 @@ export function createApp(deps: Deps) {
         return json({ project: renamed });
       }
       if (method === 'DELETE') {
-        const names = (await store.listModules(p.id)).map((m) => m.module);
+        const names = [
+          ...(await store.listModules(p.id)).map((m) => m.module),
+          ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
+        ];
         await updates.deleteProject(p.id);
         await store.deleteProject(s.uid, p.id);
         await purgeRecords(p.id, names);
