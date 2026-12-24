@@ -58,14 +58,21 @@ jobs:
         working-directory: .
         run: |
           # Read main after entering the shared deployment concurrency group. An old
-          # CI completion or manual rerun must not replace newer code (LV-4155).
+          # CI completion or manual rerun must not replace newer code (LV-4155). A
+          # newer main only supersedes this commit when it carries a later API change,
+          # which deploys this one with it. Otherwise this commit still deploys, or no
+          # run would (LV-4290).
           if [ "$ACTION" = deploy ]; then
             tip=$(git ls-remote --exit-code origin refs/heads/main)
             tip=${tip%%[[:space:]]*}
             if [ "$(git rev-parse HEAD)" != "$tip" ]; then
-              echo "This commit is no longer main, nothing to deploy."
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              exit 0
+              git fetch --no-tags --quiet --depth=200 origin "$tip"
+              if ! git merge-base --is-ancestor HEAD "$tip" || ! git diff --quiet HEAD "$tip" -- api src package.json package-lock.json; then
+                echo "A newer main supersedes this commit, nothing to deploy."
+                echo "run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Main has moved on without an API change, deploying this commit."
             fi
           fi
           run=true

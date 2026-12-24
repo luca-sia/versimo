@@ -146,6 +146,35 @@ describe('deploy-api.yml stale deployment guard', () => {
     assert.equal(decide('workflow_dispatch').output, 'run=true\n');
   });
 
+  it('still deploys a superseded API merge when later main commits leave the API alone (LV-4290)', () => {
+    deploysAfter(['api/src/index.ts']);
+    const b = git('rev-parse', 'HEAD').toString().trim();
+    deploysAfter(['docs/notes.md']);
+    const c = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', c);
+    git('checkout', '--detach', b);
+    assert.equal(decide().output, 'run=true\n', 'B deploys, C has no API change to deploy');
+    git('checkout', '--detach', c);
+    assert.equal(decide().output, 'run=false\n', 'C itself has nothing to deploy');
+    deploysAfter(['api/src/index.ts']);
+    const d = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', d);
+    git('checkout', '--detach', b);
+    assert.equal(decide().output, 'run=false\n', 'a later API merge D will carry B');
+    git('checkout', '--detach', d);
+  });
+
+  it('skips a commit that main no longer contains', () => {
+    deploysAfter(['api/src/index.ts']);
+    const x = git('rev-parse', 'HEAD').toString().trim();
+    git('checkout', '--detach', 'HEAD~1');
+    deploysAfter(['docs/notes.md']);
+    git('update-ref', 'refs/heads/main', 'HEAD');
+    git('checkout', '--detach', x);
+    assert.equal(decide().output, 'run=false\n');
+    git('checkout', '--detach', 'refs/heads/main');
+  });
+
   it('fails closed when main cannot be resolved, but permits explicit rollback and status', () => {
     git('remote', 'set-url', 'origin', join(repo, 'missing-remote'));
     assert.notEqual(decide().status, 0);
