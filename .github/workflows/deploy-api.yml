@@ -26,6 +26,7 @@ permissions:
 concurrency:
   group: versimo-api-deploy
   cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy:
@@ -50,12 +51,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Decide
         id: plan
         working-directory: .
+        env:
+          GIT_TERMINAL_PROMPT: '0'
         run: |
           # Read main after entering the shared deployment concurrency group. An old
           # CI completion or manual rerun must not replace newer code (LV-4155). A
@@ -66,8 +69,18 @@ jobs:
             tip=$(git ls-remote --exit-code origin refs/heads/main)
             tip=${tip%%[[:space:]]*}
             if [ "$(git rev-parse HEAD)" != "$tip" ]; then
-              git fetch --no-tags --quiet --depth=200 origin "$tip"
-              if ! git merge-base --is-ancestor HEAD "$tip" || ! git diff --quiet HEAD "$tip" -- api src package.json package-lock.json; then
+              git fetch --no-tags --quiet origin "$tip"
+              if git merge-base --is-ancestor HEAD "$tip"; then
+                later=$(git log -1 -m --first-parent --format=%H HEAD.."$tip" -- api src package.json package-lock.json)
+              else
+                status=$?
+                if [ "$status" -ne 1 ]; then
+                  echo "git merge-base failed ($status), stopping." >&2
+                  exit "$status"
+                fi
+                later=superseded
+              fi
+              if [ -n "$later" ]; then
                 echo "A newer main supersedes this commit, nothing to deploy."
                 echo "run=false" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -76,9 +89,17 @@ jobs:
             fi
           fi
           run=true
-          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && git diff --quiet HEAD~1 HEAD -- api src package.json package-lock.json; then
-            run=false
-            echo "No change to the API in this merge, nothing to deploy."
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            status=0
+            git diff --quiet HEAD~1 HEAD -- api src package.json package-lock.json || status=$?
+            if [ "$status" -gt 1 ]; then
+              echo "git diff failed ($status), stopping." >&2
+              exit "$status"
+            fi
+            if [ "$status" -eq 0 ]; then
+              run=false
+              echo "No change to the API in this merge, nothing to deploy."
+            fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
