@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -15,7 +15,7 @@ function decideStep(): { cwd: string; paths: string[] } {
   const step = workflow.slice(start, end < 0 ? undefined : end);
   const jobDefault = /defaults:\s*\n\s*run:\s*\n\s*working-directory:\s*(\S+)/.exec(workflow)?.[1] ?? '.';
   const cwd = /^\s*working-directory:\s*(\S+)/m.exec(step)?.[1] ?? jobDefault;
-  const diff = /git diff --quiet HEAD~1 HEAD -- ([^;]+);/.exec(step);
+  const diff = /git diff --quiet HEAD~1 HEAD -- ([^\n;|]+)/.exec(step);
   assert.ok(diff, 'the Decide step compares HEAD~1 with HEAD');
   return { cwd, paths: (diff[1] ?? '').trim().split(/\s+/) };
 }
@@ -48,6 +48,23 @@ function deploysAfter(files: string[]): boolean {
   assert.ok(res.status === 0 || res.status === 1, `git diff failed: ${res.stderr}`);
   return res.status === 1;
 }
+
+describe('deploy-api.yml concurrency and checkout', () => {
+  it('keeps queue: max on the deploy concurrency group', () => {
+    const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('\njobs:'));
+    assert.match(concurrency, /^\s*group: versimo-api-deploy$/m);
+    assert.match(concurrency, /^\s*cancel-in-progress: false$/m);
+    assert.match(concurrency, /^\s*queue: max$/m);
+  });
+
+  it('checks out full history and disables git prompts in Decide', () => {
+    const checkout = workflow.slice(workflow.indexOf('actions/checkout'), workflow.indexOf('- name: Decide'));
+    assert.match(checkout, /fetch-depth: 0/);
+    const decide = workflow.slice(workflow.indexOf('- name: Decide'), workflow.indexOf('\n      - ', workflow.indexOf('- name: Decide')));
+    assert.match(decide, /GIT_TERMINAL_PROMPT: '0'/);
+    assert.doesNotMatch(decide, /--depth/);
+  });
+});
 
 describe('deploy-api.yml Decide step', () => {
   it('deploys when only a migration is added', () => {
@@ -111,12 +128,11 @@ describe('deploy-api.yml stale deployment guard', () => {
   const start = workflow.indexOf('- name: Decide');
   const step = workflow.slice(start, workflow.indexOf('\n      - ', start + 1));
   const script = step.split('run: |\n')[1]!.split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
-  const output = join(repo, '.git', 'decision-output');
-
-  function decide(event = 'workflow_run', action = 'deploy') {
+  function decide(event = 'workflow_run', action = 'deploy', cwd = repo) {
+    const output = join(cwd, '.git', 'decision-output');
     writeFileSync(output, '');
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
-      cwd: repo,
+      cwd,
       env: { ...process.env, GITHUB_EVENT_NAME: event, ACTION: action, GITHUB_OUTPUT: output, GIT_TERMINAL_PROMPT: '0' },
       encoding: 'utf8',
     });
@@ -144,6 +160,101 @@ describe('deploy-api.yml stale deployment guard', () => {
     git('update-ref', 'refs/heads/main', 'HEAD');
     assert.equal(decide().output, 'run=false\n');
     assert.equal(decide('workflow_dispatch').output, 'run=true\n');
+  });
+
+  it('still deploys a superseded API merge when later main commits leave the API alone (LV-4290)', () => {
+    deploysAfter(['api/src/index.ts']);
+    const b = git('rev-parse', 'HEAD').toString().trim();
+    deploysAfter(['docs/notes.md']);
+    const c = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', c);
+    git('checkout', '--detach', b);
+    assert.equal(decide().output, 'run=true\n', 'B deploys, C has no API change to deploy');
+    git('checkout', '--detach', c);
+    assert.equal(decide().output, 'run=false\n', 'C itself has nothing to deploy');
+    deploysAfter(['api/src/index.ts']);
+    const d = git('rev-parse', 'HEAD').toString().trim();
+    git('update-ref', 'refs/heads/main', d);
+    git('checkout', '--detach', b);
+    assert.equal(decide().output, 'run=false\n', 'a later API merge D will carry B');
+    git('checkout', '--detach', d);
+  });
+
+  it('skips a rerun of X when main returns to the same API tree after a revert (LV-4290)', () => {
+    deploysAfter(['api/src/index.ts']);
+    const x = git('rev-parse', 'HEAD').toString().trim();
+    const api = readFileSync(join(repo, 'api/src/index.ts'), 'utf8');
+    deploysAfter(['api/src/index.ts']);
+    write('api/src/index.ts', api);
+    git('add', '-A');
+    git('commit', '-qm', 'revert');
+    const q = git('rev-parse', 'HEAD').toString().trim();
+    assert.equal(spawnSync('git', ['diff', '--quiet', x, q, '--', 'api', 'src', 'package.json', 'package-lock.json'], { cwd: repo }).status, 0);
+    git('update-ref', 'refs/heads/main', q);
+    git('checkout', '--detach', x);
+    assert.equal(decide().output, 'run=false\n', 'same tree at main does not prove no API change happened');
+    assert.equal(decide('workflow_dispatch').output, 'run=false\n');
+    git('checkout', '--detach', q);
+  });
+
+  it('fetches a moved main from a separate origin into a depth 2 checkout', () => {
+    const root = mkdtempSync(join(tmpdir(), 'versimo-decide-origin-'));
+    const origin = join(root, 'origin.git');
+    const work = join(root, 'work');
+    const checkout = join(root, 'checkout');
+    const run = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' });
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(join(work, path)), { recursive: true });
+      writeFileSync(join(work, path), text);
+    };
+    try {
+      mkdirSync(origin);
+      mkdirSync(work);
+      mkdirSync(checkout);
+      run(origin, 'init', '-q', '--bare');
+      run(work, 'init', '-q');
+      put('api/src/index.ts', 'one\n');
+      put('docs/notes.md', 'one\n');
+      run(work, 'add', '-A');
+      run(work, 'commit', '-qm', 'base');
+      run(work, 'remote', 'add', 'origin', origin);
+      put('docs/notes.md', 'between\n');
+      run(work, 'add', '-A');
+      run(work, 'commit', '-qm', 'earlier');
+      put('api/src/index.ts', 'two\n');
+      run(work, 'add', '-A');
+      run(work, 'commit', '-qm', 'api change');
+      const x = run(work, 'rev-parse', 'HEAD').toString().trim();
+      run(work, 'push', '-q', 'origin', 'HEAD:main');
+      put('docs/notes.md', 'two\n');
+      run(work, 'add', '-A');
+      run(work, 'commit', '-qm', 'docs only');
+      const c = run(work, 'rev-parse', 'HEAD').toString().trim();
+      run(work, 'push', '-q', 'origin', 'HEAD:main');
+      run(checkout, 'init', '-q');
+      run(checkout, 'remote', 'add', 'origin', origin);
+      run(checkout, 'fetch', '-q', '--depth', '2', 'origin', x);
+      run(checkout, 'checkout', '-q', '--detach', 'FETCH_HEAD');
+      assert.equal(existsSync(join(checkout, '.git', 'shallow')), true, 'the checkout is shallow');
+      assert.equal(run(checkout, 'rev-list', '--count', 'HEAD').toString().trim(), '2', 'the checkout has depth 2');
+      assert.notEqual(spawnSync('git', ['cat-file', '-e', c], { cwd: checkout }).status, 0, 'the later main commit is not in the checkout yet');
+      assert.equal(decide('workflow_run', 'deploy', checkout).output, 'run=true\n', 'the fetch brings main in from the separate origin');
+      assert.equal(spawnSync('git', ['cat-file', '-e', c], { cwd: checkout }).status, 0, 'main was fetched into the checkout');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a commit that main no longer contains', () => {
+    deploysAfter(['api/src/index.ts']);
+    const x = git('rev-parse', 'HEAD').toString().trim();
+    git('checkout', '--detach', 'HEAD~1');
+    deploysAfter(['docs/notes.md']);
+    git('update-ref', 'refs/heads/main', 'HEAD');
+    git('checkout', '--detach', x);
+    assert.equal(decide().output, 'run=false\n');
+    git('checkout', '--detach', 'refs/heads/main');
   });
 
   it('fails closed when main cannot be resolved, but permits explicit rollback and status', () => {
