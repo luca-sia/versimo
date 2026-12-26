@@ -669,6 +669,253 @@
         "reason": "UNHEALTHY",
         "bucket": null
       }
+    },
+    {
+      "name": "rollout 0 misses bucket 0",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 0,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "ünïcode-用户",
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "DEFAULT",
+        "bucket": 0
+      }
+    },
+    {
+      "name": "rollout 1 reaches bucket 0",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 1,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "ünïcode-用户",
+      "expected": {
+        "version": "2.5.0",
+        "channel": "next",
+        "reason": "ROLLOUT",
+        "bucket": 0
+      }
+    },
+    {
+      "name": "rollout 99 misses bucket 99",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 99,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "👨‍👩‍👧",
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "DEFAULT",
+        "bucket": 99
+      }
+    },
+    {
+      "name": "rollout 100 reaches bucket 99",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 100,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "👨‍👩‍👧",
+      "expected": {
+        "version": "2.5.0",
+        "channel": "next",
+        "reason": "ROLLOUT",
+        "bucket": 99
+      }
+    },
+    {
+      "name": "rollout 33 misses bucket 33",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 33,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "user-42",
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "DEFAULT",
+        "bucket": 33
+      }
+    },
+    {
+      "name": "rollout 34 reaches bucket 33",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 34,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "user-42",
+      "expected": {
+        "version": "2.5.0",
+        "channel": "next",
+        "reason": "ROLLOUT",
+        "bucket": 33
+      }
+    },
+    {
+      "name": "rollout 100 with no user id (null)",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 100,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": null,
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "NO_USER",
+        "bucket": null
+      }
+    },
+    {
+      "name": "rollout 100 with empty user id",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 100,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "",
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "NO_USER",
+        "bucket": null
+      }
+    },
+    {
+      "name": "rollout 50 with NFC accented id",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 50,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "é",
+      "expected": {
+        "version": "2.5.0",
+        "channel": "next",
+        "reason": "ROLLOUT",
+        "bucket": 4
+      }
+    },
+    {
+      "name": "rollout 50 with NFD accented id",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 50,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "é",
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "DEFAULT",
+        "bucket": 71
+      }
+    },
+    {
+      "name": "prerelease versions healthy at rollout 100",
+      "record": {
+        "module": "billing",
+        "last": "2.4.0-rc.1",
+        "current": "2.4.0",
+        "next": "2.5.0-beta.1",
+        "rollout": 100,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "user-1",
+      "expected": {
+        "version": "2.5.0-beta.1",
+        "channel": "next",
+        "reason": "ROLLOUT",
+        "bucket": 2
+      }
+    },
+    {
+      "name": "prerelease versions unhealthy falls back to last",
+      "record": {
+        "module": "billing",
+        "last": "2.4.0-rc.1",
+        "current": "2.4.0",
+        "next": "2.5.0-beta.1",
+        "rollout": 100,
+        "healthy": false,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": "user-1",
+      "expected": {
+        "version": "2.4.0-rc.1",
+        "channel": "last",
+        "reason": "UNHEALTHY",
+        "bucket": null
+      }
+    },
+    {
+      "name": "unhealthy with no last and no user stays on current",
+      "record": {
+        "module": "billing",
+        "last": null,
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 10,
+        "healthy": false,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "userId": null,
+      "expected": {
+        "version": "2.4.0",
+        "channel": "current",
+        "reason": "UNHEALTHY",
+        "bucket": null
+      }
     }
   ],
   "transitions": [
@@ -2441,6 +2688,36 @@
       "errors": []
     },
     {
+      "name": "updatedAt 24:00:00.000 is accepted",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T24:00:00.000Z"
+      },
+      "ok": true,
+      "errors": []
+    },
+    {
+      "name": "updatedAt 24:00:00.001",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T24:00:00.001Z"
+      },
+      "ok": false,
+      "errors": [
+        "updatedAt"
+      ]
+    },
+    {
       "name": "updatedAt 24:00:01",
       "record": {
         "module": "billing",
@@ -2888,6 +3165,66 @@
       ]
     },
     {
+      "name": "next differs from current only in build metadata",
+      "record": {
+        "module": "billing",
+        "last": "2.3.1",
+        "current": "2.4.0+a",
+        "next": "2.4.0+b",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "ok": false,
+      "errors": [
+        "next"
+      ]
+    },
+    {
+      "name": "valid prerelease last of current",
+      "record": {
+        "module": "billing",
+        "last": "2.4.0-rc.1",
+        "current": "2.4.0",
+        "next": "2.5.0",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "ok": true,
+      "errors": []
+    },
+    {
+      "name": "valid large numeric prerelease ordering",
+      "record": {
+        "module": "billing",
+        "last": "1.0.0-9007199254740992",
+        "current": "1.0.0-9007199254740993",
+        "next": "1.0.0-9007199254740994",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "ok": true,
+      "errors": []
+    },
+    {
+      "name": "next below current with large numeric prerelease",
+      "record": {
+        "module": "billing",
+        "last": null,
+        "current": "1.0.0-9007199254740993",
+        "next": "1.0.0-9007199254740992",
+        "rollout": 10,
+        "healthy": true,
+        "updatedAt": "2026-03-12T09:30:00Z"
+      },
+      "ok": false,
+      "errors": [
+        "next"
+      ]
+    },
+    {
       "name": "last equal to current",
       "record": {
         "module": "billing",
@@ -3172,6 +3509,36 @@
         "a": "1.0.0",
         "b": "99999999999999999999.0.0",
         "expected": -1
+      },
+      {
+        "a": "1.0.0-9007199254740992",
+        "b": "1.0.0-9007199254740993",
+        "expected": -1
+      },
+      {
+        "a": "1.0.0-9007199254740993",
+        "b": "1.0.0-9007199254740992",
+        "expected": 1
+      },
+      {
+        "a": "9007199254740992.0.0",
+        "b": "9007199254740993.0.0",
+        "expected": -1
+      },
+      {
+        "a": "9007199254740993.0.0",
+        "b": "9007199254740992.0.0",
+        "expected": 1
+      },
+      {
+        "a": "99999999999999999998.0.0",
+        "b": "99999999999999999999.0.0",
+        "expected": -1
+      },
+      {
+        "a": "99999999999999999999.0.0",
+        "b": "99999999999999999998.0.0",
+        "expected": 1
       }
     ],
     "valid": [
@@ -5343,6 +5710,54 @@
       ]
     },
     {
+      "name": "app with 100 emoji fits in 200 UTF-16 code units",
+      "file": {
+        "format": 1,
+        "app": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "revision": 1773307800000,
+        "updatedAt": "2026-03-12T09:30:00.000Z",
+        "signature": null,
+        "modules": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": "2.5.0",
+            "rollout": 10,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "ok": true,
+      "errors": []
+    },
+    {
+      "name": "app with 101 emoji is too long in UTF-16 code units",
+      "file": {
+        "format": 1,
+        "app": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "revision": 1773307800000,
+        "updatedAt": "2026-03-12T09:30:00.000Z",
+        "signature": null,
+        "modules": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": "2.5.0",
+            "rollout": 10,
+            "healthy": true,
+            "updatedAt": "2026-03-12T09:30:00Z"
+          }
+        ]
+      },
+      "ok": false,
+      "errors": [
+        "app"
+      ]
+    },
+    {
       "name": "revision negative",
       "file": {
         "format": 1,
@@ -5765,6 +6180,72 @@
         "revision": 0,
         "updatedAt": "1970-01-01T00:00:00.000Z",
         "modules": [],
+        "signature": null
+      }
+    },
+    {
+      "name": "pre-1970 UTC timestamp clamps revision to 0",
+      "app": "shop",
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 10,
+          "healthy": true,
+          "updatedAt": "1970-01-01T00:00:00+01:00"
+        }
+      ],
+      "expected": {
+        "format": 1,
+        "app": "shop",
+        "revision": 0,
+        "updatedAt": "1970-01-01T00:00:00.000Z",
+        "modules": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": "2.5.0",
+            "rollout": 10,
+            "healthy": true,
+            "updatedAt": "1970-01-01T00:00:00+01:00"
+          }
+        ],
+        "signature": null
+      }
+    },
+    {
+      "name": "year 0000 timestamp clamps revision to 0",
+      "app": "shop",
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 10,
+          "healthy": true,
+          "updatedAt": "0000-01-01T00:00:00Z"
+        }
+      ],
+      "expected": {
+        "format": 1,
+        "app": "shop",
+        "revision": 0,
+        "updatedAt": "1970-01-01T00:00:00.000Z",
+        "modules": [
+          {
+            "module": "billing",
+            "last": "2.3.1",
+            "current": "2.4.0",
+            "next": "2.5.0",
+            "rollout": 10,
+            "healthy": true,
+            "updatedAt": "0000-01-01T00:00:00Z"
+          }
+        ],
         "signature": null
       }
     }
@@ -11425,6 +11906,466 @@
       "userId": "user-1",
       "available": null,
       "expected": []
+    },
+    {
+      "name": "rollout 100 with no user",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 100,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": null,
+      "available": null,
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": "1.2.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": "1.0.0",
+          "channel": null,
+          "reason": "PINNED",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "name": "rollout 100 with empty user id",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 100,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": "",
+      "available": null,
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": "1.2.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "NO_USER",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": "1.0.0",
+          "channel": null,
+          "reason": "PINNED",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "name": "rollout 50 with NFC accented id",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 50,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": "é",
+      "available": null,
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": "1.2.0",
+          "channel": "current",
+          "reason": "DEFAULT",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": "2.5.0",
+          "channel": "next",
+          "reason": "ROLLOUT",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": "2.5.0",
+          "channel": "next",
+          "reason": "ROLLOUT",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": "1.0.0",
+          "channel": null,
+          "reason": "PINNED",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "name": "rollout 50 with NFD accented id",
+      "registry": {
+        "format": 1,
+        "registry": "shop-app",
+        "updatedAt": "2026-03-12T09:30:00Z",
+        "routes": [
+          {
+            "path": "/",
+            "holder": "home"
+          },
+          {
+            "path": "/orders",
+            "holder": "orders"
+          },
+          {
+            "path": "/orders/:id",
+            "holder": "order"
+          },
+          {
+            "path": "/help/*",
+            "holder": "help"
+          }
+        ],
+        "holders": [
+          {
+            "holder": "home",
+            "module": "home-feed"
+          },
+          {
+            "holder": "orders",
+            "module": "billing"
+          },
+          {
+            "holder": "order",
+            "module": "billing",
+            "props": {
+              "layout": "detail"
+            }
+          },
+          {
+            "holder": "help",
+            "module": "help-pages",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "module": "billing",
+          "last": "2.3.1",
+          "current": "2.4.0",
+          "next": "2.5.0",
+          "rollout": 50,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "home-feed",
+          "last": null,
+          "current": "1.2.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        },
+        {
+          "module": "help-pages",
+          "last": null,
+          "current": "1.1.0",
+          "next": null,
+          "rollout": 0,
+          "healthy": true,
+          "updatedAt": "2026-03-12T09:30:00Z"
+        }
+      ],
+      "userId": "é",
+      "available": null,
+      "expected": [
+        {
+          "holder": "home",
+          "module": "home-feed",
+          "version": "1.2.0",
+          "channel": "current",
+          "reason": "DEFAULT",
+          "props": {}
+        },
+        {
+          "holder": "orders",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "DEFAULT",
+          "props": {}
+        },
+        {
+          "holder": "order",
+          "module": "billing",
+          "version": "2.4.0",
+          "channel": "current",
+          "reason": "DEFAULT",
+          "props": {
+            "layout": "detail"
+          }
+        },
+        {
+          "holder": "help",
+          "module": "help-pages",
+          "version": "1.0.0",
+          "channel": null,
+          "reason": "PINNED",
+          "props": {}
+        }
+      ]
     }
   ],
   "releasePlan": [
@@ -15382,6 +16323,91 @@
               "\"b\""
             ],
             "savedEtag": "\"a\""
+          }
+        }
+      ]
+    },
+    {
+      "saved": null,
+      "defaults": null,
+      "refreshMs": 1000,
+      "jitterMs": 0,
+      "random": 0,
+      "name": "rollout 100 skips empty and missing user ids and hashes unicode ids",
+      "responses": [
+        {
+          "status": "changed",
+          "file": {
+            "format": 1,
+            "app": "shop",
+            "revision": 1000,
+            "updatedAt": "2026-03-12T09:30:00.000Z",
+            "signature": null,
+            "modules": [
+              {
+                "module": "billing",
+                "last": "2.3.1",
+                "current": "2.4.0",
+                "next": "2.5.0",
+                "rollout": 100,
+                "healthy": true,
+                "updatedAt": "2026-03-12T09:30:00Z"
+              }
+            ]
+          },
+          "etag": "\"r\""
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "module": "billing",
+          "userId": "",
+          "expected": {
+            "version": "2.4.0",
+            "origin": "network",
+            "revision": 1000,
+            "etag": "\"r\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              null
+            ],
+            "savedEtag": "\"r\""
+          }
+        },
+        {
+          "at": 1,
+          "module": "billing",
+          "userId": null,
+          "expected": {
+            "version": "2.4.0",
+            "origin": "network",
+            "revision": 1000,
+            "etag": "\"r\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              null
+            ],
+            "savedEtag": "\"r\""
+          }
+        },
+        {
+          "at": 2,
+          "module": "billing",
+          "userId": "日本語",
+          "expected": {
+            "version": "2.5.0",
+            "origin": "network",
+            "revision": 1000,
+            "etag": "\"r\"",
+            "fetches": 1,
+            "nextRefreshAt": 1000,
+            "sent": [
+              null
+            ],
+            "savedEtag": "\"r\""
           }
         }
       ]

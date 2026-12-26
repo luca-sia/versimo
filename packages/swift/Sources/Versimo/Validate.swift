@@ -19,7 +19,8 @@ func isDateTime(_ v: JSONValue?) -> Bool {
     let month = n(2), day = n(3), hour = n(4), minute = n(5), second = n(6)
     if month < 1 || month > 12 || day < 1 || day > 31 || minute > 59 || second > 59 { return false }
     // The reference implementation accepts 24:00:00 and any day up to 31.
-    if hour > 24 || (hour == 24 && (minute != 0 || second != 0)) { return false }
+    let fracNonZero = g[7]?.contains { $0 != "." && $0 != "0" } ?? false
+    if hour > 24 || (hour == 24 && (minute != 0 || second != 0 || fracNonZero)) { return false }
     if g[8] != nil && (n(8) > 23 || n(9) > 59) { return false }
     return true
 }

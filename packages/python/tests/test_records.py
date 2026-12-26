@@ -23,6 +23,14 @@ class RecordTests(unittest.TestCase):
             versimo.promote(make_record(), now="yesterday")
         self.assertEqual(ctx.exception.code, "INVALID_INPUT")
 
+    def test_lone_surrogates_hash_as_replacement_char(self):
+        self.assertEqual(versimo.bucket_for("billing", "\ud800"), versimo.bucket_for("billing", "\ufffd"))
+        self.assertEqual(versimo.bucket_for("billing", "\udc00"), versimo.bucket_for("billing", "\ufffd"))
+        self.assertEqual(versimo.bucket_for("\ud800", "user-1"), versimo.bucket_for("\ufffd", "user-1"))
+        self.assertEqual(versimo.bucket_for("billing", "\ud800😀"), versimo.bucket_for("billing", "\ufffd😀"))
+        rec = make_record(rollout=50)
+        self.assertEqual(versimo.resolve(rec, "\ud800"), versimo.resolve(rec, "\ufffd"))
+
 
 if __name__ == "__main__":
     unittest.main()

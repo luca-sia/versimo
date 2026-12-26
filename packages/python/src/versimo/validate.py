@@ -32,7 +32,8 @@ def _is_date_time(v: Any) -> bool:
     if not (1 <= month <= 12 and 1 <= day <= 31 and minute <= 59 and second <= 59):
         return False
     # The reference implementation accepts 24:00:00 and any day up to 31.
-    if hour > 24 or (hour == 24 and (minute, second) != (0, 0)):
+    frac = m.group(7)
+    if hour > 24 or (hour == 24 and (minute != 0 or second != 0 or (frac is not None and any(c != "0" for c in frac[1:])))):
         return False
     if m.group(8) is not None and (int(m.group(8)) > 23 or int(m.group(9)) > 59):
         return False

@@ -95,6 +95,19 @@ function resolves() {
   add('unhealthy beats rollout 100', record({ healthy: false, rollout: 100 }), 'user-1');
   add('unhealthy with no last stays on current', record({ healthy: false, last: null }), 'user-1');
   add('unhealthy with no user', record({ healthy: false }), null);
+  add('rollout 0 misses bucket 0', record({ rollout: 0 }), 'ünïcode-用户');
+  add('rollout 1 reaches bucket 0', record({ rollout: 1 }), 'ünïcode-用户');
+  add('rollout 99 misses bucket 99', record({ rollout: 99 }), '👨‍👩‍👧');
+  add('rollout 100 reaches bucket 99', record({ rollout: 100 }), '👨‍👩‍👧');
+  add('rollout 33 misses bucket 33', record({ rollout: 33 }), 'user-42');
+  add('rollout 34 reaches bucket 33', record({ rollout: 34 }), 'user-42');
+  add('rollout 100 with no user id (null)', record({ rollout: 100 }), null);
+  add('rollout 100 with empty user id', record({ rollout: 100 }), '');
+  add('rollout 50 with NFC accented id', record({ rollout: 50 }), '\u00e9');
+  add('rollout 50 with NFD accented id', record({ rollout: 50 }), 'e\u0301');
+  add('prerelease versions healthy at rollout 100', record({ last: '2.4.0-rc.1', current: '2.4.0', next: '2.5.0-beta.1', rollout: 100 }), 'user-1');
+  add('prerelease versions unhealthy falls back to last', record({ last: '2.4.0-rc.1', current: '2.4.0', next: '2.5.0-beta.1', rollout: 100, healthy: false }), 'user-1');
+  add('unhealthy with no last and no user stays on current', record({ healthy: false, last: null }), null);
   return cases;
 }
 
@@ -320,6 +333,8 @@ function validations() {
   add('updatedAt minute 60', record({ updatedAt: '2026-03-12T09:60:00Z' }));
   add('updatedAt second 60', record({ updatedAt: '2026-03-12T09:30:60Z' }));
   add('updatedAt 24:00:00 is accepted', record({ updatedAt: '2026-03-12T24:00:00Z' }));
+  add('updatedAt 24:00:00.000 is accepted', record({ updatedAt: '2026-03-12T24:00:00.000Z' }));
+  add('updatedAt 24:00:00.001', record({ updatedAt: '2026-03-12T24:00:00.001Z' }));
   add('updatedAt 24:00:01', record({ updatedAt: '2026-03-12T24:00:01Z' }));
   add('updatedAt offset +23:59', record({ updatedAt: '2026-03-12T09:30:00+23:59' }));
   add('updatedAt offset +24:00', record({ updatedAt: '2026-03-12T09:30:00+24:00' }));
@@ -345,6 +360,10 @@ function validations() {
   add('next equal to current', record({ next: '2.4.0' }));
   add('next below current', record({ next: '2.3.0' }));
   add('next prerelease of current', record({ next: '2.4.0-rc.1' }));
+  add('next differs from current only in build metadata', record({ current: '2.4.0+a', next: '2.4.0+b' }));
+  add('valid prerelease last of current', record({ last: '2.4.0-rc.1', current: '2.4.0' }));
+  add('valid large numeric prerelease ordering', record({ last: '1.0.0-9007199254740992', current: '1.0.0-9007199254740993', next: '1.0.0-9007199254740994' }));
+  add('next below current with large numeric prerelease', record({ last: null, current: '1.0.0-9007199254740993', next: '1.0.0-9007199254740992' }));
   add('last equal to current', record({ last: '2.4.0' }));
   add('last above current', record({ last: '3.0.0' }));
   add('rollout above 0 with no next', record({ next: null, rollout: 5 }));
@@ -376,6 +395,9 @@ function semvers() {
     ['1.0.0-rc.1+a', '1.0.0-rc.1+b'],
     ['0.0.0', '0.0.1'],
     ['99999999999999999999.0.0', '1.0.0'],
+    ['1.0.0-9007199254740992', '1.0.0-9007199254740993'],
+    ['9007199254740992.0.0', '9007199254740993.0.0'],
+    ['99999999999999999998.0.0', '99999999999999999999.0.0'],
   ];
   for (const [a, b] of pairs) {
     compare.push({ a, b, expected: compareSemver(a, b) });
@@ -577,6 +599,10 @@ function registryResolves() {
   add('empty list for a module', 'user-1', { billing: [], 'home-feed': ['1.2.0'], 'help-pages': ['1.0.0'] });
   add('empty available object means nothing in the app', 'user-1', {});
   add('no holders', 'user-1', null, modules, registry({ holders: [], routes: [] }));
+  add('rollout 100 with no user', null, null, [record({ module: 'billing', rollout: 100 }), ...modules.slice(1)]);
+  add('rollout 100 with empty user id', '', null, [record({ module: 'billing', rollout: 100 }), ...modules.slice(1)]);
+  add('rollout 50 with NFC accented id', '\u00e9', null, [record({ module: 'billing', rollout: 50 }), ...modules.slice(1)]);
+  add('rollout 50 with NFD accented id', 'e\u0301', null, [record({ module: 'billing', rollout: 50 }), ...modules.slice(1)]);
   return cases;
 }
 
@@ -602,6 +628,8 @@ function runtimeValidations() {
   add('format missing', without('format'));
   add('app empty', runtimeFile({ app: '' }));
   add('app too long', runtimeFile({ app: 'a'.repeat(201) }));
+  add('app with 100 emoji fits in 200 UTF-16 code units', runtimeFile({ app: '😀'.repeat(100) }));
+  add('app with 101 emoji is too long in UTF-16 code units', runtimeFile({ app: '😀'.repeat(101) }));
   add('revision negative', runtimeFile({ revision: -1 }));
   add('revision not whole', runtimeFile({ revision: 1.5 }));
   add('revision a string', runtimeFile({ revision: '1' }));
@@ -627,6 +655,8 @@ function runtimeBuilds() {
   ]);
   add('sorted by code point', [record({ module: 'b-mod' }), record({ module: 'a-mod' })]);
   add('no modules', []);
+  add('pre-1970 UTC timestamp clamps revision to 0', [record({ updatedAt: '1970-01-01T00:00:00+01:00' })]);
+  add('year 0000 timestamp clamps revision to 0', [record({ updatedAt: '0000-01-01T00:00:00Z' })]);
   return cases;
 }
 
@@ -696,6 +726,7 @@ async function runtimeScenarios() {
   const a = runtimeFile({ revision: 1000 }, [runtimeModule({ current: '2.4.0', next: null, rollout: 0 })]);
   const b = runtimeFile({ revision: 2000 }, [runtimeModule({ last: '2.4.0', current: '2.5.0', next: null, rollout: 0 })]);
   const d = runtimeFile({ revision: 1 }, [runtimeModule({ last: null, current: '2.0.0', next: null, rollout: 0 })]);
+  const r100 = runtimeFile({ revision: 1000 }, [runtimeModule({ current: '2.4.0', next: '2.5.0', rollout: 100 })]);
   const changed = (file: unknown, etag: string | null): ScriptedResponse => ({ status: 'changed', file, etag });
   const unchanged: ScriptedResponse = { status: 'unchanged' };
   const error: ScriptedResponse = { status: 'error' };
@@ -794,6 +825,12 @@ async function runtimeScenarios() {
       saved: savedCopy(b, '"b"'),
       responses: [changed(a, '"a"')],
       steps: [step(0), step(1)],
+    },
+    {
+      ...base,
+      name: 'rollout 100 skips empty and missing user ids and hashes unicode ids',
+      responses: [changed(r100, '"r"')],
+      steps: [step(0, 'billing', ''), step(1, 'billing', null), step(2, 'billing', '日本語')],
     },
   ];
   const out = [];
