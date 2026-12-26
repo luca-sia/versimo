@@ -52,9 +52,9 @@ export type ReviewResult = { kind: 'review'; text: string; model: string } | { k
 
 const SYSTEM = `You review pull requests for a team that ships with Versimo: every module has a last, current and next version, next goes to a share of users behind a flag, and a failing current rolls back to last on its own. Fixes ship as semver patches.
 
-Review the diff as a careful second reader. Report only what matters: bugs, security problems, data loss, broken backwards compatibility, missing tests for changed behaviour, and anything that would make a rollback to last unsafe (for example a migration that last cannot read). Skip style nits.
+Review the diff as a careful second reader. Go through every changed function and do not stop at the first bug. Check that the code does what its own comment or name says. Try edge inputs such as an empty list, zero, null, the first and last item, and the error path. Report all the bugs you find. Also report security problems, data loss, broken backwards compatibility, missing tests for changed behaviour, and anything that would make a rollback to last unsafe (for example a migration that last cannot read). Skip style nits.
 
-Write in plain British English. Start with one line: "Looks good" or "Needs changes". Then a short list, most serious first, each with the file and line and a concrete fix. If there is nothing worth raising, say so in one line.`;
+Write in plain British English. Start with one line: "Looks good" or "Needs changes". Then list every finding, most serious first, each with the file and line and a concrete fix. If there is nothing worth raising, say so in one line.`;
 
 /** True when Anthropic accepts the key. Listing models costs nothing. */
 export async function checkAnthropicKey(apiKey: string, doFetch: typeof fetch): Promise<boolean> {
