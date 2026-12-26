@@ -164,6 +164,9 @@ const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
 const GITHUB_CALLBACK = '/app/github/callback';
 const GITHUB_STATE_TTL = 15 * 60;
+const GITHUB_PERSON = 'versimo_github';
+const GITHUB_PERSON_TTL = 15 * 60;
+const GITHUB_PERSON_PURPOSE = 'github-person';
 const REPO = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
@@ -231,6 +234,15 @@ interface GithubState {
   project: string;
   /** The installation the person picked, when they have several. */
   installation?: number;
+}
+
+/** The person's own GitHub token, sealed in a short cookie so they can pick from what they can see. */
+interface GithubPerson {
+  uid: string;
+  project: string;
+  installation: number;
+  token: string;
+  exp: number;
 }
 
 const redirect = (location: string, cookies: string[] = []) => {
@@ -1431,12 +1443,35 @@ export function createApp(deps: Deps) {
     return redirect(app.authorizeUrl(await sign(state, config.sessionSecret, GITHUB_STATE_TTL)));
   }
 
+  const githubPersonPath = (projectId: string) => `/api/projects/${projectId}/github`;
+
+  async function githubPersonCookie(person: Omit<GithubPerson, 'exp'>): Promise<string> {
+    const text = JSON.stringify({ ...person, exp: Date.now() + GITHUB_PERSON_TTL * 1000 } satisfies GithubPerson);
+    const sealed = await seal(text, config.sessionSecret, GITHUB_PERSON_PURPOSE);
+    return cookie(GITHUB_PERSON, sealed, githubPersonPath(person.project), GITHUB_PERSON_TTL);
+  }
+
+  /** The person's GitHub token, only for the same person, project and installation. */
+  async function githubPersonToken(request: Request, s: Session, projectId: string, installationId: number): Promise<string | null> {
+    const text = await unseal(readCookie(request, GITHUB_PERSON) ?? '', config.sessionSecret, GITHUB_PERSON_PURPOSE);
+    if (!text) return null;
+    const person = JSON.parse(text) as GithubPerson;
+    const same = person.uid === s.uid && person.project === projectId && person.installation === installationId;
+    return same && person.exp > Date.now() ? person.token : null;
+  }
+
   async function githubCallback(request: Request, url: URL): Promise<Response> {
     const app = github();
     const s = await session(request);
     const state = await verify<GithubState>(url.searchParams.get('state') ?? undefined, config.sessionSecret);
+    if (url.searchParams.get('setup_action') === 'request') {
+      // They may only ask for the app. Nothing is connected until an owner approves it, whatever else they can see.
+      const project = s && state?.uid === s.uid ? `project=${encodeURIComponent(state.project)}&` : '';
+      return redirect(`/app?${project}github=requested`);
+    }
     if (!s || !state || state.uid !== s.uid) return redirect('/app?github=expired');
-    const back = (result: string) => redirect(`/app?project=${encodeURIComponent(state.project)}&github=${result}`);
+    const back = (result: string, cookies: string[] = []) =>
+      redirect(`/app?project=${encodeURIComponent(state.project)}&github=${result}`, cookies);
     if (!(await store.getProject(s.uid, state.project))) return redirect('/app?github=expired');
 
     const code = url.searchParams.get('code');
@@ -1444,8 +1479,9 @@ export function createApp(deps: Deps) {
     let installationId = given === null ? (state.installation ?? null) : Number(given);
     if (!code || (installationId !== null && (!Number.isSafeInteger(installationId) || installationId <= 0))) return back('cancelled');
     try {
-      const installs = await app.userInstallations(code);
-      if (!installs) return back('denied');
+      const token = await app.userToken(code);
+      if (!token) return back('denied');
+      const installs = await app.userInstallations(token);
       if (installationId === null) {
         if (installs.length === 0) return await githubInstall(s, state.project);
         if (installs.length > 1) {
@@ -1457,14 +1493,15 @@ export function createApp(deps: Deps) {
       }
       if (!installs.some((i) => i.id === installationId)) return back('denied');
 
-      const repos = await app.repositories(installationId);
+      const repos = await app.userRepositories(token, installationId);
       const linked = await store.getGithub(s.uid, state.project);
       const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
       const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
       await store.setGithub(s.uid, state.project, { installationId, repo });
-      if (!repo) return back('choose');
+      const person = [await githubPersonCookie({ uid: s.uid, project: state.project, installation: installationId, token })];
+      if (!repo) return back('choose', person);
       await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
-      return back('connected');
+      return back('connected', person);
     } catch (error) {
       logFailure('github_callback', error);
       return back('failed');
@@ -1475,27 +1512,31 @@ export function createApp(deps: Deps) {
     const method = request.method;
     if (method === 'DELETE') {
       await store.setGithub(s.uid, projectId, null);
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: 204, headers: { 'set-cookie': cookie(GITHUB_PERSON, '', githubPersonPath(projectId), 0) } });
     }
     const link = await store.getGithub(s.uid, projectId);
     if (method === 'GET') {
-      if (!link) return json({ github: null, repos: [] });
+      if (!link) return json({ github: null, repos: [], listed: false });
+      const token = await githubPersonToken(request, s, projectId, link.installationId);
+      if (!token) return json({ github: link, repos: [], listed: false });
       const app = github();
       try {
-        return json({ github: link, repos: await app.repositories(link.installationId) });
+        return json({ github: link, repos: await app.userRepositories(token, link.installationId), listed: true });
       } catch (error) {
         // The link is still shown, so the person can disconnect it.
         logFailure('github_repositories', error);
-        return json({ github: link, repos: [], error: 'GitHub did not list the repositories. Try again later, or connect again.' });
+        return json({ github: link, repos: [], listed: false, error: 'GitHub did not list the repositories. Try again later, or disconnect and connect again.' });
       }
     }
     if (method === 'PUT') {
       if (!link) throw new HttpError(409, 'Install the GitHub app for this project first');
       const wanted = (await body(request)).repo;
       if (typeof wanted !== 'string' || !REPO.test(wanted)) throw new HttpError(400, 'repo must be owner/name');
+      const token = await githubPersonToken(request, s, projectId, link.installationId);
+      if (!token) throw new HttpError(409, 'That list of repositories is too old. Refresh the page and choose again.');
       const app = github();
-      const repo = (await app.repositories(link.installationId)).find((r) => r.toLowerCase() === wanted.toLowerCase());
-      if (!repo) throw new HttpError(400, `The GitHub app cannot see ${wanted}`);
+      const repo = (await app.userRepositories(token, link.installationId)).find((r) => r.toLowerCase() === wanted.toLowerCase());
+      if (!repo) throw new HttpError(400, `You and the GitHub app both need write access to ${wanted}`);
       const next = { installationId: link.installationId, repo };
       await store.setGithub(s.uid, projectId, next);
       const imported = await importModules(projectId, await app.moduleVersions(link.installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
