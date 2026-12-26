@@ -34,6 +34,8 @@ interface Fake {
   messages: any[];
   reviews: { path: string; body: any }[];
   calls: string[];
+  /** What each person may do in acme/shop. Anyone else can read, as in a public repo. */
+  access: Record<string, string>;
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -46,6 +48,7 @@ function fakes(over: Partial<Fake> = {}) {
     messages: [],
     reviews: [],
     calls: [],
+    access: {},
     ...over,
   };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -76,6 +79,11 @@ function fakes(over: Partial<Fake> = {}) {
     if (url.host === 'api.github.com') {
       if (/^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)) {
         return Response.json({ token: 'inst', expires_at: '2026-12-01T00:00:00Z' }, { status: 201 });
+      }
+      const who = /^\/repos\/acme\/shop\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+      if (who) {
+        const permission = s.access[decodeURIComponent(who[1]!)] ?? 'read';
+        return permission === 'broken' ? new Response('{}', { status: 502 }) : Response.json({ permission });
       }
       if (url.pathname === '/repos/acme/shop/pulls/7' && headers.get('accept') === 'application/vnd.github.diff') {
         return new Response(s.diff);
@@ -237,6 +245,42 @@ describe('AI review on pull requests', () => {
     const none = await setup();
     await none.store.setGithub(none.user.id, none.project.id, { installationId: 42, repo: 'acme/shop' });
     assert.deepEqual(await (await none.hook('pull_request', pr())).json(), { ignored: true });
+  });
+
+  // GitHub calls a member whose membership is private CONTRIBUTOR or NONE in a webhook.
+  it('reviews a pull request from someone GitHub does not name as a member but who can push', async () => {
+    for (const [association, permission] of [['CONTRIBUTOR', 'admin'], ['NONE', 'write']] as const) {
+      const { hook, settle, fake } = await ready('fast', { access: { ada: permission } });
+      const base = pr();
+      const payload = { ...base, pull_request: { ...base.pull_request, author_association: association, user: { login: 'ada' } } };
+      assert.deepEqual(await (await hook('pull_request', payload)).json(), { review: 'queued' });
+      await settle();
+      assert.equal(fake.reviews.length, 1);
+    }
+  });
+
+  it('skips a pull request when the author cannot push, or GitHub does not say', async () => {
+    for (const permission of ['read', 'none', 'broken']) {
+      const { hook, settle, fake } = await ready('fast', { access: { 'eve[bot]': permission } });
+      const base = pr();
+      const payload = { ...base, pull_request: { ...base.pull_request, author_association: 'CONTRIBUTOR', user: { login: 'eve[bot]' } } };
+      const res = await hook('pull_request', payload);
+      assert.equal(res.status, 202);
+      assert.deepEqual(await res.json(), { ignored: true });
+      await settle();
+      assert.ok(fake.calls.includes('GET api.github.com/repos/acme/shop/collaborators/eve%5Bbot%5D/permission'));
+      assert.equal(fake.messages.length, 0);
+      assert.equal(fake.reviews.length, 0);
+    }
+  });
+
+  it('asks GitHub about the author only for a project that has reviews on', async () => {
+    const { hook, store, user, project, fake } = await setup();
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    const base = pr();
+    const payload = { ...base, pull_request: { ...base.pull_request, author_association: 'CONTRIBUTOR', user: { login: 'ada' } } };
+    assert.deepEqual(await (await hook('pull_request', payload)).json(), { ignored: true });
+    assert.deepEqual(fake.calls, []);
   });
 
   it('does not send a diff that is too big, and says so on the pull request', async () => {
