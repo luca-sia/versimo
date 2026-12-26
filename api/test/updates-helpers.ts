@@ -182,9 +182,7 @@ export async function updatesApp(
   const store = opts.store ?? new MemoryStore();
   const readKey = opts.readKey ?? READ_KEY;
   const deployKey = opts.deployKey ?? DEPLOY_KEY;
-  const ownerId = opts.store
-    ? (await store.upsertUser({ issuer: 'https://idp.test', subject: `owner-${randomUUID()}`, email: null, name: null })).id
-    : 'owner-1';
+  const ownerId = (await store.upsertUser({ issuer: 'https://idp.test', subject: `owner-${randomUUID()}`, email: null, name: null })).id;
   const project = await store.createProject(ownerId, 'Mobile');
   await store.setKey(ownerId, project.id, 'read', hex(readKey));
   await store.setKey(ownerId, project.id, 'deploy', hex(deployKey));
@@ -203,7 +201,7 @@ export async function updatesApp(
         body: body === undefined ? undefined : body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
       }),
     );
-  return { app, store, project, bucket, deploy, readKey, deployKey };
+  return { app, store, ownerId, project, bucket, deploy, readKey, deployKey };
 }
 
 /** The headers a stock expo-updates client sends on a manifest check. */

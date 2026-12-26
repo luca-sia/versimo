@@ -32,24 +32,54 @@ async function key(secret: string): Promise<CryptoKey> {
   ]);
 }
 
-/** `payload.signature`, with an expiry inside the payload. */
-export async function sign(value: object, secret: string, ttlSeconds: number, now = Date.now()): Promise<string> {
-  const body = b64url(enc.encode(JSON.stringify({ ...value, exp: Math.floor(now / 1000) + ttlSeconds })));
+export interface TokenOptions {
+  purpose?: string;
+  now?: number;
+}
+
+function tokenOptions(options?: number | TokenOptions): { purpose?: string; now: number } {
+  if (typeof options === 'number') return { now: options };
+  return { purpose: options?.purpose, now: options?.now ?? Date.now() };
+}
+
+/** `payload.signature`, with an expiry and optional purpose inside the payload. */
+export async function sign(
+  value: object,
+  secret: string,
+  ttlSeconds: number,
+  options?: number | TokenOptions,
+): Promise<string> {
+  const { purpose, now } = tokenOptions(options);
+  if (purpose === '') throw new Error('Token purpose must not be empty');
+  const payload: Record<string, unknown> = { ...value, exp: Math.floor(now / 1000) + ttlSeconds };
+  if (purpose !== undefined) payload.purpose = purpose;
+  else delete payload.purpose;
+  const body = b64url(enc.encode(JSON.stringify(payload)));
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await key(secret), enc.encode(body)));
   return `${body}.${b64url(sig)}`;
 }
 
-/** The payload, or null when the token is missing, tampered with or expired. */
-export async function verify<T>(token: string | undefined, secret: string, now = Date.now()): Promise<T | null> {
+/** The payload, or null when the token is missing, tampered with, expired or for another purpose. */
+export async function verify<T>(
+  token: string | undefined,
+  secret: string,
+  options?: number | TokenOptions,
+): Promise<T | null> {
   if (!token) return null;
+  const { purpose, now } = tokenOptions(options);
+  if (purpose === '') return null;
   const [body, sig, extra] = token.split('.');
   if (!body || !sig || extra !== undefined) return null;
   try {
     const ok = await crypto.subtle.verify('HMAC', await key(secret), fromB64url(sig), enc.encode(body));
     if (!ok) return null;
-    const value = JSON.parse(dec.decode(fromB64url(body))) as T & { exp?: number };
-    if (typeof value.exp !== 'number' || value.exp * 1000 <= now) return null;
-    return value;
+    const value = JSON.parse(dec.decode(fromB64url(body))) as unknown;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (typeof record.exp !== 'number' || !Number.isFinite(record.exp) || record.exp * 1000 <= now) return null;
+    const got = Object.hasOwn(record, 'purpose') ? record.purpose : undefined;
+    if (got !== purpose) return null;
+    return record as T;
   } catch {
     return null;
   }

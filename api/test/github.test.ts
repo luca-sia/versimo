@@ -197,10 +197,56 @@ describe('connect a repo', () => {
 
   it('refuses a state from another person or no state at all', async () => {
     const { app, session, project, store, user } = await setup();
-    const forged = await sign({ uid: 'someone-else', project: project.id }, base.sessionSecret, 600);
-    for (const state of [forged, 'nope', '']) {
+    const stranger = await store.upsertUser({ issuer: base.issuer, subject: 'other', email: null, name: 'Other' });
+    const otherUser = await sign({ uid: stranger.id, project: project.id }, base.sessionSecret, 600, { purpose: 'github-state' });
+    const plain = await sign({ uid: 'someone-else', project: project.id }, base.sessionSecret, 600);
+    for (const state of [otherUser, plain, 'nope', '']) {
       const res = await callback(app, session, { code: 'good-code', installation_id: '42', state });
       assert.equal(res.headers.get('location'), '/app?github=expired');
+    }
+    assert.equal(await store.getGithub(user.id, project.id), null);
+  });
+
+  it('refuses a GitHub state as a session or sign in cookie, and refuses other tokens as state', async () => {
+    const { app, session, project, store, user } = await setup();
+    const installed = await installState(app, session, project.id);
+    const connected = await connectState(app, session, project.id);
+    for (const state of [installed, connected]) {
+      const me = await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: `versimo_session=${state}` } }));
+      assert.deepEqual(await me.json(), { user: null });
+      const projects = await app(new Request(`${ORIGIN}/api/projects`, { headers: { cookie: `versimo_session=${state}` } }));
+      assert.equal(projects.status, 401);
+      const signInRes = await app(
+        new Request(`${ORIGIN}/app/callback?code=good-code&state=s`, { headers: { cookie: `versimo_signin=${state}` } }),
+      );
+      assert.equal(signInRes.headers.get('location'), '/app?signin=expired');
+    }
+
+    const sessionToken = session.slice('versimo_session='.length);
+    const signInToken = await sign({ state: 's', nonce: 'n', verifier: 'v', back: '/app' }, base.sessionSecret, 600, { purpose: 'signin' });
+    const plainState = await sign({ uid: user.id, project: project.id }, base.sessionSecret, 600);
+    for (const state of [sessionToken, signInToken, plainState]) {
+      const res = await callback(app, session, { code: 'good-code', installation_id: '42', state });
+      assert.equal(res.headers.get('location'), '/app?github=expired');
+      const req = await callback(app, session, { setup_action: 'request', state });
+      assert.equal(req.headers.get('location'), '/app?github=requested');
+    }
+    assert.equal(await store.getGithub(user.id, project.id), null);
+  });
+
+  it('refuses a GitHub state whose project or uid is missing', async () => {
+    const { app, session, project, store, user } = await setup();
+    const opts = { purpose: 'github-state' };
+    const missingProject = await sign({ uid: user.id }, base.sessionSecret, 600, opts);
+    const emptyProject = await sign({ uid: user.id, project: '' }, base.sessionSecret, 600, opts);
+    const badProject = await sign({ uid: user.id, project: 'not-a-uuid' }, base.sessionSecret, 600, opts);
+    const missingUid = await sign({ project: project.id }, base.sessionSecret, 600, opts);
+    const emptyUid = await sign({ uid: '', project: project.id }, base.sessionSecret, 600, opts);
+    for (const state of [missingProject, emptyProject, badProject, missingUid, emptyUid]) {
+      const res = await callback(app, session, { code: 'good-code', installation_id: '42', state });
+      assert.equal(res.headers.get('location'), '/app?github=expired');
+      const req = await callback(app, session, { setup_action: 'request', state });
+      assert.equal(req.headers.get('location'), '/app?github=requested');
     }
     assert.equal(await store.getGithub(user.id, project.id), null);
   });

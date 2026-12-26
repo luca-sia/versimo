@@ -752,6 +752,31 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.sessionEnded(sid), false);
     });
 
+    it('reports a session active only while the person exists and the sid has not ended', async () => {
+      const store = await make();
+      const me = await store.upsertUser(identity('active-me'));
+      const other = await store.upsertUser(identity('active-other'));
+      const sid = `sid-${crypto.randomUUID()}`;
+      assert.equal(await store.sessionActive(me.id), true);
+      assert.equal(await store.sessionActive(me.id, sid), true);
+      assert.equal(await store.sessionActive(crypto.randomUUID()), false);
+      assert.equal(await store.sessionActive(crypto.randomUUID(), sid), false);
+
+      await store.endSession(sid, `jti-${crypto.randomUUID()}`, 3600);
+      assert.equal(await store.sessionActive(me.id, sid), false);
+      assert.equal(await store.sessionActive(me.id, `${sid}-other`), true);
+      assert.equal(await store.sessionActive(me.id), true);
+
+      await store.eraseUser(me.id);
+      assert.equal(await store.sessionActive(me.id), false);
+      assert.equal(await store.sessionActive(me.id, `${sid}-other`), false);
+      assert.equal(await store.sessionActive(other.id), true);
+
+      const rejoined = await store.upsertUser(identity('active-me'));
+      assert.equal(await store.sessionActive(me.id), false);
+      assert.equal(await store.sessionActive(rejoined.id), true);
+    });
+
     it('finds a person by issuer and subject, and not after erase', async () => {
       const store = await make();
       const other = await store.upsertUser(identity('first'));
@@ -817,6 +842,28 @@ function contract(name: string, make: () => Promise<Store>) {
 }
 
 contract('memory', async () => new MemoryStore());
+
+describe('postgres sessionActive query count', () => {
+  it('checks the person and the ended session in one query', async () => {
+    const queries: { text: string; values: unknown[] }[] = [];
+    const fakeSql = (async (parts: TemplateStringsArray, ...values: unknown[]) => {
+      queries.push({ text: parts.join('?'), values });
+      return [{ '?column?': 1 }];
+    }) as unknown as postgres.Sql;
+    const store = new PgStore(fakeSql);
+    const uid = '11111111-1111-4111-8111-111111111111';
+    assert.equal(await store.sessionActive(uid, 'sid-1'), true);
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries[0]!.values, [uid, 'sid-1']);
+    assert.match(queries[0]!.text, /users/);
+    assert.match(queries[0]!.text, /ended_sessions/);
+
+    queries.length = 0;
+    assert.equal(await store.sessionActive(uid), true);
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries[0]!.values, [uid]);
+  });
+});
 
 // Runs when DATABASE_URL points at an empty Postgres. CI starts Postgres 18 for it.
 const url = process.env.DATABASE_URL;

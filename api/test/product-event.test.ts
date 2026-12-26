@@ -13,20 +13,22 @@ const config: Config = {
   appOrigin: 'https://versimo.test',
 };
 
-async function sessionCookie(): Promise<string> {
-  const token = await sign({ uid: 'user-1', name: null, email: null }, config.sessionSecret, 3600);
+async function sessionCookie(userId: string): Promise<string> {
+  const token = await sign({ uid: userId, name: null, email: null }, config.sessionSecret, 3600);
   return `versimo_session=${token}`;
 }
 
 describe('product events', () => {
   it('records project and release actions with no personal data', async () => {
     const seen: Array<{ name: ProductEventName; action?: string }> = [];
+    const store = new MemoryStore();
+    const user = await store.upsertUser({ issuer: config.issuer, subject: 'user-1', email: null, name: null });
     const app = createApp({
-      store: new MemoryStore(),
+      store,
       config,
       product: (name, action) => seen.push(action ? { name, action } : { name }),
     });
-    const session = await sessionCookie();
+    const session = await sessionCookie(user.id);
     const call = (method: string, path: string, body?: unknown) =>
       app(
         new Request(config.appOrigin + path, {
@@ -57,6 +59,7 @@ describe('product events', () => {
     assert.equal(seen[3]?.action, 'draft');
     const text = JSON.stringify(seen);
     assert.equal(text.includes('Billing'), false);
+    assert.equal(text.includes(user.id), false);
     assert.equal(text.includes('user-1'), false);
   });
 });
