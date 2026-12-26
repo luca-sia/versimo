@@ -34,6 +34,10 @@ interface GitHubState {
   userInstalls: Record<string, number[]>;
   repos: Record<number, string[]>;
   tags: Record<string, string[]>;
+  /** Installations GitHub has suspended. */
+  suspended: number[];
+  /** Installations whose repositories GitHub does not list. */
+  broken: number[];
   calls: string[];
 }
 
@@ -42,6 +46,8 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     userInstalls: { 'good-code': [42] },
     repos: { 42: ['acme/shop'] },
     tags: { 'acme/shop': ['billing/v2.4.0', 'billing/v2.3.1', 'search/v1.0.0-rc.1', 'v9.9.9'] },
+    suspended: [],
+    broken: [],
     calls: [],
     ...state,
   };
@@ -57,7 +63,7 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     }
     if (url.pathname === '/user/installations') {
       const code = auth.replace('Bearer user-', '');
-      return Response.json({ installations: (s.userInstalls[code] ?? []).map((id) => ({ id })) });
+      return Response.json({ installations: (s.userInstalls[code] ?? []).map((id) => ({ id, account: { login: `acct-${id}` }, suspended_at: s.suspended.includes(id) ? '2026-12-01T00:00:00Z' : null })) });
     }
     const tokenMatch = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname);
     if (tokenMatch && method === 'POST') {
@@ -66,6 +72,7 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     }
     if (url.pathname === '/installation/repositories') {
       const id = Number(auth.replace('Bearer inst-', ''));
+      if (s.broken.includes(id)) return new Response('{}', { status: 502 });
       return Response.json({ repositories: (s.repos[id] ?? []).map((full_name) => ({ full_name })) });
     }
     const tagMatch = /^\/repos\/([^/]+)\/([^/]+)\/tags$/.exec(url.pathname);
@@ -101,6 +108,15 @@ async function installState(app: ReturnType<typeof createApp>, session: string, 
   assert.equal(res.status, 302);
   const target = new URL(res.headers.get('location')!);
   assert.equal(target.origin + target.pathname, 'https://github.com/apps/versimo/installations/new');
+  return target.searchParams.get('state')!;
+}
+
+async function connectState(app: ReturnType<typeof createApp>, session: string, projectId: string, query = '') {
+  const res = await app(new Request(`${ORIGIN}/api/projects/${projectId}/github/connect${query}`, { headers: { cookie: session } }));
+  assert.equal(res.status, 302);
+  const target = new URL(res.headers.get('location')!);
+  assert.equal(target.origin + target.pathname, 'https://github.com/login/oauth/authorize');
+  assert.equal(target.searchParams.get('client_id'), 'gh-client');
   return target.searchParams.get('state')!;
 }
 
@@ -181,6 +197,65 @@ describe('connect a repo', () => {
     const put = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'ACME/shop' });
     assert.equal(put.status, 200);
     assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
+  });
+
+  it('connects again when the app is already installed', async () => {
+    const { app, session, project, store, user } = await setup();
+    const state = await connectState(app, session, project.id);
+    const res = await callback(app, session, { code: 'good-code', state });
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=connected`);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/shop' });
+  });
+
+  it('goes on to install when the app is not installed, or only suspended', async () => {
+    for (const gh of [fakeGitHub({ userInstalls: { 'good-code': [] } }), fakeGitHub({ suspended: [42] })]) {
+      const { app, session, project, store, user } = await setup(config, gh);
+      const state = await connectState(app, session, project.id);
+      const res = await callback(app, session, { code: 'good-code', state });
+      const target = new URL(res.headers.get('location')!);
+      assert.equal(target.origin + target.pathname, 'https://github.com/apps/versimo/installations/new');
+      assert.ok(target.searchParams.get('state'));
+      assert.equal(await store.getGithub(user.id, project.id), null);
+    }
+  });
+
+  it('asks which account when there are several, and checks the pick', async () => {
+    const gh = fakeGitHub({ userInstalls: { 'good-code': [42, 43] }, repos: { 42: ['acme/shop'], 43: ['ada/site'] } });
+    const { app, session, project, store, user } = await setup(config, gh);
+    const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    const target = new URL(res.headers.get('location')!, ORIGIN);
+    assert.equal(target.searchParams.get('github'), 'account');
+    assert.equal(target.searchParams.get('accounts'), '42:acct-42,43:acct-43');
+    assert.equal(await store.getGithub(user.id, project.id), null);
+
+    const forged = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id, '?installation=777') });
+    assert.equal(forged.headers.get('location'), `/app?project=${project.id}&github=denied`);
+    const picked = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id, '?installation=43') });
+    assert.equal(picked.headers.get('location'), `/app?project=${project.id}&github=connected`);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 43, repo: 'ada/site' });
+  });
+
+  it('keeps the connected repo when the app is given more repos', async () => {
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, user } = await setup(config, gh);
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=connected`);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/shop' });
+  });
+
+  it('goes back to the app when GitHub fails, and still shows the link', async () => {
+    const { app, session, project, store, user, call } = await setup(config, fakeGitHub({ broken: [42] }));
+    const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=failed`);
+    assert.equal(await store.getGithub(user.id, project.id), null);
+
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    const got = await call('GET', `/api/projects/${project.id}/github`);
+    assert.equal(got.status, 200);
+    const body: any = await got.json();
+    assert.deepEqual([body.github.repo, body.repos], ['acme/shop', []]);
+    assert.match(body.error, /GitHub did not list/);
   });
 
   it('needs an installation before a repo can be picked, and disconnects', async () => {

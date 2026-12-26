@@ -229,6 +229,8 @@ type PatchOutcome =
 interface GithubState {
   uid: string;
   project: string;
+  /** The installation the person picked, when they have several. */
+  installation?: number;
 }
 
 const redirect = (location: string, cookies: string[] = []) => {
@@ -1416,6 +1418,19 @@ export function createApp(deps: Deps) {
     return redirect(app.installUrl(state));
   }
 
+  /**
+   * Connects an app that is already installed. GitHub does not send people back
+   * from its install page when there is nothing new to install, so this asks who
+   * they are instead, and the callback finds their installations.
+   */
+  async function githubConnect(s: Session, projectId: string, url: URL): Promise<Response> {
+    const app = github();
+    const picked = Number(url.searchParams.get('installation'));
+    const state: GithubState = { uid: s.uid, project: projectId };
+    if (Number.isSafeInteger(picked) && picked > 0) state.installation = picked;
+    return redirect(app.authorizeUrl(await sign(state, config.sessionSecret, GITHUB_STATE_TTL)));
+  }
+
   async function githubCallback(request: Request, url: URL): Promise<Response> {
     const app = github();
     const s = await session(request);
@@ -1425,16 +1440,35 @@ export function createApp(deps: Deps) {
     if (!(await store.getProject(s.uid, state.project))) return redirect('/app?github=expired');
 
     const code = url.searchParams.get('code');
-    const installationId = Number(url.searchParams.get('installation_id'));
-    if (!code || !Number.isSafeInteger(installationId) || installationId <= 0) return back('cancelled');
-    if (!(await app.userHasInstallation(code, installationId))) return back('denied');
+    const given = url.searchParams.get('installation_id');
+    let installationId = given === null ? (state.installation ?? null) : Number(given);
+    if (!code || (installationId !== null && (!Number.isSafeInteger(installationId) || installationId <= 0))) return back('cancelled');
+    try {
+      const installs = await app.userInstallations(code);
+      if (!installs) return back('denied');
+      if (installationId === null) {
+        if (installs.length === 0) return await githubInstall(s, state.project);
+        if (installs.length > 1) {
+          // Only names to show. The pick comes back through githubConnect and is checked again.
+          const accounts = installs.slice(0, 50).map((i) => `${i.id}:${i.account}`).join(',');
+          return redirect(`/app?project=${encodeURIComponent(state.project)}&github=account&accounts=${encodeURIComponent(accounts)}`);
+        }
+        installationId = installs[0]!.id;
+      }
+      if (!installs.some((i) => i.id === installationId)) return back('denied');
 
-    const repos = await app.repositories(installationId);
-    const repo = repos.length === 1 ? repos[0]! : null;
-    await store.setGithub(s.uid, state.project, { installationId, repo });
-    if (!repo) return back('choose');
-    await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
-    return back('connected');
+      const repos = await app.repositories(installationId);
+      const linked = await store.getGithub(s.uid, state.project);
+      const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
+      const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
+      await store.setGithub(s.uid, state.project, { installationId, repo });
+      if (!repo) return back('choose');
+      await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
+      return back('connected');
+    } catch (error) {
+      logFailure('github_callback', error);
+      return back('failed');
+    }
   }
 
   async function githubProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1446,7 +1480,14 @@ export function createApp(deps: Deps) {
     const link = await store.getGithub(s.uid, projectId);
     if (method === 'GET') {
       if (!link) return json({ github: null, repos: [] });
-      return json({ github: link, repos: await github().repositories(link.installationId) });
+      const app = github();
+      try {
+        return json({ github: link, repos: await app.repositories(link.installationId) });
+      } catch (error) {
+        // The link is still shown, so the person can disconnect it.
+        logFailure('github_repositories', error);
+        return json({ github: link, repos: [], error: 'GitHub did not list the repositories. Try again later, or connect again.' });
+      }
     }
     if (method === 'PUT') {
       if (!link) throw new HttpError(409, 'Install the GitHub app for this project first');
@@ -1647,6 +1688,7 @@ export function createApp(deps: Deps) {
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);
+    if (sub === 'github' && moduleName === 'connect' && !action && method === 'GET') return githubConnect(s, p.id, url);
     if (sub === 'history' && !moduleName && method === 'GET') {
       return json({ history: await store.listHistory(p.id, historyLimit(url)) });
     }
