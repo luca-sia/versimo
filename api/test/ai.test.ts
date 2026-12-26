@@ -50,6 +50,10 @@ interface Fake {
   access: Record<string, string>;
   /** Guide files on the default branch. "broken" makes GitHub fail, "hang" makes it never answer. */
   guide: Record<string, string>;
+  /** Status to answer from Anthropic /v1/messages, or 'network' to fail the call. */
+  anthropicFail?: number | 'network';
+  /** Which GitHub call should fail with 502, or 'network' on compare. */
+  githubFail?: 'token' | 'compare' | 'file' | 'pr' | 'network';
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -78,6 +82,19 @@ function fakes(over: Partial<Fake> = {}) {
       }
       if (url.pathname === '/v1/models') return Response.json({ data: [{ id: 'claude-haiku-5-5', type: 'model' }], has_more: false });
       if (url.pathname === '/v1/messages') {
+        if (s.anthropicFail === 'network') throw new TypeError('fetch failed');
+        if (s.anthropicFail) {
+          const type =
+            s.anthropicFail === 401
+              ? 'authentication_error'
+              : s.anthropicFail === 403
+                ? 'permission_error'
+                : 'api_error';
+          return Response.json(
+            { type: 'error', error: { type, message: 'failed' } },
+            { status: s.anthropicFail, headers: s.anthropicFail >= 500 ? { 'retry-after': '0' } : {} },
+          );
+        }
         const body = JSON.parse(String(init?.body));
         s.messages.push({ body, beta: headers.get('anthropic-beta') });
         return Response.json({
@@ -93,6 +110,7 @@ function fakes(over: Partial<Fake> = {}) {
     }
     if (url.host === 'api.github.com') {
       if (/^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)) {
+        if (s.githubFail === 'token') return new Response('{}', { status: 502 });
         return Response.json({ token: 'inst', expires_at: '2026-12-01T00:00:00Z' }, { status: 201 });
       }
       const who = /^\/repos\/acme\/shop\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
@@ -104,10 +122,13 @@ function fakes(over: Partial<Fake> = {}) {
         return new Response(s.diff);
       }
       if (url.pathname === '/repos/acme/shop/compare/billing/v2.4.0...billing/v2.5.0') {
+        if (s.githubFail === 'network') throw new TypeError('fetch failed');
+        if (s.githubFail === 'compare') return new Response('{}', { status: 502 });
         if (headers.get('accept') === 'application/vnd.github.diff') return new Response(s.diff);
         return Response.json({ files: [...s.changed.map((filename) => ({ filename, status: 'modified' })), { filename: 'old.ts', status: 'removed' }] });
       }
       if (url.pathname.startsWith('/repos/acme/shop/contents/') && url.searchParams.get('ref') === 'billing/v2.5.0') {
+        if (s.githubFail === 'file') return new Response('{}', { status: 502 });
         return new Response(`// ${url.pathname.slice('/repos/acme/shop/contents/'.length)} at 2.5.0\nexport const total = (a) => a.price * a.qty;\n`);
       }
       if (url.pathname.startsWith('/repos/acme/shop/contents/') && !url.search) {
@@ -129,6 +150,7 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
       if (url.pathname === '/repos/acme/shop/git/commits/base1') return Response.json({ tree: { sha: 'tree1' } });
       if (url.pathname.startsWith('/repos/acme/shop/git/') || (url.pathname === '/repos/acme/shop/pulls' && method === 'POST')) {
+        if (s.githubFail === 'pr' && url.pathname.endsWith('/pulls')) return new Response('{}', { status: 502 });
         const body = JSON.parse(String(init?.body));
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
@@ -547,6 +569,50 @@ describe('AI patch drafts after a rollback', () => {
     assert.equal(res.status, 400);
     assert.match((await res.json()).error, /no rollback/);
   });
+
+  it('answers with a none reason when GitHub is missing the module tags', async () => {
+    const { call, project, settle } = await rolledBack();
+    await settle();
+    await call('POST', `/api/projects/${project.id}/modules`, { module: 'checkout', last: '1.0.0', current: '1.1.0' });
+    await call('POST', `/api/projects/${project.id}/modules/checkout/rollback`, {});
+    await settle();
+    const res = await call('POST', `/api/projects/${project.id}/modules/checkout/ai-patch`, {});
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.patch.kind, 'none');
+    assert.match(body.patch.reason, /checkout\/v1\.0\.0/);
+    assert.match(body.patch.reason, /checkout\/v1\.1\.0/);
+  });
+
+  it('answers 400 when the customer Anthropic key was revoked or denied', async () => {
+    for (const status of [401, 403]) {
+      const { call, project, settle, fake } = await rolledBack();
+      await settle();
+      fake.anthropicFail = status;
+      const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+      assert.equal(res.status, 400, String(status));
+      assert.match((await res.json()).error, /API key/);
+    }
+  });
+
+  it('answers 502 on GitHub and Anthropic outages during a hand patch draft', async () => {
+    for (const githubFail of ['token', 'compare', 'file', 'pr', 'network'] as const) {
+      const { call, project, settle, fake } = await rolledBack();
+      await settle();
+      fake.githubFail = githubFail;
+      const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+      assert.equal(res.status, 502, githubFail);
+      assert.match((await res.json()).error, /GitHub/);
+    }
+    for (const anthropicFail of [502, 'network'] as const) {
+      const { call, project, settle, fake } = await rolledBack();
+      await settle();
+      fake.anthropicFail = anthropicFail;
+      const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+      assert.equal(res.status, 502, String(anthropicFail));
+      assert.match((await res.json()).error, /Anthropic/);
+    }
+  });
 });
 
 describe('next patch version', () => {
@@ -798,6 +864,20 @@ describe('free AI credits', () => {
     assert.deepEqual((await res.json()).patch, { kind: 'none', reason: TOO_SLOW });
     assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, 0);
     assert.equal(await used(), before + 1);
+  });
+
+  it('answers 502 and returns the credit when the free model fails during a hand patch draft', async () => {
+    const free = freeAi({ fail: 'error' });
+    const { call, project, used, settle } = await ready(undefined, {}, free);
+    await call('POST', `/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    await quietly(async () => {
+      await call('POST', `/api/projects/${project.id}/modules/billing/rollback`, {});
+      await settle();
+    });
+    const before = await used();
+    const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+    assert.equal(res.status, 502);
+    assert.equal(await used(), before);
   });
 
   it('drafts a patch on the free model and drops an answer that was cut off', async () => {

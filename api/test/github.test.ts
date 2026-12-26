@@ -487,4 +487,63 @@ describe('github webhook', () => {
     assert.deepEqual(await res.json(), { cleared: 1 });
     assert.equal(await store.getGithub(user.id, project.id), null);
   });
+
+  it('refuses a signed body that is not a JSON object', async () => {
+    const { app } = await connected();
+    for (const event of ['installation', 'create', 'pull_request', 'ping']) {
+      for (const payload of [null, [], 'text', 42]) {
+        const res = await hook(app, event, payload);
+        assert.equal(res.status, 400, `${event} ${JSON.stringify(payload)}`);
+      }
+    }
+  });
+
+  it('ignores a webhook whose installation id is not a positive safe integer', async () => {
+    const { app, store, user, project } = await connected();
+    const seen: number[] = [];
+    const clear = store.clearInstallation.bind(store);
+    store.clearInstallation = async (id: number) => {
+      seen.push(id);
+      if (!Number.isSafeInteger(id)) throw new Error('invalid input syntax for type bigint');
+      return clear(id);
+    };
+    const forRepo = store.projectsForRepo.bind(store);
+    store.projectsForRepo = async (id: number, repo: string) => {
+      seen.push(id);
+      if (!Number.isSafeInteger(id)) throw new Error('invalid input syntax for type bigint');
+      return forRepo(id, repo);
+    };
+
+    const rawHook = (event: string, body: string) =>
+      app(
+        new Request(`${ORIGIN}/api/github/webhook`, {
+          method: 'POST',
+          headers: {
+            'x-github-event': event,
+            'x-hub-signature-256': `sha256=${createHmac('sha256', 'hook-secret').update(body).digest('hex')}`,
+          },
+          body,
+        }),
+      );
+
+    for (const id of [1.5, Number.MAX_SAFE_INTEGER + 1, true, '42', 0, -1]) {
+      const del = await hook(app, 'installation', { action: 'deleted', installation: { id } });
+      assert.equal(del.status, 202, String(id));
+      assert.deepEqual(await del.json(), { ignored: true });
+
+      const tag = await hook(app, 'create', {
+        ref: 'search/v1.0.0',
+        ref_type: 'tag',
+        repository: { full_name: 'acme/shop' },
+        installation: { id },
+      });
+      assert.equal(tag.status, 202, String(id));
+      assert.deepEqual(await tag.json(), { ignored: true });
+    }
+    const huge = await rawHook('installation', '{"action":"deleted","installation":{"id":1e400}}');
+    assert.equal(huge.status, 202);
+    assert.deepEqual(await huge.json(), { ignored: true });
+    assert.deepEqual(seen, []);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/shop' });
+  });
 });

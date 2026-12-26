@@ -215,6 +215,15 @@ describe('sign in', () => {
     }
   });
 
+  it('refuses control characters in the return path', async () => {
+    const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
+    for (const back of ['/app\r\nSet-Cookie: evil=1', '/app\n/other', '/app\x00', '/app\t', '/app\x1f', '/app\x7f', '/app\u0085']) {
+      const { res } = await signIn(app, back);
+      assert.equal(res.status, 302, JSON.stringify(back));
+      assert.equal(res.headers.get('location'), '/app', JSON.stringify(back));
+    }
+  });
+
   it('rejects a tampered or expired session', async () => {
     const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
     const { session } = await signIn(app);
@@ -327,6 +336,87 @@ describe('saved projects', () => {
       history: unknown[];
     };
     assert.equal(history.history.length, 1);
+  });
+
+  it('refuses non-number rollouts and non-string versions without moving traffic', async () => {
+    const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
+    const { session } = await signIn(app);
+    const { project } = (await (await call(app, session, 'POST', '/api/projects', { name: 'Shop' })).json()) as {
+      project: { id: string };
+    };
+    const base = `/api/projects/${project.id}/modules`;
+    await call(app, session, 'POST', base, { module: 'billing', current: '2.4.0' });
+    await call(app, session, 'POST', base, { module: 'search', current: '1.0.0' });
+    await call(app, session, 'POST', `${base}/billing/draft`, { version: '2.5.0' });
+    assert.equal((await call(app, session, 'POST', `${base}/billing/rollout`, { rollout: 25 })).status, 200);
+
+    for (const rollout of [null, '', '50', false, true, [], [50], {}]) {
+      const res = await call(app, session, 'POST', `${base}/billing/rollout`, { rollout });
+      assert.equal(res.status, 400, JSON.stringify(rollout));
+    }
+    assert.equal((await call(app, session, 'POST', `${base}/billing/rollout`, {})).status, 400);
+    for (const rollout of [null, '', false, []]) {
+      const res = await call(app, session, 'POST', `${base}/search/rollout`, { rollout });
+      assert.equal(res.status, 400, JSON.stringify(rollout));
+    }
+    for (const version of [['2.6.0'], 2, null, true, {}]) {
+      const res = await call(app, session, 'POST', `${base}/billing/draft`, { version });
+      assert.equal(res.status, 400, JSON.stringify(version));
+    }
+    assert.equal((await call(app, session, 'POST', `${base}/billing/draft`, {})).status, 400);
+
+    const { module } = (await (await call(app, session, 'GET', `${base}/billing`)).json()) as {
+      module: { next: string; rollout: number };
+    };
+    assert.equal(module.next, '2.5.0');
+    assert.equal(module.rollout, 25);
+  });
+
+  it('refuses JSON bodies with NUL characters or lone surrogates, and allows valid emoji', async () => {
+    const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
+    const { session } = await signIn(app);
+    const raw = (method: string, path: string, text: string, extra: Record<string, string> = {}) =>
+      app(
+        new Request(ORIGIN + path, {
+          method,
+          headers: { cookie: session, origin: ORIGIN, 'content-type': 'application/json', ...extra },
+          body: text,
+        }),
+      );
+
+    for (const bad of [
+      '{"name":"Shop\\u0000x"}',
+      '{"name":"Shop\\ud800x"}',
+      '{"name":"Shop\\udfffx"}',
+      '{"name":"Shop\\ude00\\ud83d"}',
+    ]) {
+      assert.equal((await raw('POST', '/api/projects', bad)).status, 400, bad);
+    }
+
+    const okEscaped = await raw('POST', '/api/projects', '{"name":"Shop \\ud83d\\ude00"}');
+    assert.equal(okEscaped.status, 201);
+    const { project } = (await okEscaped.json()) as { project: { id: string } };
+    assert.equal((await call(app, session, 'POST', `/api/projects/${project.id}/modules`, { module: 'billing', current: '1.0.0' })).status, 201);
+
+    assert.equal(
+      (await raw('POST', `/api/projects/${project.id}/modules/billing/never-stale`, '{"neverStale":true,"reason":"bad\\u0000"}')).status,
+      400,
+    );
+    assert.equal(
+      (await raw('POST', `/api/projects/${project.id}/modules/billing/never-stale`, '{"neverStale":true,"reason":"bad\\ud800"}')).status,
+      400,
+    );
+
+    const { deployKey } = (await (await call(app, session, 'POST', `/api/projects/${project.id}/deploy-key`)).json()) as {
+      deployKey: string;
+    };
+    const deployAuth = { authorization: `Bearer ${deployKey}` };
+    const registryWithNull =
+      '{"format":1,"registry":"shop","updatedAt":"2026-03-12T09:30:00Z","routes":[],"holders":[{"holder":"home","module":"billing","props":{"tags":["ok","a\\u0000b"]}}]}';
+    const registryWithBadKey =
+      '{"format":1,"registry":"shop","updatedAt":"2026-03-12T09:30:00Z","routes":[],"holders":[{"holder":"home","module":"billing","props":{"k\\ud800":"v"}}]}';
+    assert.equal((await raw('PUT', '/api/deploy/registry', registryWithNull, deployAuth)).status, 400);
+    assert.equal((await raw('PUT', '/api/deploy/registry', registryWithBadKey, deployAuth)).status, 400);
   });
 
   it('validates new modules and refuses duplicates', async () => {

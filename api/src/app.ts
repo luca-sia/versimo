@@ -1,3 +1,5 @@
+import Anthropic from '@anthropic-ai/sdk';
+
 import {
   draftNext,
   promote,
@@ -258,20 +260,49 @@ const redirect = (location: string, cookies: string[] = []) => {
 
 /** Only paths inside the app, so the return address cannot send someone off site. */
 function safeBack(value: string | null): string {
-  if (!value || !value.startsWith('/app') || value.startsWith('//') || value.includes('\\')) return '/app';
+  if (!value || !value.startsWith('/app') || value.startsWith('//') || value.includes('\\') || /\p{Cc}/u.test(value)) {
+    return '/app';
+  }
   return value;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function body(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const value = await request.json();
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
-  } catch {
-    // Fall through.
+// Postgres text and jsonb cannot hold a NUL character or a lone surrogate.
+const LONE_SURROGATE = /\p{Surrogate}/u;
+
+function hasBadText(root: unknown): boolean {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === 'string') {
+      if (value.includes('\0') || LONE_SURROGATE.test(value)) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) stack.push(item);
+    } else if (typeof value === 'object' && value !== null) {
+      for (const [key, item] of Object.entries(value)) {
+        if (key.includes('\0') || LONE_SURROGATE.test(key)) return true;
+        stack.push(item);
+      }
+    }
   }
-  throw new HttpError(400, 'Send a JSON object');
+  return false;
+}
+
+async function body(request: Request): Promise<Record<string, unknown>> {
+  let value: unknown;
+  try {
+    value = await request.json();
+  } catch {
+    throw new HttpError(400, 'Send a JSON object');
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new HttpError(400, 'Send a JSON object');
+  }
+  if (hasBadText(value)) {
+    throw new HttpError(400, 'Text cannot hold NUL characters or lone surrogates');
+  }
+  return value as Record<string, unknown>;
 }
 
 function projectName(value: unknown): string {
@@ -474,7 +505,7 @@ export function createApp(deps: Deps) {
       config.sessionSecret,
       SESSION_TTL,
     );
-    return redirect(signIn.back, [
+    return redirect(safeBack(signIn.back), [
       clear,
       cookie(SESSION, token, '/', SESSION_TTL),
       // Sent back only on sign-out, where the issuer needs it as the hint.
@@ -642,13 +673,15 @@ export function createApp(deps: Deps) {
     const apply = (r: ModuleRecord): ModuleRecord => {
       switch (action) {
         case 'draft':
-          return draftNext(r, String(input.version ?? ''), { by, patch: input.patch === true });
+          if (typeof input.version !== 'string') throw new HttpError(400, 'version must be a string');
+          return draftNext(r, input.version, { by, patch: input.patch === true });
         case 'promote':
           return promote(r, { by });
         case 'rollback':
           return rollback(r, { by });
         case 'rollout':
-          return setRollout(r, Number(input.rollout), { by });
+          if (typeof input.rollout !== 'number') throw new HttpError(400, 'Rollout must be an integer from 0 to 100');
+          return setRollout(r, input.rollout, { by });
         default:
           throw new HttpError(404, 'Not found');
       }
@@ -1387,19 +1420,44 @@ export function createApp(deps: Deps) {
     const started = Date.now();
     const app = github();
     const tag = (v: string) => `${job.module}/v${v}`;
-    const { diff, files } = await app.compare(job.installationId, job.repo, tag(job.good), tag(job.failed));
+    const githubDown = () => new HttpError(502, 'Could not reach GitHub. Try again.');
+    let compared: { diff: string; files: string[] };
+    try {
+      compared = await app.compare(job.installationId, job.repo, tag(job.good), tag(job.failed));
+    } catch (error) {
+      if (error instanceof Error && /^GitHub compare .*: 404\/404$/.test(error.message)) {
+        return { kind: 'none', reason: `GitHub does not have both tags ${tag(job.good)} and ${tag(job.failed)}.` };
+      }
+      throw githubDown();
+    }
+    const { diff, files } = compared;
     if (files.length === 0) return { kind: 'none', reason: `Nothing changed between v${job.good} and v${job.failed}.` };
     if (files.length > MAX_PATCH_SOURCE_FILES || diff.length > MAX_PATCH_INPUT_CHARS) return { kind: 'too-big' };
-    const sources = await Promise.all(
-      files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
-    );
+    let sources: { path: string; content: string }[];
+    try {
+      sources = await Promise.all(
+        files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
+      );
+    } catch {
+      throw githubDown();
+    }
     const input = { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources };
     if (!patchFits(job.link, input)) return { kind: 'too-big' };
     const call = await onCredit(
       job.link,
       started,
       (model) => patchUnits(model, input),
-      (on, spent) => draftPatch(on, input, doFetch, spent),
+      async (on, spent) => {
+        try {
+          return await draftPatch(on, input, doFetch, spent);
+        } catch (error) {
+          if (error instanceof FreeTimeout) throw error;
+          if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
+            throw new HttpError(400, 'Anthropic did not accept your saved API key. Update it and try again.');
+          }
+          throw new HttpError(502, on.free ? 'Could not reach the AI model. Try again.' : 'Could not reach Anthropic. Try again.');
+        }
+      },
     );
     if ('slow' in call) return { kind: 'none', reason: TOO_SLOW };
     if ('unavailable' in call) return { kind: 'none', reason: UNAVAILABLE };
@@ -1407,22 +1465,27 @@ export function createApp(deps: Deps) {
     const { result } = call;
     if (result.kind !== 'patch') return result;
     const version = nextPatch(job.failed);
-    const pr = await app.openPatchPr(job.installationId, job.repo, {
-      head: `versimo/patch-${job.module}-v${version}`,
-      title: `${job.module} v${version}: ${result.summary}`,
-      body: [
-        `${job.module} v${job.failed} failed and was rolled back to v${job.good}.`,
-        '',
-        `What went wrong: ${job.note}`,
-        '',
-        `This is an AI draft of the v${version} patch. Read it and test it before you merge. Auto merge is off.`,
-        '',
-        `Changed: ${result.files.map((f) => `\`${f.path}\``).join(', ')}`,
-        '',
-        `<sub>Versimo AI patch draft, ${qualityName(job.link)} quality, ${paidBy(job.link)}.</sub>`,
-      ].join('\n'),
-      files: result.files,
-    });
+    let pr: { number: number; url: string };
+    try {
+      pr = await app.openPatchPr(job.installationId, job.repo, {
+        head: `versimo/patch-${job.module}-v${version}`,
+        title: `${job.module} v${version}: ${result.summary}`,
+        body: [
+          `${job.module} v${job.failed} failed and was rolled back to v${job.good}.`,
+          '',
+          `What went wrong: ${job.note}`,
+          '',
+          `This is an AI draft of the v${version} patch. Read it and test it before you merge. Auto merge is off.`,
+          '',
+          `Changed: ${result.files.map((f) => `\`${f.path}\``).join(', ')}`,
+          '',
+          `<sub>Versimo AI patch draft, ${qualityName(job.link)} quality, ${paidBy(job.link)}.</sub>`,
+        ].join('\n'),
+        files: result.files,
+      });
+    } catch {
+      throw githubDown();
+    }
     return { kind: 'pr', version, number: pr.number, url: pr.url };
   }
 
@@ -1604,13 +1667,20 @@ export function createApp(deps: Deps) {
     } catch {
       throw new HttpError(400, 'Send a JSON object');
     }
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new HttpError(400, 'Send a JSON object');
+    }
     const event = request.headers.get('x-github-event');
-    const installationId = Number(payload?.installation?.id);
+    const rawInstallation = payload.installation?.id;
+    const installationId =
+      typeof rawInstallation === 'number' && Number.isSafeInteger(rawInstallation) && rawInstallation > 0
+        ? rawInstallation
+        : null;
 
-    if (event === 'installation' && payload.action === 'deleted' && installationId > 0) {
+    if (event === 'installation' && payload.action === 'deleted' && installationId !== null) {
       return json({ cleared: await store.clearInstallation(installationId) }, 202);
     }
-    if (event === 'create' && payload.ref_type === 'tag' && installationId > 0) {
+    if (event === 'create' && payload.ref_type === 'tag' && installationId !== null) {
       const tag = parseModuleTag(String(payload.ref ?? ''));
       const repo = String(payload.repository?.full_name ?? '');
       if (!tag || !isStable(tag.version) || !REPO.test(repo)) return json({ ignored: true }, 202);
@@ -1621,7 +1691,7 @@ export function createApp(deps: Deps) {
       }
       return json({ module: tag.module, version: tag.version, projects: created.length }, 202);
     }
-    if (event === 'pull_request' && REVIEW_ACTIONS.has(payload.action) && installationId > 0) {
+    if (event === 'pull_request' && REVIEW_ACTIONS.has(payload.action) && installationId !== null) {
       const repo = String(payload.repository?.full_name ?? '');
       const pull = payload.pull_request;
       if (!REPO.test(repo) || !pull || pull.draft || !Number.isSafeInteger(Number(pull.number))) return json({ ignored: true }, 202);

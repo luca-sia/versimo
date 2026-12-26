@@ -240,6 +240,33 @@ describe('update manifest and asset routes', () => {
     assert.equal((await app(new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${hashOf(enc('none'))}`))).status, 404);
   });
 
+  it('answers 404 for a missing asset and 503 with no bucket, even with a matching ETag', async () => {
+    const { app, image, bucket } = await published();
+    const missing = hashOf(enc('never-uploaded'));
+    assert.equal(
+      (await app(new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${missing}`, { headers: { 'if-none-match': `"${missing}"` } }))).status,
+      404,
+    );
+    assert.equal(
+      (await app(new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${missing}`, { headers: { 'if-none-match': `W/"${missing}"` } }))).status,
+      404,
+    );
+
+    const gets = bucket!.gets;
+    const hit = await app(
+      new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${hashOf(image)}`, { headers: { 'if-none-match': `"${hashOf(image)}"` } }),
+    );
+    assert.equal(hit.status, 304);
+    assert.equal(bucket!.gets, gets);
+
+    const bare = await updatesApp({ bucket: null });
+    const noBucket = await bare.app(
+      new Request(`${ORIGIN}/api/update-assets/${READ_KEY}/${missing}`, { headers: { 'if-none-match': `"${missing}"` } }),
+    );
+    assert.equal(noBucket.status, 503);
+    assert.equal((await noBucket.json()).error, 'Updates are not set up');
+  });
+
   it('serves an uploaded html or svg asset sandboxed, never as a page', async () => {
     const { app, deploy } = await updatesApp();
     for (const [type, text] of [
