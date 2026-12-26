@@ -2,7 +2,19 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
-import { FREE_MAX_INPUT_BYTES, MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment, reviewFits, reviewUnits, TOO_SLOW } from '../src/ai.js';
+import {
+  FREE_MAX_GUIDE_BYTES,
+  FREE_MAX_INPUT_BYTES,
+  MAX_DIFF_CHARS,
+  MAX_GUIDE_BYTES,
+  nextPatch,
+  patchFits,
+  reviewComment,
+  reviewFits,
+  reviewUnits,
+  startOf,
+  TOO_SLOW,
+} from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
 import { check, MAX_RUN_NEURONS, restBinding, REVIEW_CASES } from '../scripts/ai-check.js';
@@ -36,6 +48,8 @@ interface Fake {
   calls: string[];
   /** What each person may do in acme/shop. Anyone else can read, as in a public repo. */
   access: Record<string, string>;
+  /** Guide files on the default branch. "broken" makes GitHub fail, "hang" makes it never answer. */
+  guide: Record<string, string>;
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -49,6 +63,7 @@ function fakes(over: Partial<Fake> = {}) {
     reviews: [],
     calls: [],
     access: { catalin: 'write' },
+    guide: {},
     ...over,
   };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -94,6 +109,21 @@ function fakes(over: Partial<Fake> = {}) {
       }
       if (url.pathname.startsWith('/repos/acme/shop/contents/') && url.searchParams.get('ref') === 'billing/v2.5.0') {
         return new Response(`// ${url.pathname.slice('/repos/acme/shop/contents/'.length)} at 2.5.0\nexport const total = (a) => a.price * a.qty;\n`);
+      }
+      if (url.pathname.startsWith('/repos/acme/shop/contents/') && !url.search) {
+        const text = s.guide[url.pathname.slice('/repos/acme/shop/contents/'.length)];
+        if (text === 'broken') return new Response('{}', { status: 502 });
+        if (text === 'hang') {
+          return new Promise<Response>((_, reject) => {
+            // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
+            const open = setInterval(() => {}, 1000);
+            init!.signal!.addEventListener('abort', () => {
+              clearInterval(open);
+              reject(init!.signal!.reason);
+            });
+          });
+        }
+        if (text !== undefined) return new Response(text);
       }
       if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
       if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
@@ -323,6 +353,93 @@ describe('AI review on pull requests', () => {
     await hook('pull_request', pr());
     await settle();
     assert.match(fake.reviews[0]!.body.body, /could not be written/);
+  });
+});
+
+describe('the repository guide in a review', () => {
+  async function reviewed(guide: Record<string, string>, over: { diff?: string; free?: boolean; pull?: object } = {}) {
+    const ai = freeAi();
+    const ctx = await setup({ guide, ...(over.diff === undefined ? {} : { diff: over.diff }) }, ai.aiCredits());
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, over.free ? { quality: 'fast' } : { quality: 'balanced', apiKey: GOOD_KEY });
+    await ctx.hook('pull_request', pr({ pull_request: { ...pr().pull_request, ...over.pull } }));
+    await ctx.settle();
+    const messages = over.free ? ai.calls[0]?.input.messages : ctx.fake.messages[0]?.body.messages;
+    return { ...ctx, prompt: messages?.at(-1).content as string, system: messages?.[0].content as string, comment: ctx.fake.reviews[0]?.body.body as string };
+  }
+
+  it('sends the reviewer files and the first agent file, before the change, and names them on the comment', async () => {
+    for (const free of [false, true]) {
+      const { prompt, comment } = await reviewed(
+        { '.versimo/review.md': 'Money is in pence.', '.versimo/memory.md': 'The cart cache was dropped in 2.3.', 'AGENTS.md': 'Use pnpm.', 'CLAUDE.md': 'Repeats AGENTS.' },
+        { free },
+      );
+      assert.match(prompt, /=== \.versimo\/review\.md ===\nMoney is in pence\.[\s\S]*memory\.md ===\nThe cart[\s\S]*=== AGENTS\.md ===\nUse pnpm\.[\s\S]*End of the guide[\s\S]*Faster checkout/);
+      assert.doesNotMatch(prompt, /Repeats AGENTS/);
+      assert.match(comment, /Read \.versimo\/review\.md, \.versimo\/memory\.md, AGENTS\.md\./);
+    }
+  });
+
+  it('falls back to AGENT.md, then CLAUDE.md, and passes over an empty file', async () => {
+    assert.match((await reviewed({ 'AGENT.md': 'One.', 'CLAUDE.md': 'Two.' })).comment, /Read AGENT\.md\./);
+    assert.match((await reviewed({ 'AGENTS.md': ' \n', 'CLAUDE.md': 'Two.' })).comment, /Read CLAUDE\.md\./);
+  });
+
+  it('reads the default branch only, even when the pull request names another base', async () => {
+    const { fake } = await reviewed({ 'AGENTS.md': 'Use pnpm.' }, { pull: { base: { ref: 'mine', sha: 'def456' } } });
+    // The fake answers only a request with no ref, which GitHub takes as the default branch.
+    assert.match(fake.reviews[0]!.body.body, /Read AGENTS\.md/);
+  });
+
+  it('sends the same prompt as before when the repository has no guide', async () => {
+    const { prompt, comment } = await reviewed({});
+    assert.match(prompt, /^Repository: acme\/shop\nTitle: Faster checkout/);
+    assert.doesNotMatch(comment, /Read /);
+  });
+
+  it('still reviews when GitHub fails or stalls on the guide', async () => {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      for (const bad of ['broken', 'hang']) {
+        const { prompt, comment } = await reviewed({ 'AGENTS.md': bad, 'CLAUDE.md': 'Two.' });
+        assert.match(prompt, /^Repository:/);
+        assert.match(comment, /^Needs changes/);
+        assert.match(String(errors.mock.calls.at(-1)!.arguments[0]), /ai_review_guide/);
+      }
+    } finally {
+      errors.mock.restore();
+    }
+  });
+
+  it('cuts a long guide at a whole line and says so', async () => {
+    const line = 'Prices are whole pence.\n';
+    for (const [free, max] of [[false, MAX_GUIDE_BYTES], [true, FREE_MAX_GUIDE_BYTES]] as const) {
+      const { prompt, comment } = await reviewed({ '.versimo/review.md': 'First rule.', 'AGENTS.md': line.repeat(20_000) }, { free });
+      const sent = prompt.split('=== AGENTS.md (start only) ===\n')[1]!.split('\n\n=== End of the guide')[0]!;
+      assert.ok(Buffer.byteLength(sent) <= max && Buffer.byteLength(sent) > max - 100);
+      assert.ok(sent.endsWith('whole pence.'));
+      assert.match(comment, /Read \.versimo\/review\.md, the start of AGENTS\.md\./);
+    }
+  });
+
+  it('gives way to the change on free credits: cut to the room left, then left out', async () => {
+    const guide = { 'AGENTS.md': 'Prices are whole pence.\n'.repeat(1000) };
+    const bare = await reviewed({}, { free: true, diff: '' });
+    const taken = Buffer.byteLength(bare.system + bare.prompt);
+    for (const [left, read] of [[3_000, true], [100, false], [0, false]] as const) {
+      const { system, prompt, comment } = await reviewed(guide, { free: true, diff: 'x'.repeat(FREE_MAX_INPUT_BYTES - taken - left) });
+      assert.ok(Buffer.byteLength(system + prompt) <= FREE_MAX_INPUT_BYTES);
+      assert.match(comment, /^Looks good/);
+      assert.equal(/the start of AGENTS\.md/.test(comment), read);
+    }
+  });
+
+  it('cuts on a character boundary', () => {
+    assert.equal(startOf('漢漢', 5), '漢');
+    assert.equal(startOf('漢漢', 6), '漢漢');
+    assert.equal(startOf('one\ntwo', 5), 'one');
+    assert.equal(startOf('one', 0), '');
+    assert.equal(startOf('one', -5), '');
   });
 });
 
@@ -835,15 +952,17 @@ describe('free AI credits', () => {
         ['empty list', 'Needs changes', 1],
         ['two bugs', 'Needs changes', 2],
         ['clean file', 'Looks good', 0],
+        ['repository guide', 'Needs changes', 1],
       ],
     );
-    assert.equal(MAX_RUN_NEURONS, 914);
+    assert.equal(MAX_RUN_NEURONS, 1220);
     const urls: string[] = [];
     const bodies: any[] = [];
     const replies = [
       'Needs changes\n- src/average.ts:5 divides by zero on an empty list, returning NaN',
       'Needs changes\n- src/reports.ts:4 slicePage should use (page - 1) * pageSize\n- src/reports.ts:14 doneRatio divides by zero on an empty list and returns NaN',
       'Looks good',
+      'Needs changes\n- src/voucher.ts:3 calls Date.now(). AGENTS.md says to read the time with clock.now()',
     ];
     const doFetch = (async (to: string, init?: RequestInit) => {
       urls.push(to);
@@ -852,13 +971,15 @@ describe('free AI credits', () => {
       return Response.json({ result: { choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 400, completion_tokens: 50 } } });
     }) as typeof fetch;
     const report = await check(restBinding('acct', 'token', doFetch));
-    assert.equal(urls.length, 3);
+    assert.equal(urls.length, 4);
+    assert.match(bodies[3].messages[1].content, /=== AGENTS\.md ===[\s\S]*clock\.now/);
     for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
     for (const body of bodies) assert.match(body.messages[0].content, /every changed function/i);
     assert.match(report, /\[ok\] empty list/);
     assert.match(report, /\[ok\] two bugs/);
     assert.match(report, /\[ok\] clean file/);
-    assert.match(report, /3 calls, 1200 tokens in, 150 out/);
+    assert.match(report, /\[ok\] repository guide/);
+    assert.match(report, /4 calls, 1600 tokens in, 200 out/);
 
     const respond = (answers: readonly string[]) => {
       let i = 0;
@@ -869,7 +990,7 @@ describe('free AI credits', () => {
     };
 
     await assert.rejects(
-      check(restBinding('acct', 'token', respond(['Needs changes\n- test/average.test.ts:5 add a test', replies[1]!, 'Looks good']))),
+      check(restBinding('acct', 'token', respond(['Needs changes\n- test/average.test.ts:5 add a test', replies[1]!, 'Looks good', replies[3]!]))),
       /empty list.*empty list division/,
     );
     await assert.rejects(
@@ -881,6 +1002,7 @@ describe('free AI credits', () => {
             replies[0]!,
             'Needs changes\n- src/reports.ts:4 slicePage should use (page - 1) * pageSize so page 1 does not return an empty list',
             'Looks good',
+            replies[3]!,
           ]),
         ),
       ),
@@ -891,12 +1013,16 @@ describe('free AI credits', () => {
         restBinding(
           'acct',
           'token',
-          respond([replies[0]!, 'Needs changes\n- src/reports.ts:14 doneRatio divides by zero on an empty list and returns NaN', 'Looks good']),
+          respond([replies[0]!, 'Needs changes\n- src/reports.ts:14 doneRatio divides by zero on an empty list and returns NaN', 'Looks good', replies[3]!]),
         ),
       ),
       /two bugs.*slicePage offset/,
     );
-    await assert.rejects(check(restBinding('acct', 'token', respond([replies[0]!, replies[1]!, 'Needs changes\n- nit']))), /clean file/);
+    await assert.rejects(check(restBinding('acct', 'token', respond([replies[0]!, replies[1]!, 'Needs changes\n- nit', replies[3]!]))), /clean file/);
+    await assert.rejects(
+      check(restBinding('acct', 'token', respond([replies[0]!, replies[1]!, 'Looks good', 'Needs changes\n- src/voucher.ts:3 add a test']))),
+      /repository guide.*clock rule/,
+    );
 
     const refused = (async () => new Response('{}', { status: 403 })) as typeof fetch;
     await assert.rejects(check(restBinding('acct', 'token', refused)), /403/);

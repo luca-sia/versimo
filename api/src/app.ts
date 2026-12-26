@@ -23,9 +23,11 @@ import {
 } from '../../src/change.js';
 import { parseModuleTag, recordFromTags, verifyWebhookSignature } from '../../src/github/index.js';
 import {
+  AGENT_GUIDE_PATHS,
   checkAnthropicKey,
   draftPatch,
   isQuality,
+  MAX_GUIDE_BYTES,
   MAX_PATCH_INPUT_CHARS,
   nextPatch,
   NO_CREDITS,
@@ -35,13 +37,16 @@ import {
   patchUnits,
   qualityName,
   QUALITIES,
+  REVIEW_GUIDE_PATHS,
   reviewComment,
   reviewFits,
   reviewPullRequest,
   reviewUnits,
   TOO_SLOW,
   UNAVAILABLE,
+  withGuide,
   type AiLink,
+  type Guide,
   type Spent,
 } from './ai.js';
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
@@ -1327,14 +1332,26 @@ export function createApp(deps: Deps) {
     }
   }
 
+  /** What the repository says about itself. A review goes ahead without it when GitHub does not answer. */
+  async function repoGuide(installationId: number, repo: string): Promise<Guide> {
+    try {
+      const files = await github().defaultBranchFiles(installationId, repo, [...REVIEW_GUIDE_PATHS, ...AGENT_GUIDE_PATHS], MAX_GUIDE_BYTES);
+      const agent = files.find((f) => (AGENT_GUIDE_PATHS as readonly string[]).includes(f.path) && f.text.trim());
+      return files.filter((f) => (REVIEW_GUIDE_PATHS as readonly string[]).includes(f.path) || f === agent);
+    } catch (error) {
+      logFailure('ai_review_guide', error);
+      return [];
+    }
+  }
+
   /** Reviews one pull request and posts the result. */
   async function reviewPull(installationId: number, repo: string, pull: any, action: string, link: AiLink): Promise<void> {
     const started = Date.now();
     const app = github();
     const number = Number(pull.number);
-    const diff = await app.pullDiff(installationId, repo, number);
+    const [diff, files] = await Promise.all([app.pullDiff(installationId, repo, number), repoGuide(installationId, repo)]);
     const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
-    const input = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff };
+    const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff }, files);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
@@ -1342,7 +1359,7 @@ export function createApp(deps: Deps) {
       (model) => reviewUnits(model, input),
       (on, spent) => reviewPullRequest(on, input, doFetch, spent),
     );
-    if ('result' in call) return post(reviewComment(call.result, link));
+    if ('result' in call) return post(reviewComment(call.result, link, input.guide));
     if ('slow' in call) return post(TOO_SLOW);
     if (!CREDIT_NOTE_ACTIONS.has(action)) return;
     if ('unavailable' in call) return post(UNAVAILABLE);

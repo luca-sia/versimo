@@ -1,6 +1,6 @@
 name: AI check
 
-# Three short review calls to the free model (empty list, two bugs, clean file) with the deploy token, run by hand. Checks every planted bug is named. At most 914 neurons, far less in a normal run. See api/README.md, Checking the model.
+# Four short review calls to the free model (empty list, two bugs, clean file, a rule from the repository guide) with the deploy token, run by hand. Checks every planted bug is named. At most 1,220 neurons, far less in a normal run. See api/README.md, Checking the model.
 on:
   workflow_dispatch:
 

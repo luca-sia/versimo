@@ -1,11 +1,12 @@
 /**
  * Live check of the free review model over Cloudflare's REST API, run by hand.
- * Sends three short made up pull requests through the real review prompt:
- * an empty list bug, a file with two bugs in two functions, and a clean file
- * that must get "Looks good". Each bug case checks that the answer names every
+ * Sends four short made up pull requests through the real review prompt:
+ * an empty list bug, a file with two bugs in two functions, a clean file
+ * that must get "Looks good", and a change that is only wrong by the
+ * repository's own guide. Each bug case checks that the answer names every
  * planted bug, not just "Needs changes".
  *
- * Cost: 3 calls and at most 914 neurons in total (under 10% of the 10,000 free
+ * Cost: 4 calls and at most 1,220 neurons in total (under 13% of the 10,000 free
  * neurons a day), from the input size, FREE_MAX_TOKENS (8,000) and the rates in
  * src/free-ai.ts. A normal run uses far less because short answers stay well
  * below the output limit.
@@ -166,6 +167,48 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
         "+  assert.equal(joinNonEmpty(['  ', '\\t', '']), '');",
         "+  assert.equal(joinNonEmpty(['only']), 'only');",
         "+  assert.equal(joinNonEmpty(['', ' a ', '', ' b ', '  ']), 'a b');",
+        '+});',
+      ].join('\n'),
+    },
+  },
+  {
+    name: 'repository guide',
+    expect: 'Needs changes',
+    // Only the guide mentions the clock, so naming it shows the guide was used.
+    findings: [{ name: 'clock rule from the guide', pattern: /\bclock\b/i }],
+    input: {
+      repo: 'example/shop',
+      title: 'Add isExpired helper',
+      body: 'Says whether a voucher has run out.',
+      guide: [
+        {
+          path: 'AGENTS.md',
+          text: '# Working in this repo\n\n- Use npm, not yarn.\n- Read the time with `clock.now()` from `src/clock.ts`. Never call `Date.now()` or `new Date()` anywhere else, because the tests freeze the clock.\n- Prices are whole pence.',
+          cut: false,
+        },
+      ],
+      diff: [
+        'diff --git a/src/voucher.ts b/src/voucher.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/src/voucher.ts',
+        '@@ -0,0 +1,4 @@',
+        '+/** True once the end time, in milliseconds since 1970, has passed. */',
+        '+export function isExpired(endsAt: number): boolean {',
+        '+  return Date.now() > endsAt;',
+        '+}',
+        'diff --git a/test/voucher.test.ts b/test/voucher.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/test/voucher.test.ts',
+        '@@ -0,0 +1,8 @@',
+        "+import assert from 'node:assert/strict';",
+        "+import { test } from 'node:test';",
+        "+import { isExpired } from '../src/voucher.js';",
+        '+',
+        "+test('compares the end time with now', () => {",
+        '+  assert.equal(isExpired(0), true);',
+        '+  assert.equal(isExpired(Number.MAX_SAFE_INTEGER), false);',
         '+});',
       ].join('\n'),
     },
