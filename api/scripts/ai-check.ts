@@ -1,12 +1,182 @@
 /**
- * One real call to the free model, through the same code as a review, on a made up change.
+ * Live check of the free review model over Cloudflare's REST API, run by hand.
+ * Sends three short made up pull requests through the real review prompt:
+ * an empty list bug, a file with two bugs in two functions, and a clean file
+ * that must get "Looks good". Each bug case checks that the answer names every
+ * planted bug, not just "Needs changes".
+ *
+ * Cost: 3 calls and at most 914 neurons in total (under 10% of the 10,000 free
+ * neurons a day), from the input size, FREE_MAX_TOKENS (8,000) and the rates in
+ * src/free-ai.ts. A normal run uses far less because short answers stay well
+ * below the output limit.
  *
  *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-check
  */
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { workersAi, type WorkersAiBinding } from '../src/free-ai.js';
+import { reviewPullRequest, reviewUnits, type AiLink, type ReviewInput } from '../src/ai.js';
+import { workersAi, type FreeModel, type WorkersAiBinding } from '../src/free-ai.js';
+
+export interface ReviewFinding {
+  name: string;
+  pattern: RegExp;
+}
+
+export interface ReviewCase {
+  name: string;
+  expect: 'Looks good' | 'Needs changes';
+  findings: readonly ReviewFinding[];
+  input: ReviewInput;
+}
+
+export const REVIEW_CASES: readonly ReviewCase[] = [
+  {
+    name: 'empty list',
+    expect: 'Needs changes',
+    findings: [
+      { name: 'empty list division', pattern: /\b(empty|zero|nan)\b|\bby\s+0\b|0\s*\/\s*0|length\s*===?\s*0/i },
+    ],
+    input: {
+      repo: 'example/shop',
+      title: 'Add average helper',
+      body: 'Adds a helper for score averages.',
+      diff: [
+        'diff --git a/src/average.ts b/src/average.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/src/average.ts',
+        '@@ -0,0 +1,6 @@',
+        '+/** Returns the average of the numbers, or 0 when the list is empty. */',
+        '+export function average(values: readonly number[]): number {',
+        '+  let sum = 0;',
+        '+  for (const value of values) sum += value;',
+        '+  return sum / values.length;',
+        '+}',
+        'diff --git a/test/average.test.ts b/test/average.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/test/average.test.ts',
+        '@@ -0,0 +1,9 @@',
+        "+import assert from 'node:assert/strict';",
+        "+import { test } from 'node:test';",
+        "+import { average } from '../src/average.js';",
+        '+',
+        "+test('averages numbers', () => {",
+        '+  assert.equal(average([5]), 5);',
+        '+  assert.equal(average([2, 4]), 3);',
+        '+  assert.equal(average([-2, 2]), 0);',
+        '+});',
+      ].join('\n'),
+    },
+  },
+  {
+    name: 'two bugs',
+    expect: 'Needs changes',
+    findings: [
+      {
+        name: 'slicePage offset',
+        pattern: /(page\s*-\s*1|page\s*\*\s*pageSize|offset|off[- ]by[- ]one|skips?\s+(the\s+)?first|(0|zero|1|one)[- ]based|wrong\s+(page|slice|start|index))/i,
+      },
+      {
+        name: 'doneRatio empty list division',
+        pattern: /\bnan\b|divid\w*\s+by\s+(zero|0)|division\s+by\s+(zero|0)|0\s*\/\s*0|done\.length|doneRatio[\s\S]{0,120}\b(empty|zero|nan|divid)|\b(empty|zero|nan|divid\w*)[\s\S]{0,60}doneRatio/i,
+      },
+    ],
+    input: {
+      repo: 'example/shop',
+      title: 'Add report helpers',
+      body: 'Adds helpers to page through items and count completed tasks.',
+      diff: [
+        'diff --git a/src/reports.ts b/src/reports.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/src/reports.ts',
+        '@@ -0,0 +1,15 @@',
+        '+/** Returns the 1-based page of items, or an empty list when page or pageSize is not a positive integer. */',
+        '+export function slicePage<T>(items: readonly T[], page: number, pageSize: number): T[] {',
+        '+  if (!Number.isInteger(page) || !Number.isInteger(pageSize) || page < 1 || pageSize < 1) return [];',
+        '+  const start = page * pageSize;',
+        '+  return items.slice(start, start + pageSize);',
+        '+}',
+        '+',
+        '+/** Returns the share of tasks that are done, from 0 to 1, or 0 when the list is empty. */',
+        '+export function doneRatio(done: readonly boolean[]): number {',
+        '+  let count = 0;',
+        '+  for (const flag of done) {',
+        '+    if (flag) count += 1;',
+        '+  }',
+        '+  return count / done.length;',
+        '+}',
+        'diff --git a/test/reports.test.ts b/test/reports.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/test/reports.test.ts',
+        '@@ -0,0 +1,15 @@',
+        "+import assert from 'node:assert/strict';",
+        "+import { test } from 'node:test';",
+        "+import { doneRatio, slicePage } from '../src/reports.js';",
+        '+',
+        "+test('slicePage returns an empty list for invalid or past-the-end pages', () => {",
+        "+  assert.deepEqual(slicePage(['a', 'b', 'c'], 0, 2), []);",
+        "+  assert.deepEqual(slicePage(['a', 'b', 'c'], 1, 0), []);",
+        "+  assert.deepEqual(slicePage(['a', 'b', 'c'], 5, 2), []);",
+        '+});',
+        '+',
+        "+test('doneRatio counts completed tasks', () => {",
+        '+  assert.equal(doneRatio([true, false, true, true]), 0.75);',
+        '+  assert.equal(doneRatio([false]), 0);',
+        '+  assert.equal(doneRatio([true]), 1);',
+        '+});',
+      ].join('\n'),
+    },
+  },
+  {
+    name: 'clean file',
+    expect: 'Looks good',
+    findings: [],
+    input: {
+      repo: 'example/shop',
+      title: 'Add joinNonEmpty helper',
+      body: 'Joins trimmed non-empty lines with a space.',
+      diff: [
+        'diff --git a/src/text.ts b/src/text.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/src/text.ts',
+        '@@ -0,0 +1,7 @@',
+        '+/** Joins non-empty trimmed lines with a single space. Returns an empty string when none remain. */',
+        '+export function joinNonEmpty(lines: readonly string[]): string {',
+        '+  return lines',
+        '+    .map((line) => line.trim())',
+        '+    .filter((line) => line.length > 0)',
+        "+    .join(' ');",
+        '+}',
+        'diff --git a/test/text.test.ts b/test/text.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/test/text.test.ts',
+        '@@ -0,0 +1,10 @@',
+        "+import assert from 'node:assert/strict';",
+        "+import { test } from 'node:test';",
+        "+import { joinNonEmpty } from '../src/text.js';",
+        '+',
+        "+test('joins non-empty trimmed lines and handles edge inputs', () => {",
+        "+  assert.equal(joinNonEmpty([]), '');",
+        "+  assert.equal(joinNonEmpty(['  ', '\\t', '']), '');",
+        "+  assert.equal(joinNonEmpty(['only']), 'only');",
+        "+  assert.equal(joinNonEmpty(['', ' a ', '', ' b ', '  ']), 'a b');",
+        '+});',
+      ].join('\n'),
+    },
+  },
+];
+
+/** The most neurons a run can cost, from the input size, FREE_MAX_TOKENS and the rates in src/free-ai.ts. */
+export const MAX_RUN_NEURONS = REVIEW_CASES.reduce(
+  (sum, item) => sum + reviewUnits(workersAi({ run: async () => ({}) }), item.input),
+  0,
+);
 
 /** The Workers AI binding over Cloudflare's REST API, which wraps the same answer in `result`. */
 export function restBinding(accountId: string, token: string, doFetch: typeof fetch): WorkersAiBinding {
@@ -24,15 +194,44 @@ export function restBinding(accountId: string, token: string, doFetch: typeof fe
 }
 
 export async function check(binding: WorkersAiBinding): Promise<string> {
-  const model = workersAi(binding);
-  const answer = await model.run({
-    system: 'You review a code change. Name the bug in one sentence.',
-    prompt: 'function add(a, b) {\n-  return a + b;\n+  return a - b;\n}',
-    maxTokens: 500,
-  });
-  if (!answer.text) throw new Error('The answer was cut off before any text.');
-  if (answer.inputTokens === undefined || answer.outputTokens === undefined) throw new Error('The answer carried no token counts.');
-  return `${answer.text}\n\n${answer.inputTokens} tokens in, ${answer.outputTokens} out, ${model.units(answer.inputTokens, answer.outputTokens)} neurons`;
+  const base = workersAi(binding);
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let neurons = 0;
+  const model: FreeModel = {
+    units: base.units,
+    async run(request) {
+      const answer = await base.run(request);
+      if (!answer.text) throw new Error('The answer was cut off before any text.');
+      if (answer.inputTokens === undefined || answer.outputTokens === undefined) {
+        throw new Error('The answer carried no token counts.');
+      }
+      tokensIn += answer.inputTokens;
+      tokensOut += answer.outputTokens;
+      neurons += base.units(answer.inputTokens, answer.outputTokens);
+      return answer;
+    },
+  };
+  const link: AiLink = { quality: 'fast', free: { ownerId: 'ai-check', model } };
+  const lines: string[] = [];
+  const failed: string[] = [];
+  for (const item of REVIEW_CASES) {
+    const result = await reviewPullRequest(link, item.input, fetch);
+    if (result.kind !== 'review') throw new Error(`${item.name}: review returned ${result.kind}.`);
+    const first = result.text.split(/\r?\n/, 1)[0]?.trim() ?? '';
+    const verdictOk = first === item.expect;
+    const missing = item.findings.filter((f) => !f.pattern.test(result.text)).map((f) => f.name);
+    const ok = verdictOk && missing.length === 0;
+    const detail = [
+      ...(verdictOk ? [] : [`expected "${item.expect}", got "${first}"`]),
+      ...(missing.length > 0 ? [`missing ${missing.join(', ')}`] : []),
+    ];
+    lines.push(`[${ok ? 'ok' : 'fail'}] ${item.name} (expected "${item.expect}")\n${result.text}`);
+    if (!ok) failed.push(`${item.name} (${detail.join(', ')})`);
+  }
+  const summary = `${lines.join('\n\n')}\n\n${REVIEW_CASES.length} calls, ${tokensIn} tokens in, ${tokensOut} out, ${neurons} neurons`;
+  if (failed.length > 0) throw new Error(`Check failed: ${failed.join(', ')}\n\n${summary}`);
+  return summary;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

@@ -6,6 +6,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 - AI review no longer skips pull requests from people whose membership of the GitHub organisation is private, which is GitHub's default. Anyone who can push to the repo counts as the team. See [api/README.md](api/README.md)
 - Connect GitHub works when the app is already installed: `GET /api/projects/:id/github/connect` finds the person's installations, asks which one when there are several, and starts an install when there is none. A failed call to GitHub now goes back to the app with `github=failed`. See [docs/github-app.md](docs/github-app.md#connecting-a-repo-in-the-app)
+- Pull request reviews now check every changed function instead of stopping at the first bug, compare code against its own comments and names, and try common edge inputs such as an empty list, zero, null, the first and last item, and the error path. `npm run ai-check` now runs three short live review cases (an empty list bug, a file with two bugs in two functions, and a clean file) through the real review prompt and checks that every planted bug is named. See [api/README.md](api/README.md#checking-the-model)
 - The GitHub app is named Versimo App (`github.com/apps/versimo-app`). It is registered with one press: a script saves its keys in the password vault, and the Deploy API workflow's `github-app` action gives them to the API in a new version. See [docs/github-app.md](docs/github-app.md#registering-the-app)
 
 ## 0.6.0

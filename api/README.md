@@ -146,6 +146,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
+- The review checks every changed function rather than stopping at the first bug, compares code against its own comments and names, tries common edge inputs, and starts with "Looks good" or "Needs changes".
 - Anthropic bills the key's owner. Versimo charges no credits on an own key. Without a key, a project can ask for [free credits](#free-ai-credits) when they are on.
 - Drafts and pull requests from outside the team are skipped, so a stranger cannot spend the owner's key or credits. The team is anyone GitHub calls owner, member or collaborator, or who can push to the repo. GitHub does not name a member whose membership is private, so the API asks it about push access. When GitHub does not answer, there is no review.
 - A diff over 400,000 characters is not sent. The pull request gets a note to split it.
@@ -187,7 +188,7 @@ Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two sett
 
 ### Checking the model
 
-The `AI check` workflow (Actions, Run workflow) sends one short made up change to the Cloudflare model with the deploy token, through the same code as a review, and fails unless text comes back. It reads no database and no customer data. The token needs the Workers AI permission.
+The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends three short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), and a clean file that must get `Looks good`. Each bug case also checks that the answer names every planted bug, not just `Needs changes`. A run can cost at most 914 neurons in total (under 10% of the 10,000 free neurons a day), worked out from the input size, `FREE_MAX_TOKENS` (8,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
 
 ## Keys in the KMS
 
