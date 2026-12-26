@@ -117,4 +117,4 @@ const trusted =
   verify('sha256', Buffer.from(body), VERSIMO_PUBLIC_KEY_PEM, Buffer.from(sig, 'base64'));
 ```
 
-Needs migration `0009_registries.sql`.
+Needs migrations `0009_registries.sql` and `0017_registry_history.sql`.

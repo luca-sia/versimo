@@ -71,8 +71,9 @@ These functions never change the dict you pass in. They return a new one with a 
 | `plan_release(input, now=None, by=None, reason=None)` | Dry run of a native store release |
 | `validate_record(value)` | `ValidationResult(ok, errors)`, never raises |
 | `compare_semver`, `is_semver`, `parse_semver` | Semver helpers |
-| `Client(source, ttl_ms=30000, now=None, fetch=None, timeout=10.0)` | `record`, `resolve`, `version`, `clear` |
-| `create_runtime(source=None, key=None, base=..., storage=None, defaults=None, refresh_ms=30000, jitter_ms=None, rollout=None, background=True)` | `ready`, `record`, `resolve`, `version`, `refresh`, `settle`, `state` |
+| `evaluate_health`, `check_health` | Health checks and automatic rollback |
+| `Client(source, ttl_ms=30000, now=None, fetch=None, timeout=10.0, rollout=None)` | `record`, `resolve`, `version`, `clear` |
+| `create_runtime(source=None, key=None, base=..., storage=None, name=None, defaults=None, refresh_ms=30000, jitter_ms=None, now=None, random=None, rollout=None, background=True, timeout=5.0)` | `ready`, `record`, `resolve`, `version`, `refresh`, `settle`, `state` |
 | `validate_runtime_file(value)`, `build_runtime_file(app, records)` | Runtime file helpers |
 | `validate_registry(value)`, `match_route(registry, path)`, `resolve_registry(registry, modules, user_id=None, available=None)` | Module registry and router, see [docs/registry.md](https://github.com/luca-sia/versimo/blob/main/docs/registry.md) |
 | `VersimoError` | Has a `code`: `INVALID_INPUT`, `INVALID_RECORD`, `NOT_FOUND` or `SOURCE_ERROR` |

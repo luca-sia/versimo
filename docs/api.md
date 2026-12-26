@@ -13,6 +13,7 @@ interface HistoryEntry {
   from: string | null;
   to: string | null;
   by?: string;
+  reason?: string;
 }
 
 interface ModuleRecord {
@@ -41,6 +42,7 @@ interface Resolution {
 interface TransitionOptions {
   by?: string;                     // recorded in history
   now?: Date | string | number;    // defaults to now
+  reason?: string;                 // recorded in history
 }
 ```
 
@@ -142,12 +144,15 @@ interface RuntimeOptions {
   base?: string;             // default https://versimo.dev
   url?: string;              // or the runtime file URL itself
   source?: (etag: string | null) => Promise<RuntimeFetchResult>;
+  fetch?: typeof fetch;      // for HTTP runtime sources
   storage?: RuntimeStorage | false; // default: localStorage in a browser, a private file in Node
   name?: string;             // saved copy name, default a hash of the URL. Set it with a custom source
   defaults?: RuntimeFile | null; // the bundled defaults file
   refreshMs?: number;        // default 30000
   jitterMs?: number;         // default refreshMs / 10
   timeoutMs?: number;        // default 5000
+  now?: () => number;        // clock for refreshes, for tests
+  random?: () => number;     // random source for jitter, for tests
   rollout?: (module: string) => number | null | undefined | Promise<number | null | undefined>;
 }
 ```
@@ -156,7 +161,7 @@ Loads every module of an app from one runtime file, `/api/runtime/<read key>.jso
 
 In a browser the saved copy is in `localStorage` under `rtc.<name>`. In Node it is `rtc-<name>.json` in `$XDG_CACHE_HOME/versimo` or `~/.cache/versimo`, readable only by you, written to a temporary file and renamed into place. `fileStorage(path?, name?)` from `versimo/node` picks another file.
 
-Returns a `VersimoRuntime` with `ready`, `record`, `resolve`, `version`, `refresh(force?)` and `state()`. Evaluations never throw. An unknown module gives null. `state()` says where the copy came from (`disk`, `network`, `defaults` or `none`), its revision and ETag, the fetch count and the next refresh time.
+Returns a `VersimoRuntime` with `ready`, `record`, `source`, `resolve`, `version`, `refresh(force?)` and `state()`. Evaluations never throw. An unknown module gives null. `state()` says where the copy came from (`disk`, `network`, `defaults` or `none`), its revision and ETag, the fetch count and the next refresh time.
 
 ### `validateRuntimeFile(file)` and `buildRuntimeFile(app, records)`
 

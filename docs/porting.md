@@ -14,6 +14,8 @@ The reference is the TypeScript source in `src/`. The shared test data is [spec/
 - Semver check and compare
 - `evaluateHealth` and `checkHealth`
 - A client with a source (a function, or a URL), a TTL cache and stale-on-error
+- One-file runtime (`createRuntime`, `validateRuntimeFile` and `buildRuntimeFile`)
+- Module registry and router (`validateRegistry`, `matchRoute` and `resolveRegistry`)
 
 A PostHog rollout source is optional. If a port has one, `rolloutFromFlag` must pass the `posthog` vectors, and the client applies the share to the record before resolving. PostHog only sets the share. The bucket always decides who is on next.
 
@@ -120,12 +122,19 @@ The pattern is the one in `schema/module-record.schema.json`. Compare as the sem
 | --- | --- | --- |
 | `bucket` | `module`, `userId`, `bucket` | Return that bucket |
 | `resolve` | `name`, `record`, `userId` (null for none), `expected` | Return the same version, channel, reason and bucket |
-| `transitions` | `name`, `op`, `args`, `record`, `now`, `by`, then `expected` or `error` | Return the expected record, or fail with that error code |
+| `transitions` | `name`, `op`, `args`, `record`, `now`, optional `by` and `reason`, then `expected` or `error` | Return the expected record, or fail with that error code |
 | `validation` | `name`, `record`, `ok`, `errors` | Agree on `ok` and on the field names, in order |
 | `semver.compare` | `a`, `b`, `expected` | Return -1, 0 or 1 |
 | `semver.valid` | `value`, `valid` | Agree on validity |
-| `health` | `name`, `record`, `checks`, `observation`, `now`, `by`, then `expected` or `error` | Return the same record, verdict and `rolledBack`, or fail with that error code |
+| `posthog` | `name`, `flag`, `rollout` | Return the share on next, or null |
+| `health` | `name`, `record`, `checks`, `observation`, `now`, optional `by`, then `expected` or `error` | Return the same record, verdict and `rolledBack`, or fail with that error code |
+| `runtimeValidation` | `name`, `file`, `ok`, `errors` | Agree on `ok` and on the field names, in order |
+| `runtimeBuild` | `name`, `app`, `modules`, `expected` | Build the expected runtime file |
+| `registryValidation` | `name`, `registry`, `ok`, `errors` | Agree on `ok` and on the field names, in order |
+| `registryRoute` | `name`, `registry`, `path`, `expected` | Return the same matched holder and params, or null |
+| `registryResolve` | `name`, `registry`, `modules`, `userId`, `available`, `expected` | Return the same filled holders in registry order |
 | `releasePlan` | `name`, `input`, `now`, an optional `by`, then `expected` or `error` | Return the same plan, with `rollback` and `warnings` for each module, or fail with that error code |
+| `runtime` | `name`, `saved`, `defaults`, `refreshMs`, `jitterMs`, `random`, `responses`, `steps` | Match the version and runtime state at every step |
 
 For transitions, `op` is `promote`, `rollback`, `setRollout` (with `args.n`) or `draftNext` (with `args.version` and an optional `args.patch`). `now` is a fixed time in UTC with milliseconds. A typed port can skip a case that its types rule out, such as a fractional rollout, as long as the type system rejects it.
 

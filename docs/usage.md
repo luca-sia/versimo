@@ -123,9 +123,10 @@ const version = await flags.getStringValue('billing', '2.4.0', { targetingKey: '
 | --- | --- | --- |
 | User is inside the rollout | `next` | `SPLIT` |
 | User is outside the rollout, or has no targeting key | `current` | `STATIC` |
-| Current is unhealthy | `last` | `DISABLED` |
+| Current is unhealthy | `last` (or `current` when there is no last) | `DISABLED` |
 | Module not found | none | `ERROR` with `FLAG_NOT_FOUND` |
-| Source failed | none | `ERROR` with `GENERAL` |
+| Invalid module slug | none | `ERROR` with `INVALID_CONTEXT` |
+| Source failed or record invalid | none | `ERROR` with `GENERAL` |
 
 The default value you pass is returned on errors. Boolean, number and object evaluations return `TYPE_MISMATCH`. The provider is asynchronous, so it fits the OpenFeature server package. The OpenFeature web package expects synchronous providers, so in browsers use the client directly.
 
