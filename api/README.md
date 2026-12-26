@@ -18,7 +18,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
-| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries, plan records and archive requests (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries, plan records, archive requests and AI credit usage (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/health` | No sign in. `{ status, db, read, version? }`: 200 with `status: "ok"` when the database answers and the projects and modules tables can be read, 503 with `status: "error"` when not. `version` is the id of the Worker version serving the answer, so a release can prove which version is live |
 | `POST /api/issue-reports/intake` `{ app, client?, page, message }` | A report from the issue chat on versimo.dev. No sign in, same origin only, JSON up to 16 KB, `message` up to 2000 characters. Answers `201 { "received": true }`, or `429` after 5 reports in 10 minutes from one network or 500 reports in a day from everybody, and `429` with `retry-after: 1` while another report is being saved |
@@ -31,7 +31,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/modules/:module/draft` `{ version, patch? }` | Draft next at 0% |
 | `POST /api/projects/:id/modules/:module/rollout` `{ rollout }` | Share of users on next, 0 to 100 |
 | `POST /api/projects/:id/modules/:module/promote` | Next to current, current to last |
-| `POST /api/projects/:id/modules/:module/rollback` | Last back to current |
+| `POST /api/projects/:id/modules/:module/rollback` `{ note? }` | Last back to current |
+| `POST /api/projects/:id/modules/:module/ai-patch` `{ note? }` | Ask for an AI patch draft for the module's latest rollback and answer with the pull request or why there is none |
 | `GET /api/projects/:id/modules/:module` | One module's detail, including `neverStale` and `neverStaleReason` |
 | `POST /api/projects/:id/modules/:module/never-stale` `{ neverStale, reason? }` | Admin: mark the module never stale, or clear it with `neverStale: false`. Why it is exempt is kept in `neverStaleReason` (1 to 200 characters; `Marked never stale` when no reason is given, null when cleared). Leaves its versions, rollout, `updatedAt` and the public record unchanged, so nothing is redeployed, and the stale report leaves it out |
 | `GET /api/projects/:id/history?limit=50` | The audit trail, newest first |
@@ -79,7 +80,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 
 Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
-Every write needs the session cookie and `Origin: https://versimo.dev`, except the webhook, which GitHub signs. The records and runtime routes need only the read key and the deploy routes only the deploy key. A project that belongs to someone else answers 404.
+Every project write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, and issue-reports intake checks only `Origin`. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
 
 ## GitHub app
 
@@ -155,11 +156,11 @@ With a key saved and the repository connected, every pull request opened, reopen
 
 ## AI patch drafts after a rollback
 
-When a module rolls back, from the app or from CI with the deploy key, and the project has a key and a repository, Versimo drafts the semver patch for the failed version.
+When a module rolls back, from the app or from CI with the deploy key, and the project has a repository and either an AI key or free AI credits, Versimo drafts the semver patch for the failed version.
 
 - It compares the tags `module/v<good>` and `module/v<failed>`, reads the changed files at the failed tag and asks the model for the smallest fix as JSON.
 - The fix may only change files it was shown, at most five. Otherwise, or when the model finds no safe fix, nothing is opened.
-- More than 20 changed files or over 200,000 characters of input is not sent.
+- More than 20 changed files or over 200,000 characters of input (or 90,000 bytes on free credits) is not sent.
 - A good draft opens a pull request from `versimo/patch-<module>-v<next patch>`, titled `<module> v<next patch>: <summary>`. Auto merge stays off, so a person reviews it.
 - A `note` on the rollback goes to the model as what went wrong.
 - `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none.
@@ -192,7 +193,7 @@ The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends thre
 
 ## Keys in the KMS
 
-Customer keys (PostHog and Anthropic) are sealed with AES-GCM before they reach the database. Without a KMS the key comes from `SESSION_SECRET` (`v1`). With one, each value gets a fresh data key from OVHcloud KMS, whose service key is created with protection level HSM so it never leaves the hardware, and only the wrapped data key is stored next to the value (`v2`). The purpose is bound in, so a PostHog value cannot be read as an Anthropic one.
+Customer keys and webhooks (PostHog, Anthropic and Slack) are sealed with AES-GCM before they reach the database. Without a KMS the key comes from `SESSION_SECRET` (`v1`). With one, each value gets a fresh data key from OVHcloud KMS, whose service key is created with protection level HSM so it never leaves the hardware, and only the wrapped data key is stored next to the value (`v2`). The purpose is bound in, so a PostHog value cannot be read as an Anthropic one.
 
 The KMS is on when the Worker has all three: the mTLS certificate binding `OKMS`, `OKMS_URL` (`https://<region>.okms.ovh.net/api/<okmsId>`) and `OKMS_KEY_ID` (an AES service key with wrapKey and unwrapKey, protection level HSM, not the SOFTWARE default). `v1` values keep opening after the switch, and a value is sealed as `v2` the next time it is saved. If the KMS refuses or takes longer than 3 seconds, the key reads as unreadable and the app asks for it again, it never falls back to another key.
 
@@ -214,9 +215,11 @@ select created_at, app, client, page, message from issue_reports order by create
 
 `migrations/0018_issue_report_forwarding.sql` adds `forwarded_at`, `forward_after`, `forward_tries` and `forward_refused` to `issue_reports`.
 
+`migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
+
 ## Issue reports
 
-Saved reports are sent on to Lucaversia's Reports page (`POST https://lucaversia.dev/api/issue-reports/chat`) once the Worker has these secrets. Without them nothing leaves the database.
+Saved reports are sent on to Lucaversia's Reports page (`POST https://lucaversia.dev/api/issue-reports/chat`) once the Worker has `LUCAVERSIA_ISSUE_REPORTS_TOKEN`. Set both `LUCAVERSIA_ACCESS_CLIENT_ID` and `LUCAVERSIA_ACCESS_CLIENT_SECRET` together when Cloudflare Access sits in front of that path (setting only one keeps forwarding off). Without the token nothing leaves the database.
 
 ```sh
 npx wrangler secret put LUCAVERSIA_ISSUE_REPORTS_TOKEN   # a Lucaversia device token with issue-reports:write only
@@ -290,7 +293,7 @@ After the first deploy, the API ships through Versimo itself, as module `api` in
 - in `luca-sia/versimo` on main, never for a fork or a pull request
 - on the private runners labelled `versimo-deploy` (one per CI box, in their own runner group), never on GitHub's runners
 - in the protected environment `production`, which only main can use
-- while the repository variable `VERSIMO_AUTO_DEPLOY` is `on`. A manual run (Actions, Deploy API) works either way and does `status`, `deploy` or `rollback`, and is a dry run unless you untick it.
+- while the repository variable `VERSIMO_AUTO_DEPLOY` is `on`. A manual run (Actions, Deploy API) works either way and does `status`, `deploy`, `rollback` or `github-app`, and is a dry run unless you untick it.
 
 Secrets are read at run time from the 1Password item named by the environment variable `VERSIMO_OP_ITEM` (vault/item), through a service account that sees only that vault. The repo holds only the service account token, as an environment secret. The Cloudflare token can only edit Workers scripts. Migrations log in as `versimo_migrate`, which can only connect to the `versimo` database from the server itself and acts as `versimo_app`. The runner reaches it through an SSH tunnel to a login that can only forward that one port, from the CI boxes' address.
 
@@ -345,6 +348,10 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0013_ai_credits.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0014_slot_timestamps.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0015_archive_binding.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0016_issue_reports.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0017_registry_history.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0018_issue_report_forwarding.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
@@ -353,7 +360,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        npx wrangler secret put CLIENT_SECRET
        npx wrangler secret put SESSION_SECRET    # openssl rand -base64 48
 
-5. **Register the GitHub app** from [`github-app/manifest.json`](../github-app/manifest.json), as in [docs/github-app.md](../docs/github-app.md). The script and the `github-app` action below set all five values as Worker secrets.
+5. **Register the GitHub app** from [`github-app/manifest.json`](../github-app/manifest.json), as in [docs/github-app.md](../docs/github-app.md). The script and the `github-app` action above set all five values as Worker secrets.
 
 6. **Deploy.** `npm run deploy`. Then deploy the site with the app change that calls this API.
 
@@ -365,7 +372,7 @@ Done when you sign in on versimo.dev/app, add a project and it is still there af
 
 - The cache key is `<origin>/_edge/records/<projectId>/<module>.json`. It never holds the read key. The read key is still checked against the store on every request, so a rotated or removed key answers 404 at once even when the record is cached. Misses are never cached.
 - Apps still get `cache-control: public, max-age=15`. The stored copy lives at most 60 seconds (`s-maxage=60`). `x-versimo-edge` says `hit` or `miss`.
-- Every module change purges that module's record: new module, draft, rollout, promote, rollback, and a deleted project (all of its modules). Other modules stay cached. A failed change purges nothing.
+- Every module change purges that module's record: new module, GitHub tag import, draft, rollout, promote, rollback, plan record save, and a deleted project or erased account (all of its modules and plan records). Other modules stay cached. A failed change purges nothing.
 - The Workers cache clears only the data centre that took the change. Another data centre can serve the old record for at most 60 seconds. A read already in flight during a change can also store the old record again after the purge, so the same data centre can serve it for up to 60 seconds, with or without the global purge. The 60 second limit holds everywhere. The purge only shortens the wait in the usual case. To clear every data centre at once, set `CF_ZONE_ID` and `CF_PURGE_TOKEN` (a token that may purge cache for the zone) as Worker secrets. The Worker then also calls the Cloudflare purge API for the same URL. A failing purge is logged and never fails the change.
 - With `UPDATES_SIGNING_KEY` set, the body is signed once when it is built (RSA SHA-256, the key that signs manifests) and sent as `x-versimo-signature: sig="<base64>", keyid="main"`. A cache hit sends the signature stored with the body, so it always matches. An app that holds the matching public key can check that a record came from Versimo and was not changed on the way.
 

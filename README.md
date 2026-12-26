@@ -142,6 +142,9 @@ The full format is in [docs/record-format.md](docs/record-format.md). The JSON S
 - [API reference](docs/api.md)
 - [Change-scoped CI](docs/ci.md): test only what changed and what uses it, everything nightly
 - [GitHub app](docs/github-app.md): connect a repo, modules from tags, pull requests with auto merge
+- [Module registry and router](docs/registry.md): map routes and app holders to modules
+- [Native release flow](docs/release-flow.md): phased store steps, Versimo switch on and dry run plans
+- [Android Play Feature Delivery](docs/android-feature-delivery.md): install large optional modules on demand
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md)
 
 ## Licence
