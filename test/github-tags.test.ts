@@ -44,3 +44,36 @@ test('recordFromTags gives null with no stable version', () => {
   assert.equal(recordFromTags('search', ['1.0.0-beta.1']), null);
   assert.equal(recordFromTags('search', []), null);
 });
+
+test('parseModuleTag rejects malformed slugs, double prefixes and trailing characters', () => {
+  for (const tag of [
+    '',
+    'refs/tags/',
+    'refs/tags/refs/tags/billing/v1.0.0',
+    '-billing/v1.0.0',
+    'billing-/v1.0.0',
+    'a--b/v1.0.0',
+    'sign_in/v1.0.0',
+    'billing/V1.0.0',
+    'billing/vv1.0.0',
+    'billing/v',
+    'billing/v1.0.0\n',
+    'billing/v1.0.0/extra',
+  ]) {
+    assert.equal(parseModuleTag(tag), null, JSON.stringify(tag));
+  }
+});
+
+test('modulesFromTags handles empty input and refs/tags duplicates, and recordFromTags collapses build metadata', () => {
+  assert.deepEqual(modulesFromTags([]), {});
+  assert.deepEqual(modulesFromTags(['v1.0.0', 'bad']), {});
+  const grouped = modulesFromTags(['z-mod/v1.0.0', 'a-mod/v1.0.0', 'refs/tags/a-mod/v1.0.0']);
+  assert.deepEqual(Object.keys(grouped), ['a-mod', 'z-mod']);
+  assert.deepEqual(grouped['a-mod'], ['1.0.0']);
+
+  const rec = recordFromTags('billing', ['not-semver', 'v2.0.0', '2.0.0+a', '2.0.0+b', '1.9.0'], '2026-04-01T00:00:00Z');
+  assert.equal(rec?.current, '2.0.0+a');
+  assert.equal(rec?.last, '1.9.0');
+  assert.equal(validateRecord(rec).ok, true);
+  assert.equal(recordFromTags('billing', ['1.0.0', '1.0.0+dup'], '2026-04-01T00:00:00Z')?.last, null);
+});
