@@ -181,3 +181,32 @@ test('dry runs a native release from a file, with the records in it or from the 
   const viaApi = (await runCommand(fromApi.context, 'release-plan', { plan: 'api.json' })) as { modules: { to: string }[] };
   assert.equal(viaApi.modules[0]!.to, '1.2.0');
 });
+
+test('parseArgs and runCommand refuse empty, non-finite and bare-flag arguments while allowing 0', async () => {
+  const rollout = findCommand('rollout')!;
+  for (const args of [['app', ''], ['app', 'Infinity'], ['app', 'NaN']]) {
+    assert.throws(
+      () => parseArgs(rollout, args),
+      (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && /share must be a number/.test(err.message),
+      JSON.stringify(args),
+    );
+  }
+  assert.throws(
+    () => parseArgs(findCommand('history')!, ['--limit=']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && /limit must be a number/.test(err.message),
+  );
+  assert.throws(
+    () => parseArgs(findCommand('promote')!, ['app', '--']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && /does not take --/.test(err.message),
+  );
+  assert.deepEqual(parseArgs(findCommand('promote')!, ['app', '--reason=a=b']), { module: 'app', reason: 'a=b' });
+
+  const { calls, context } = fakeContext();
+  await assert.rejects(runCommand(context, 'rollout', { module: 'app', share: Number.NaN }), { message: 'share must be a number' });
+  await assert.rejects(runCommand(context, 'rollout', { module: 'app', share: Number.POSITIVE_INFINITY }), { message: 'share must be a number' });
+  await assert.rejects(runCommand(context, 'rollout', { module: '', share: 0 }), { message: 'rollout needs module' });
+  await assert.rejects(runCommand(context, 'affected', { files: 'api/a.ts' }), { message: 'files must be a list of text' });
+  assert.deepEqual(calls, []);
+  await runCommand(context, 'rollout', { module: 'app', share: 0 });
+  assert.deepEqual(calls.at(-1), ['rollout', 'app', 0, {}]);
+});

@@ -84,3 +84,19 @@ test('treats a missing settings route as no change request rules', async () => {
   assert.deepEqual(await createDeployClient({ key: 'vdk_x', fetch: fetchImpl }).settings(), { required: [] });
   await assert.rejects(createDeployClient({ key: 'vdk_x', fetch: fetchImpl }).history(), VersimoError);
 });
+
+test('maps 401 to SOURCE_ERROR, falls back to HTTP status on non-JSON errors and defaults history limit', async () => {
+  const unauth = fake(401, { error: 'Bad key' });
+  await assert.rejects(
+    createDeployClient({ key: 'vdk_bad', fetch: unauth.fetchImpl }).list(),
+    (err: unknown) => err instanceof VersimoError && err.code === 'SOURCE_ERROR' && /Bad key/.test(err.message),
+  );
+  const htmlFetch = (async () => new Response('<html>down</html>', { status: 502 })) as unknown as typeof fetch;
+  await assert.rejects(
+    createDeployClient({ key: 'vdk_x', fetch: htmlFetch }).promote('app'),
+    (err: unknown) => err instanceof VersimoError && /HTTP 502/.test(err.message),
+  );
+  const ok = fake(200, { history: [] });
+  await createDeployClient({ key: 'vdk_x', fetch: ok.fetchImpl }).history();
+  assert.equal(ok.calls[0]!.url, 'https://versimo.dev/api/deploy/history?limit=50');
+});

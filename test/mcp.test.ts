@@ -115,3 +115,68 @@ test('answers pings, ignores notifications and refuses unknown methods and tools
   await server.handle({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'affected', arguments: { all: 'yes' } } });
   assert.deepEqual(labels, ['MCP-ab12cd']);
 });
+
+test('handles malformed requests, falsy ids, older protocols, re-initialisation and tool errors', async () => {
+  const labels: string[] = [];
+  const server = createMcpServer({
+    version: '1.2.3',
+    sessionId: 'ab12cd',
+    connect: (client) => {
+      labels.push(client);
+      return {
+        client: () => {
+          throw new Error('Set VERSIMO_DEPLOY_KEY');
+        },
+        readFile: async () => '',
+      } satisfies CommandContext;
+    },
+  });
+
+  for (const bad of [null, 'text', 42, []]) {
+    assert.deepEqual(await server.handle(bad), {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid request' },
+    });
+  }
+  assert.deepEqual(await server.handle({ jsonrpc: '2.0', id: 'req-1', method: 123 }), {
+    jsonrpc: '2.0',
+    id: 'req-1',
+    error: { code: -32600, message: 'Invalid request' },
+  });
+  assert.deepEqual(await server.handle({ jsonrpc: '2.0', id: 0, method: 'ping' }), { jsonrpc: '2.0', id: 0, result: {} });
+  assert.deepEqual(await server.handle({ jsonrpc: '2.0', id: null, method: 'ping' }), { jsonrpc: '2.0', id: null, result: {} });
+
+  const old = (await server.handle({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2024-11-05', clientInfo: { name: 'First Client' } },
+  })) as { result: { protocolVersion: string } };
+  assert.equal(old.result.protocolVersion, '2024-11-05');
+
+  const listed = (await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })) as {
+    result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] };
+  };
+  const hints = Object.fromEntries(listed.result.tools.map((t) => [t.name, t.annotations.readOnlyHint]));
+  assert.equal(hints.list, true);
+  assert.equal(hints.history, true);
+  assert.equal(hints.promote, false);
+  assert.equal(hints.rollback, false);
+
+  const failed = (await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list' } })) as {
+    result: { isError: boolean; content: { text: string }[] };
+  };
+  assert.equal(failed.result.isError, true);
+  assert.equal(failed.result.content[0]?.text, 'Set VERSIMO_DEPLOY_KEY');
+
+  const reinit = (await server.handle({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', clientInfo: { name: 'Second Client' } },
+  })) as { result: { protocolVersion: string } };
+  assert.equal(reinit.result.protocolVersion, '2025-03-26');
+  await server.handle({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list' } });
+  assert.deepEqual(labels, ['First-Client-ab12cd', 'Second-Client-ab12cd']);
+});

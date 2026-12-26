@@ -29,3 +29,12 @@ test('bucketFor gives the same bucket without TextEncoder', async () => {
     assert.equal(await withoutTextEncoder(() => bucketFor('billing', s)), expected, JSON.stringify(s));
   }
 });
+
+test('the fallback encoder matches TextEncoder at UTF-8 width and surrogate edges', async () => {
+  const edges = ['\u007f', '\u0080', '\u07ff', '\u0800', '\uffff', '\u{10000}', 'end\ud800', '\udc00\ud800', '\ud800\ud83d\ude00'];
+  for (const s of edges) {
+    const expected = new TextEncoder().encode(s);
+    const actual = await withoutTextEncoder(() => utf8Bytes(s));
+    assert.deepEqual(Array.from(actual), Array.from(expected), JSON.stringify(s));
+  }
+});

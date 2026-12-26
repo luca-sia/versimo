@@ -89,4 +89,61 @@ test('resolve reports channel and bucket', () => {
   assert.equal(r.channel, r.bucket! < 50 ? 'next' : 'current');
 });
 
+test('bucket 0 and bucket 99 follow rollout boundaries 0, 1, 99 and 100', () => {
+  const findUser = (target: number) => {
+    for (let i = 0; i < 10_000; i++) {
+      const id = `user-${i}`;
+      if (bucketFor('billing', id) === target) return id;
+    }
+    throw new Error(`No user in bucket ${target}`);
+  };
+  const user0 = findUser(0);
+  const user99 = findUser(99);
+
+  assert.deepEqual(resolve(makeRecord({ rollout: 0 }), { userId: user0 }), {
+    version: '2.4.0',
+    channel: 'current',
+    reason: 'DEFAULT',
+    bucket: 0,
+  });
+  assert.deepEqual(resolve(makeRecord({ rollout: 1 }), { userId: user0 }), {
+    version: '2.5.0',
+    channel: 'next',
+    reason: 'ROLLOUT',
+    bucket: 0,
+  });
+  assert.deepEqual(resolve(makeRecord({ rollout: 99 }), { userId: user99 }), {
+    version: '2.4.0',
+    channel: 'current',
+    reason: 'DEFAULT',
+    bucket: 99,
+  });
+  assert.deepEqual(resolve(makeRecord({ rollout: 100 }), { userId: user99 }), {
+    version: '2.5.0',
+    channel: 'next',
+    reason: 'ROLLOUT',
+    bucket: 99,
+  });
+});
+
+test('resolve handles omitted context, whitespace ids and unhealthy without user', () => {
+  assert.deepEqual(resolve(makeRecord({ rollout: 100 })), {
+    version: '2.4.0',
+    channel: 'current',
+    reason: 'NO_USER',
+    bucket: null,
+  });
+  const space = resolve(makeRecord({ rollout: 100 }), { userId: ' ' });
+  assert.equal(space.version, '2.5.0');
+  assert.equal(space.channel, 'next');
+  assert.equal(space.reason, 'ROLLOUT');
+  assert.equal(space.bucket, bucketFor('billing', ' '));
+  assert.deepEqual(resolve(makeRecord({ healthy: false, rollout: 100 })), {
+    version: '2.3.1',
+    channel: 'last',
+    reason: 'UNHEALTHY',
+    bucket: null,
+  });
+});
+
 const GOLDEN: number[] = [2,67,1,0];

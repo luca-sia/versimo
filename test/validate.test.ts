@@ -62,3 +62,32 @@ test('ordering rules are checked', () => {
   assert.match(errorsOf(makeRecord({ last: '2.4.0' })).join(), /last must be lower/);
   assert.match(errorsOf(makeRecord({ next: null, rollout: 10 })).join(), /rollout must be 0/);
 });
+
+test('rejects negative or non-finite rollouts, invalid $schema and build-metadata ties', () => {
+  for (const rollout of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.match(errorsOf(makeRecord({ rollout })).join(), /rollout/, String(rollout));
+  }
+  assert.match(errorsOf({ ...makeRecord(), $schema: 123 }).join(), /\$schema/);
+  assert.match(errorsOf(makeRecord({ next: '2.4.0+build.1' })).join(), /next must be greater/);
+  assert.match(errorsOf(makeRecord({ last: '2.4.0+build.1' })).join(), /last must be lower/);
+  assert.deepEqual(errorsOf(makeRecord({ rollout: -1, next: '2.4.0' })), ['rollout must be an integer from 0 to 100']);
+});
+
+test('rejects malformed slugs and malformed history entries', () => {
+  for (const slug of ['-billing', 'billing-', 'a--b', 'sign_in', 'billing\n']) {
+    assert.match(errorsOf(makeRecord({ module: slug })).join(), /module/, JSON.stringify(slug));
+  }
+  const bad = makeRecord({
+    history: [
+      { at: '2026-03-12T09:30:00Z', action: 'rollback', from: '2.4.0', to: 9 as never, reason: 42 as never, extra: true } as never,
+      null as never,
+      [] as never,
+    ],
+  });
+  const text = errorsOf(bad).join('\n');
+  assert.match(text, /history\[0\]\.extra is not allowed/);
+  assert.match(text, /history\[0\]\.to must be a string or null/);
+  assert.match(text, /history\[0\]\.reason must be a string/);
+  assert.match(text, /history\[1\] must be an object/);
+  assert.match(text, /history\[2\] must be an object/);
+});

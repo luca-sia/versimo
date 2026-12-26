@@ -19,3 +19,20 @@ test('makes a client label the API accepts from any client name and id', () => {
   assert.equal(isClientLabel('bad label!'), false);
   assert.equal(isClientLabel('-leading'), false);
 });
+
+test('handles non-string change fields, plural refusals and client label limits', () => {
+  assert.deepEqual(
+    missingChangeFields({ required: ['reason', 'ticket', 'environment'] }, { reason: 42, ticket: null, environment: '  \t ' }),
+    ['reason', 'ticket', 'environment'],
+  );
+  assert.equal(
+    changeRefusal(['reason', 'ticket']),
+    'This project needs reason, ticket on every change. Add them and try again.',
+  );
+  assert.deepEqual(changeFields({ reason: 123, ticket: null, environment: ' staging ' }), { environment: 'staging' });
+  assert.equal(isClientLabel('a'.repeat(48)), true);
+  assert.equal(isClientLabel('a'.repeat(49)), false);
+  for (const bad of ['', '.lead', '_lead', null, 123]) {
+    assert.equal(isClientLabel(bad), false, String(bad));
+  }
+});
