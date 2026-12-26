@@ -38,8 +38,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/archive-requests` | `{ requests, plan, responseHours }`, your requests for archived history, newest first. `?limit=` up to 500, default 50 |
 | `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
 | `GET /api/projects/:id/github/install` | Starts installing the GitHub app for this project. Redirects to GitHub |
-| `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `cancelled`, `denied`, `expired`) |
-| `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see |
+| `GET /api/projects/:id/github/connect` | Connects the app where it is already installed, or starts installing it when it is not. `?installation=<id>` picks one of several |
+| `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `account`, `cancelled`, `denied`, `expired`, `failed`). `account` means the app is installed in several places, listed in `accounts=<id>:<name>,...` |
+| `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see. When GitHub does not answer, `repos` is empty and there is an `error` |
 | `PUT /api/projects/:id/github` `{ repo }` | Connect one of those repos and add its modules from tags |
 | `DELETE /api/projects/:id/github` | Disconnect |
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |

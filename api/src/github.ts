@@ -29,6 +29,12 @@ function headers(token: string): HeadersInit {
   };
 }
 
+/** One place the app is installed: a person's own account or an organisation. */
+export interface Installation {
+  id: number;
+  account: string;
+}
+
 /** What the API Worker asks of GitHub. One instance per request is fine. */
 export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
   const api = (config.apiUrl ?? API).replace(/\/+$/, '');
@@ -57,22 +63,32 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return `${web}/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(state)}`;
     },
 
+    /** Asks who the person is without installing anything, for an app they may already have. */
+    authorizeUrl(state: string): string {
+      return `${web}/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(state)}`;
+    },
+
     /**
-     * True when the person who just installed the app can really see this
-     * installation. The installation id in the callback URL can be forged, so
-     * we ask GitHub with the person's own token.
+     * The installations the person behind this code can really see, or null
+     * when GitHub does not accept the code. The installation id in the callback
+     * URL can be forged, so we ask GitHub with the person's own token.
+     * Suspended installations are left out, because they can read nothing.
      */
-    async userHasInstallation(code: string, installationId: number): Promise<boolean> {
+    async userInstallations(code: string): Promise<Installation[] | null> {
       const res = await doFetch(`${web}/login/oauth/access_token`, {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'versimo' },
         body: JSON.stringify({ client_id: config.clientId, client_secret: config.clientSecret, code }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) return null;
       const { access_token: token } = (await res.json()) as { access_token?: unknown };
-      if (typeof token !== 'string' || !token) return false;
-      const installs = await pages(token, '/user/installations', (b) => (b.installations ?? []) as { id: number }[]);
-      return installs.some((i) => i.id === installationId);
+      if (typeof token !== 'string' || !token) return null;
+      const installs = await pages(
+        token,
+        '/user/installations',
+        (b) => (b.installations ?? []) as { id: number; account?: { login?: string } | null; suspended_at?: string | null }[],
+      );
+      return installs.filter((i) => !i.suspended_at).map((i) => ({ id: i.id, account: i.account?.login ?? String(i.id) }));
     },
 
     /** owner/name of every repository the installation can see. */
