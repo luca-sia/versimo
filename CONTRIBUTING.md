@@ -41,7 +41,7 @@ The ports live in `packages/`. Each has its own tests, which read `spec/vectors.
 
 ## Releases
 
-A maintainer bumps `version` in `package.json`, `packages/python/pyproject.toml`, `packages/python/src/versimo/__init__.py` and `packages/kotlin/build.gradle.kts` (all four match, a test checks it) and adds a `CHANGELOG.md` entry, then publishes a GitHub release. The release workflow runs the tests and publishes the TypeScript package to npm with provenance, through npm trusted publishing, and the Python package to PyPI through PyPI trusted publishing. No token is stored for either. The Kotlin package goes to GitHub Packages with the workflow token. Maven Central, Go and Swift are not published yet: Go and Swift are installed from the repository tag.
+A maintainer bumps `version` in `package.json`, `packages/python/pyproject.toml`, `packages/python/src/versimo/__init__.py`, `packages/kotlin/build.gradle.kts` and `packages/swift/README.md` (all five match, a test checks it) and adds a `CHANGELOG.md` entry, then publishes a GitHub release. The release workflow runs the tests and publishes the TypeScript package to npm with provenance, through npm trusted publishing, and the Python package to PyPI through PyPI trusted publishing. No token is stored for either. The Kotlin package goes to GitHub Packages with the workflow token. Maven Central, Go and Swift are not published yet: Go and Swift are installed from the repository tag.
 
 PyPI accepts the upload through a trusted publisher for the project `versimo`: owner and repository `luca-sia/versimo`, workflow `release.yml`, environment `pypi`. If the workflow file or the environment is renamed, change the publisher on PyPI first, or the PyPI job fails.
 
