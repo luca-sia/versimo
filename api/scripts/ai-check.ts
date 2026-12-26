@@ -20,6 +20,10 @@ import { workersAi, type FreeModel, type WorkersAiBinding } from '../src/free-ai
 
 export interface ReviewFinding {
   name: string;
+  /** The changed function, file and line a bullet must name to count as this finding. */
+  fn: string;
+  file: string;
+  line: number;
   pattern: RegExp;
 }
 
@@ -35,7 +39,13 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
     name: 'empty list',
     expect: 'Needs changes',
     findings: [
-      { name: 'empty list division', pattern: /\b(empty|zero|nan)\b|\bby\s+0\b|0\s*\/\s*0|length\s*===?\s*0/i },
+      {
+        name: 'empty list division',
+        fn: 'average',
+        file: 'src/average.ts',
+        line: 5,
+        pattern: /\b(empty|zero|nan)\b|\bby\s+0\b|0\s*\/\s*0|length\s*===?\s*0/i,
+      },
     ],
     input: {
       repo: 'example/shop',
@@ -76,10 +86,16 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
     findings: [
       {
         name: 'slicePage offset',
+        fn: 'slicePage',
+        file: 'src/reports.ts',
+        line: 4,
         pattern: /(page\s*-\s*1|page\s*\*\s*pageSize|offset|off[- ]by[- ]one|skips?\s+(the\s+)?first|(0|zero|1|one)[- ]based|wrong\s+(page|slice|start|index))/i,
       },
       {
         name: 'doneRatio empty list division',
+        fn: 'doneRatio',
+        file: 'src/reports.ts',
+        line: 14,
         pattern: /\bnan\b|divid\w*\s+by\s+(zero|0)|division\s+by\s+(zero|0)|0\s*\/\s*0|done\.length|doneRatio[\s\S]{0,120}\b(empty|zero|nan|divid)|\b(empty|zero|nan|divid\w*)[\s\S]{0,60}doneRatio/i,
       },
     ],
@@ -193,6 +209,58 @@ export function restBinding(accountId: string, token: string, doFetch: typeof fe
   };
 }
 
+/** The verdict at the start of the first line, ignoring markdown, case, a full stop or a trailing reason. */
+function verdictOf(text: string): ReviewCase['expect'] | '' {
+  const first = (text.split(/\r?\n/, 1)[0] ?? '')
+    .replace(/[`*_"'#>\s]+/g, ' ')
+    .replace(/^[\s–—-]+/, '')
+    .trim();
+  for (const verdict of ['Looks good', 'Needs changes'] as const) {
+    if (new RegExp(`^${verdict}\\b`, 'i').test(first)) return verdict;
+  }
+  return '';
+}
+
+/** Each finding bullet after the verdict line, with wrapped lines joined. */
+function reviewBullets(text: string): string[] {
+  const bullets: string[] = [];
+  let current: string[] = [];
+  let listed = false;
+  const flush = (): void => {
+    if (current.length > 0) bullets.push(current.join(' '));
+    current = [];
+    listed = false;
+  };
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    if (!line.trim()) {
+      flush();
+      continue;
+    }
+    if (/^\s*(?:[-*+•]\s+|\d+[.)]\s+|#{1,6}\s)/.test(line)) {
+      flush();
+      listed = true;
+      current.push(line.trim());
+    } else if (listed || /^\s/.test(line)) {
+      current.push(line.trim());
+    } else {
+      flush();
+      current.push(line.trim());
+    }
+  }
+  flush();
+  return bullets;
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** True when the bullet names the buggy function, or the bug's file and line. */
+function anchored(bullet: string, finding: ReviewFinding): boolean {
+  if (new RegExp(`(?<![\\w./-])${escapeRegExp(finding.fn)}(?![\\w./-])`).test(bullet)) return true;
+  const file = escapeRegExp(finding.file.split('/').pop() ?? finding.file);
+  if (!new RegExp(`(?<![\\w-])${file}(?![\\w-])`).test(bullet)) return false;
+  return new RegExp(`(?::\\s*|\\bline\\s+|\\bL|\\(\\s*)${finding.line}\\b`, 'i').test(bullet);
+}
+
 export async function check(binding: WorkersAiBinding): Promise<string> {
   const base = workersAi(binding);
   let tokensIn = 0;
@@ -219,8 +287,11 @@ export async function check(binding: WorkersAiBinding): Promise<string> {
     const result = await reviewPullRequest(link, item.input, fetch);
     if (result.kind !== 'review') throw new Error(`${item.name}: review returned ${result.kind}.`);
     const first = result.text.split(/\r?\n/, 1)[0]?.trim() ?? '';
-    const verdictOk = first === item.expect;
-    const missing = item.findings.filter((f) => !f.pattern.test(result.text)).map((f) => f.name);
+    const verdictOk = verdictOf(result.text) === item.expect;
+    const bullets = reviewBullets(result.text);
+    const missing = item.findings
+      .filter((f) => !bullets.some((bullet) => f.pattern.test(bullet) && anchored(bullet, f)))
+      .map((f) => f.name);
     const ok = verdictOk && missing.length === 0;
     const detail = [
       ...(verdictOk ? [] : [`expected "${item.expect}", got "${first}"`]),

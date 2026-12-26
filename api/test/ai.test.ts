@@ -902,6 +902,65 @@ describe('free AI credits', () => {
     await assert.rejects(check(restBinding('acct', 'token', refused)), /403/);
   });
 
+  it('allows a formatted verdict and matches each finding to its own bullet', async () => {
+    const respond = (answers: readonly string[]) => {
+      let i = 0;
+      return (async () =>
+        Response.json({
+          result: { choices: [{ message: { content: answers[i++]! }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } },
+        })) as typeof fetch;
+    };
+    const empty = '**Needs changes**\n- src/average.ts:5 divides by zero on an empty list, returning NaN';
+    const reportBullets = [
+      '- src/reports.ts:4 slicePage should use (page - 1) * pageSize',
+      '- line 14 in src/reports.ts returns NaN on an empty list',
+    ].join('\n');
+    for (const clean of ['**Looks good**', 'Looks good.', '## Looks good']) {
+      const result = await check(restBinding('acct', 'token', respond([empty, `Needs changes.\n${reportBullets}`, clean])));
+      assert.match(result, /\[ok\] empty list/);
+      assert.match(result, /\[ok\] two bugs/);
+      assert.match(result, /\[ok\] clean file/);
+    }
+    const reason = await check(
+      restBinding(
+        'acct',
+        'token',
+        respond(['**Needs changes** - one bug found\n- average divides by zero on an empty list', `**Needs changes** - two bugs found\n${reportBullets}`, 'Looks good']),
+      ),
+    );
+    assert.match(reason, /\[ok\] empty list/);
+    assert.match(reason, /\[ok\] two bugs/);
+
+    await assert.rejects(
+      check(
+        restBinding(
+          'acct',
+          'token',
+          respond([
+            'Needs changes\n- src/average.ts:5 the division needs a guard\n- test/average.test.ts:5 add a test for the empty list',
+            `Needs changes\n${reportBullets}`,
+            'Looks good',
+          ]),
+        ),
+      ),
+      /empty list.*empty list division/,
+    );
+    await assert.rejects(
+      check(
+        restBinding(
+          'acct',
+          'token',
+          respond([
+            empty,
+            'Needs changes\n- src/reports.ts:4 slicePage divides by zero because it uses page * pageSize',
+            'Looks good',
+          ]),
+        ),
+      ),
+      /two bugs.*doneRatio empty list division/,
+    );
+  });
+
   it('prefers the saved own key and takes no credit', async () => {
     const { call, path, review, fake, ai, used } = await ready();
     await call('PUT', path, { quality: 'balanced', apiKey: GOOD_KEY });
