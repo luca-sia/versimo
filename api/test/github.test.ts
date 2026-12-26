@@ -40,6 +40,10 @@ interface GitHubState {
   suspended: number[];
   /** Installations whose repositories GitHub does not list. */
   broken: number[];
+  /** Status code or error for listing repositories on an installation. */
+  repoFailure: Record<number, number | Error>;
+  /** Status code or error for listing tags on a repository. */
+  tagFailure: Record<string, number | Error>;
   calls: string[];
 }
 
@@ -51,6 +55,8 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     userRepos: {},
     suspended: [],
     broken: [],
+    repoFailure: {},
+    tagFailure: {},
     calls: [],
     ...state,
   };
@@ -76,6 +82,9 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     const listMatch = /^\/user\/installations\/(\d+)\/repositories$/.exec(url.pathname);
     if (listMatch) {
       const id = Number(listMatch[1]);
+      const fail = s.repoFailure[id];
+      if (fail instanceof Error) throw fail;
+      if (typeof fail === 'number') return new Response('{}', { status: fail });
       const code = auth.replace('Bearer user-', '');
       if (!s.userInstalls[code]?.includes(id)) return new Response('{}', { status: 403 });
       if (s.broken.includes(id)) return new Response('{}', { status: 502 });
@@ -84,7 +93,11 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     }
     const tagMatch = /^\/repos\/([^/]+)\/([^/]+)\/tags$/.exec(url.pathname);
     if (tagMatch) {
-      const names = s.tags[`${tagMatch[1]}/${tagMatch[2]}`] ?? [];
+      const repo = `${tagMatch[1]}/${tagMatch[2]}`;
+      const fail = s.tagFailure[repo];
+      if (fail instanceof Error) throw fail;
+      if (typeof fail === 'number') return new Response('{}', { status: fail });
+      const names = s.tags[repo] ?? [];
       return Response.json(url.searchParams.get('page') === '1' ? names.map((name) => ({ name })) : []);
     }
     return new Response('{"message":"Not Found"}', { status: 404 });
@@ -344,6 +357,64 @@ describe('connect a repo', () => {
     const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
     assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=failed`);
     assert.equal(await store.getGithub(user.id, project.id), null);
+  });
+
+  it('answers 409 on a revoked token and 502 when GitHub fails while picking a repo', async (t) => {
+    const logged: string[] = [];
+    t.mock.method(console, 'error', (line: string) => logged.push(line));
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, user, call } = await setup(config, gh);
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/blog' });
+    const ok = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    const person = personCookie(ok);
+    const path = `/api/projects/${project.id}/github`;
+    const message = 'GitHub did not list the repositories. Try again later, or disconnect and connect again.';
+
+    gh.state.repoFailure[42] = 401;
+    const revoked = await call('PUT', path, { repo: 'acme/shop' }, person);
+    assert.equal(revoked.status, 409);
+    assert.deepEqual(await revoked.json(), { error: message });
+
+    gh.state.repoFailure[42] = 500;
+    const serverError = await call('PUT', path, { repo: 'acme/shop' }, person);
+    assert.equal(serverError.status, 502);
+    assert.deepEqual(await serverError.json(), { error: message });
+
+    gh.state.repoFailure[42] = new TypeError('fetch failed');
+    const networkError = await call('PUT', path, { repo: 'acme/shop' }, person);
+    assert.equal(networkError.status, 502);
+    assert.deepEqual(await networkError.json(), { error: message });
+
+    delete gh.state.repoFailure[42];
+    gh.state.tagFailure['acme/shop'] = 500;
+    const versionsFailed = await call('PUT', path, { repo: 'acme/shop' }, person);
+    assert.equal(versionsFailed.status, 502);
+    assert.deepEqual(await versionsFailed.json(), { error: 'Could not read the repository tags from GitHub. Try again later.' });
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/blog' });
+    assert.deepEqual(await store.listModules(project.id), []);
+
+    assert.deepEqual(
+      logged.map((line) => JSON.parse(line).event),
+      ['github_repositories', 'github_repositories', 'github_repositories', 'github_versions'],
+    );
+
+    delete gh.state.tagFailure['acme/shop'];
+    const put = await call('PUT', path, { repo: 'acme/shop' }, person);
+    assert.equal(put.status, 200);
+    assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
+  });
+
+  it('still answers 500 when the store fails while saving a GitHub link', async () => {
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, call } = await setup(config, gh);
+    const ok = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    const person = personCookie(ok);
+    store.setGithub = async () => {
+      throw new Error('database unavailable');
+    };
+    const res = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'acme/shop' }, person);
+    assert.equal(res.status, 500);
+    assert.deepEqual(await res.json(), { error: 'Something went wrong' });
   });
 
   it('needs an installation before a repo can be picked, and disconnects', async () => {

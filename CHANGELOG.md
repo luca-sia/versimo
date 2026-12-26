@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- `PUT /api/projects/:id/github` answers 409 when GitHub refuses a revoked or expired token, and 502 when GitHub fails to list repositories or read module versions, instead of 500. Module versions are read before saving the new link, so a failed import leaves the earlier link in place. See [api/README.md](api/README.md#endpoints)
 - Connect GitHub works when the app is already installed: `GET /api/projects/:id/github/connect` finds the person's installations, asks which one when there are several, and starts an install when there is none. A failed call to GitHub now goes back to the app with `github=failed`. See [docs/github-app.md](docs/github-app.md#connecting-a-repo-in-the-app)
 - The GitHub app is named Versimo App (`github.com/apps/versimo-app`). It is registered with one press: a script saves its keys in the password vault, and the Deploy API workflow's `github-app` action gives them to the API in a new version. See [docs/github-app.md](docs/github-app.md#registering-the-app)
 

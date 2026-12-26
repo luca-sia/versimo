@@ -35,6 +35,17 @@ export interface Installation {
   account: string;
 }
 
+/** GitHub answered a non-2xx HTTP status. */
+export class GithubStatusError extends Error {
+  override name = 'GithubStatusError';
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** What the API Worker asks of GitHub. One instance per request is fine. */
 export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
   const api = (config.apiUrl ?? API).replace(/\/+$/, '');
@@ -50,7 +61,7 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
     for (let page = 1; page <= 50; page++) {
       const sep = path.includes('?') ? '&' : '?';
       const res = await doFetch(`${api}${path}${sep}per_page=100&page=${page}`, { headers: headers(token) });
-      if (!res.ok) throw new Error(`GitHub ${path}: ${res.status}`);
+      if (!res.ok) throw new GithubStatusError(res.status, `GitHub ${path}: ${res.status}`);
       const batch = pick(await res.json());
       out.push(...batch);
       if (batch.length < 100) break;

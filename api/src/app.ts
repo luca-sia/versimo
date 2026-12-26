@@ -47,7 +47,7 @@ import {
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
-import { githubApp, type GithubConfig } from './github.js';
+import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
   ISSUE_REPORT_BODY_MAX,
@@ -167,6 +167,7 @@ const GITHUB_STATE_TTL = 15 * 60;
 const GITHUB_PERSON = 'versimo_github';
 const GITHUB_PERSON_TTL = 15 * 60;
 const GITHUB_PERSON_PURPOSE = 'github-person';
+const GITHUB_REPOS_FAILED = 'GitHub did not list the repositories. Try again later, or disconnect and connect again.';
 const REPO = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const POSTHOG_PURPOSE = 'posthog-key';
 const AI_PURPOSE = 'anthropic-key';
@@ -1525,7 +1526,7 @@ export function createApp(deps: Deps) {
       } catch (error) {
         // The link is still shown, so the person can disconnect it.
         logFailure('github_repositories', error);
-        return json({ github: link, repos: [], listed: false, error: 'GitHub did not list the repositories. Try again later, or disconnect and connect again.' });
+        return json({ github: link, repos: [], listed: false, error: GITHUB_REPOS_FAILED });
       }
     }
     if (method === 'PUT') {
@@ -1535,11 +1536,27 @@ export function createApp(deps: Deps) {
       const token = await githubPersonToken(request, s, projectId, link.installationId);
       if (!token) throw new HttpError(409, 'That list of repositories is too old. Refresh the page and choose again.');
       const app = github();
-      const repo = (await app.userRepositories(token, link.installationId)).find((r) => r.toLowerCase() === wanted.toLowerCase());
+      let repos: string[];
+      try {
+        repos = await app.userRepositories(token, link.installationId);
+      } catch (error) {
+        logFailure('github_repositories', error);
+        const status = error instanceof GithubStatusError && error.status === 401 ? 409 : 502;
+        throw new HttpError(status, GITHUB_REPOS_FAILED);
+      }
+      const repo = repos.find((r) => r.toLowerCase() === wanted.toLowerCase());
       if (!repo) throw new HttpError(400, `You and the GitHub app both need write access to ${wanted}`);
+      // Read the tags before saving the link, so a GitHub failure leaves the earlier link unchanged.
+      let versions: Record<string, string[]>;
+      try {
+        versions = await app.moduleVersions(link.installationId, repo);
+      } catch (error) {
+        logFailure('github_versions', error);
+        throw new HttpError(502, 'Could not read the repository tags from GitHub. Try again later.');
+      }
       const next = { installationId: link.installationId, repo };
       await store.setGithub(s.uid, projectId, next);
-      const imported = await importModules(projectId, await app.moduleVersions(link.installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
+      const imported = await importModules(projectId, versions, s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }
     throw new HttpError(405, 'Method not allowed');
