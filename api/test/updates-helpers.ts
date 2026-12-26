@@ -9,7 +9,7 @@ import type { ChangeSettings } from '../../src/change.js';
 import { createApp } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { Store } from '../src/store.js';
-import type { ListedObject, StoredObject, UpdatesBucket } from '../src/updates.js';
+import type { ListedObject, PutOptions, StoredObject, UpdatesBucket } from '../src/updates.js';
 
 export class MemoryBucket implements UpdatesBucket {
   readonly objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; contentType?: string; uploaded: Date }>();
@@ -31,8 +31,9 @@ export class MemoryBucket implements UpdatesBucket {
     return this.objects.has(key) ? { key } : null;
   }
 
-  async put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }) {
+  async put(key: string, value: ArrayBuffer | string, options?: PutOptions) {
     this.puts++;
+    if (options?.onlyIf?.etagDoesNotMatch === '*' && this.objects.has(key)) return null;
     const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
     this.objects.set(key, { bytes, contentType: options?.httpMetadata?.contentType, uploaded: new Date() });
     return {};
@@ -61,7 +62,7 @@ export class SlowBucket extends MemoryBucket {
     return super.get(key);
   }
 
-  override async put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }) {
+  override async put(key: string, value: ArrayBuffer | string, options?: PutOptions) {
     await this.wait();
     return super.put(key, value, options);
   }

@@ -158,6 +158,20 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.deepEqual(await store.listProjects(b.id), []);
     });
 
+    it('holds parallel project creates to the given limit per owner', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('limit-a'));
+      const b = await store.upsertUser(identity('limit-b'));
+      const first = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => store.createProject(a.id, name, 1)));
+      assert.equal(first.filter(Boolean).length, 1);
+      assert.equal((await store.listProjects(a.id)).length, 1);
+      assert.equal(await store.createProject(a.id, 'Six', 1), null);
+      assert.ok(await store.createProject(b.id, 'Other', 1));
+      const more = await Promise.all(['A', 'B', 'C'].map((name) => store.createProject(a.id, name, 2)));
+      assert.equal(more.filter(Boolean).length, 1);
+      assert.equal((await store.listProjects(a.id)).length, 2);
+    });
+
     it('creates a module once and writes modules and history together', async () => {
       const store = await make();
       const u = await store.upsertUser(identity('mods'));

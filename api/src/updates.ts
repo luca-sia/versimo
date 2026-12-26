@@ -9,11 +9,18 @@ export interface StoredObject {
   httpMetadata?: { contentType?: string };
 }
 
+/** Options for a bucket put, matching R2PutOptions. */
+export interface PutOptions {
+  httpMetadata?: { contentType?: string };
+  onlyIf?: { etagDoesNotMatch?: string };
+}
+
 /** The part of an R2 bucket the update routes use. */
 export interface UpdatesBucket {
   get(key: string): Promise<StoredObject | null>;
   head(key: string): Promise<unknown>;
-  put(key: string, value: ArrayBuffer | string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  /** Returns null when an onlyIf condition is not met, as R2 does. */
+  put(key: string, value: ArrayBuffer | string, options?: PutOptions): Promise<unknown>;
   delete(key: string): Promise<unknown>;
   list(options: { prefix: string; cursor?: string }): Promise<{ objects: ListedObject[]; truncated: boolean; cursor?: string }>;
 }
@@ -266,7 +273,11 @@ const publicBundle = (b: StoredBundle) => ({
 
 const sum = (objects: ListedObject[]) => objects.reduce((n, o) => n + o.size, 0);
 
-const notAfter = (a: ListedObject, b: ListedObject) => a.uploaded.getTime() <= b.uploaded.getTime();
+/** Total order on upload time, with the key breaking ties so two equal timestamps cannot both count each other. */
+const notAfter = (a: ListedObject, b: ListedObject) => {
+  const diff = a.uploaded.getTime() - b.uploaded.getTime();
+  return diff < 0 || (diff === 0 && a.key <= b.key);
+};
 
 export function createUpdates(deps: UpdatesDeps = {}) {
   function bucket(): UpdatesBucket {
@@ -312,11 +323,26 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     if (base64url(await crypto.subtle.digest('SHA-256', bytes)) !== hash) throw new HttpError(400, 'The bytes do not match the hash');
     const quota = deps.maxProjectBytes ?? MAX_PROJECT_BYTES;
     const full = (used: number) => new HttpError(413, `This project already stores ${used} of its ${quota} update bytes`);
-    const before = sum(await listAssets(projectId));
+    const checkExisting = (objects: ListedObject[], existing: ListedObject | undefined) => {
+      if (!existing) throw full(sum(objects));
+      if (sum(objects.filter((o) => notAfter(o, existing))) > quota) {
+        throw full(sum(objects.filter((o) => o !== existing)));
+      }
+      return json({ asset: { hash } });
+    };
+    const listed = await listAssets(projectId);
+    const existing = listed.find((o) => o.key === key);
+    if (existing) return checkExisting(listed, existing);
+    const before = sum(listed);
     if (before + bytes.byteLength > quota) throw full(before);
-    await b.put(key, bytes.buffer, { httpMetadata: { contentType: 'application/octet-stream' } });
+    // Only create when absent, so a racing second upload cannot overwrite the timestamp or delete a stored file.
+    const created = await b.put(key, bytes.buffer, {
+      httpMetadata: { contentType: 'application/octet-stream' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    });
     const after = await listAssets(projectId);
     const mine = after.find((o) => o.key === key);
+    if (!created) return checkExisting(after, mine);
     const ahead = mine ? after.filter((o) => notAfter(o, mine)) : after;
     if (sum(ahead) > quota) {
       await b.delete(key);
@@ -354,17 +380,21 @@ export function createUpdates(deps: UpdatesDeps = {}) {
       publishedBy: by,
       change: Object.fromEntries(CHANGE_FIELDS.flatMap((f) => (typeof input[f] === 'string' ? [[f, input[f]]] : []))),
     };
-    const existing = await readBundle(projectId, module, version, platform, runtimeVersion);
-    if (existing) {
-      if (!sameBundle(existing, bundle)) {
-        throw new HttpError(409, `${module} ${version} for ${platform} runtime ${runtimeVersion} is already published with other files`);
-      }
-      return json({ bundle: publicBundle(existing) });
-    }
-    await b.put(bundleKey(projectId, module, version, platform, runtimeVersion), JSON.stringify(bundle), {
+    const key = bundleKey(projectId, module, version, platform, runtimeVersion);
+    // Create only when absent, so two bundles for the same version cannot both succeed.
+    const created = await b.put(key, JSON.stringify(bundle), {
       httpMetadata: { contentType: 'application/json' },
+      onlyIf: { etagDoesNotMatch: '*' },
     });
-    return json({ bundle: publicBundle(bundle) }, 201);
+    if (created) return json({ bundle: publicBundle(bundle) }, 201);
+    const existing = await readBundle(projectId, module, version, platform, runtimeVersion);
+    if (!existing) {
+      throw new HttpError(409, `${module} ${version} for ${platform} runtime ${runtimeVersion} could not be published`);
+    }
+    if (!sameBundle(existing, bundle)) {
+      throw new HttpError(409, `${module} ${version} for ${platform} runtime ${runtimeVersion} is already published with other files`);
+    }
+    return json({ bundle: publicBundle(existing) });
   }
 
   /**

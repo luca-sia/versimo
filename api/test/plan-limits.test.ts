@@ -23,8 +23,8 @@ function cookieOf(res: Response, name: string): string {
   throw new Error(`no ${name} cookie`);
 }
 
-async function start(planLimits?: PlanLimitsOf) {
-  const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch, planLimits });
+async function start(planLimits?: PlanLimitsOf, store = new MemoryStore()) {
+  const app = createApp({ store, config, fetch: fakeIdp().fetch, planLimits });
   const login = await app(new Request(`${config.appOrigin}/api/auth/login?return=/app`));
   const target = new URL(login.headers.get('location')!);
   const res = await app(
@@ -41,7 +41,8 @@ async function start(planLimits?: PlanLimitsOf) {
         body: JSON.stringify({ name }),
       }),
     );
-  return { add };
+  const list = () => app(new Request(`${config.appOrigin}/api/projects`, { headers: { cookie: session } }));
+  return { add, list };
 }
 
 describe('plan limits', () => {
@@ -66,6 +67,26 @@ describe('plan limits', () => {
     const second = await add('Blog');
     assert.equal(second.status, 403);
     assert.match(JSON.stringify(await second.json()), /allows one project/);
+  });
+
+  it('holds parallel project creates to the plan limit', async () => {
+    const store = new MemoryStore();
+    const listProjects = store.listProjects.bind(store);
+    store.listProjects = async (ownerId: string) => {
+      const rows = await listProjects(ownerId);
+      await new Promise((r) => setTimeout(r, 20));
+      return rows;
+    };
+    const { add, list } = await start(planLimitsFrom({ PLAN_LIMITS: 'on' }), store);
+    const replies = await Promise.all([add('One'), add('Two')]);
+    assert.deepEqual(
+      replies.map((r) => r.status).sort((a, b) => a - b),
+      [201, 403],
+    );
+    const refused = replies.find((r) => r.status === 403)!;
+    assert.deepEqual(await refused.json(), { error: projectLimitSentence(1) });
+    const projects = (await (await list()).json()) as { projects: unknown[] };
+    assert.equal(projects.projects.length, 1);
   });
 
   it('allows as many projects as the plan says', async () => {

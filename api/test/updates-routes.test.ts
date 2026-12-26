@@ -100,6 +100,177 @@ describe('update deploy routes', () => {
     assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('usage')).length, 0);
   });
 
+  it('keeps one upload when two arrive with the same upload time', async () => {
+    const fixed = new Date('2026-12-01T00:00:00.000Z');
+    let entering = 0;
+    let done = 0;
+    let releaseEnter!: () => void;
+    let releaseDone!: () => void;
+    const bothEntering = new Promise<void>((r) => (releaseEnter = r));
+    const bothDone = new Promise<void>((r) => (releaseDone = r));
+    class SameTimeBucket extends MemoryBucket {
+      override async put(key: string, value: ArrayBuffer | string, options?: Parameters<MemoryBucket['put']>[2]) {
+        entering += 1;
+        if (entering === 2) releaseEnter();
+        await bothEntering;
+        const res = await super.put(key, value, options);
+        const stored = this.objects.get(key);
+        if (stored) stored.uploaded = fixed;
+        done += 1;
+        if (done === 2) releaseDone();
+        await bothDone;
+        return res;
+      }
+    }
+    const bucket = new SameTimeBucket();
+    const { deploy } = await updatesApp({ bucket, maxProjectBytes: 10 });
+    const [a, b] = ['aaaaaaaaaa', 'bbbbbbbbbb'].map(enc);
+    const replies = await Promise.all([
+      deploy('PUT', `/assets/${hashOf(a!)}`, a),
+      deploy('PUT', `/assets/${hashOf(b!)}`, b),
+    ]);
+    assert.deepEqual(
+      replies.map((r) => r.status).sort((x, y) => x - y),
+      [201, 413],
+    );
+    const stored = [...bucket.objects].filter(([k]) => k.includes('/assets/')).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
+    assert.equal(stored, 10);
+  });
+
+  it('does not let a second upload of the same hash delete an already stored asset', async () => {
+    const a = enc('aaaaaaaaaa');
+    const b = enc('bbbbbbbbbb');
+    const hashA = hashOf(a);
+    const hashB = hashOf(b);
+    let clock = 1_700_000_000_000;
+    let initialLists = 0;
+    let putA = 0;
+    let releaseInitial!: () => void;
+    let releaseFirstADone!: () => void;
+    let releaseBPut!: () => void;
+    let releaseSecondADone!: () => void;
+    const allListed = new Promise<void>((r) => (releaseInitial = r));
+    const firstADone = new Promise<void>((r) => (releaseFirstADone = r));
+    const bPutDone = new Promise<void>((r) => (releaseBPut = r));
+    const secondADone = new Promise<void>((r) => (releaseSecondADone = r));
+    class RaceBucket extends MemoryBucket {
+      override async list(options: { prefix: string; cursor?: string }) {
+        const page = await super.list(options);
+        if (initialLists < 3 && !options.cursor) {
+          initialLists += 1;
+          if (initialLists === 3) releaseInitial();
+          await allListed;
+        }
+        return page;
+      }
+
+      override async put(key: string, value: ArrayBuffer | string, options?: Parameters<MemoryBucket['put']>[2]) {
+        const isA = key.endsWith(`/${hashA}`);
+        const isB = key.endsWith(`/${hashB}`);
+        if (isA) {
+          putA += 1;
+          if (putA === 2) await bPutDone;
+        }
+        if (isB) await firstADone;
+        const res = await super.put(key, value, options);
+        if (res) {
+          clock += 10;
+          const stored = this.objects.get(key);
+          if (stored) stored.uploaded = new Date(clock);
+        }
+        if (isB) {
+          releaseBPut();
+          await secondADone;
+        }
+        return res;
+      }
+    }
+    const bucket = new RaceBucket();
+    const { deploy, project } = await updatesApp({ bucket, maxProjectBytes: 15 });
+    const firstA = deploy('PUT', `/assets/${hashA}`, a).then((res) => {
+      releaseFirstADone();
+      return res;
+    });
+    const secondA = deploy('PUT', `/assets/${hashA}`, a).then((res) => {
+      releaseSecondADone();
+      return res;
+    });
+    const uploadB = deploy('PUT', `/assets/${hashB}`, b);
+    const [r1, r2, r3] = await Promise.all([firstA, secondA, uploadB]);
+    assert.equal(r1.status, 201);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 413);
+    assert.equal(bucket.objects.has(`updates/${project.id}/assets/${hashA}`), true);
+    assert.equal(bucket.objects.has(`updates/${project.id}/assets/${hashB}`), false);
+  });
+
+  it('answers 409 for the second of two different bundles published for the same version at once', async () => {
+    class SlowBundleBucket extends MemoryBucket {
+      override async get(key: string) {
+        const res = await super.get(key);
+        await new Promise((r) => setTimeout(r, 20));
+        return res;
+      }
+
+      override async put(key: string, value: ArrayBuffer | string, options?: Parameters<MemoryBucket['put']>[2]) {
+        await new Promise((r) => setTimeout(r, 20));
+        return super.put(key, value, options);
+      }
+    }
+    const u = await updatesApp({ bucket: new SlowBundleBucket() });
+    assert.equal((await u.deploy('POST', '/modules', { module: 'checkout', current: '1.0.0' })).status, 201);
+    const one = enc('launch one');
+    const two = enc('launch two');
+    for (const bytes of [one, two]) {
+      assert.equal((await u.deploy('PUT', `/assets/${hashOf(bytes)}`, bytes, { 'content-type': 'application/octet-stream' })).status, 201);
+    }
+    const base = { version: '1.0.0', platform: 'ios', runtimeVersion: '1.0.0', assets: [] };
+    const first = { ...base, launchAsset: { hash: hashOf(one), key: 'index', contentType: 'application/javascript' } };
+    const second = { ...base, launchAsset: { hash: hashOf(two), key: 'index', contentType: 'application/javascript' } };
+    const [r1, r2] = await Promise.all([
+      u.deploy('POST', '/bundles/checkout', first),
+      u.deploy('POST', '/bundles/checkout', second),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort((x, y) => x - y), [201, 409]);
+    const winner = r1.status === 201 ? first : second;
+    const stored = JSON.parse(
+      new TextDecoder().decode(u.bucket!.objects.get(`updates/${u.project.id}/bundles/checkout/1.0.0/ios/1.0.0.json`)!.bytes),
+    );
+    assert.equal(stored.launchAsset.hash, winner.launchAsset.hash);
+  });
+
+  it('answers 201 and 200 when the same bundle is published twice at once', async () => {
+    class SlowBundleBucket extends MemoryBucket {
+      override async get(key: string) {
+        const res = await super.get(key);
+        await new Promise((r) => setTimeout(r, 20));
+        return res;
+      }
+
+      override async put(key: string, value: ArrayBuffer | string, options?: Parameters<MemoryBucket['put']>[2]) {
+        await new Promise((r) => setTimeout(r, 20));
+        return super.put(key, value, options);
+      }
+    }
+    const u = await updatesApp({ bucket: new SlowBundleBucket() });
+    assert.equal((await u.deploy('POST', '/modules', { module: 'checkout', current: '1.0.0' })).status, 201);
+    const launch = enc('same launch');
+    assert.equal((await u.deploy('PUT', `/assets/${hashOf(launch)}`, launch, { 'content-type': 'application/octet-stream' })).status, 201);
+    const bundle = {
+      version: '1.0.0',
+      platform: 'ios',
+      runtimeVersion: '1.0.0',
+      launchAsset: { hash: hashOf(launch), key: 'index', contentType: 'application/javascript' },
+      assets: [],
+    };
+    const [r1, r2] = await Promise.all([
+      u.deploy('POST', '/bundles/checkout', bundle),
+      u.deploy('POST', '/bundles/checkout', bundle),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort((x, y) => x - y), [200, 201]);
+    assert.deepEqual((await r1.json()).bundle, (await r2.json()).bundle);
+  });
+
   it('publishes a bundle with the deploy key attribution and answers the same bundle again with 200', async () => {
     const { deploy, bundle, published: first, bucket, project } = await published();
     assert.equal(first.module, 'checkout');
@@ -298,5 +469,69 @@ describe('deleting project updates', () => {
     assert.equal(res.status, 204);
     assert.equal([...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).length, 0);
     assert.equal(u.bucket!.objects.has(`updates/${other.id}/assets/${'c'.repeat(43)}`), true);
+  });
+
+  it('stops project keys before deleting update files', async () => {
+    const u = await published();
+    let seenRead: number | null = null;
+    let seenDeploy: number | null = null;
+    const realDelete = u.bucket!.delete.bind(u.bucket);
+    u.bucket!.delete = async (key: string) => {
+      if (seenRead === null) {
+        seenRead = (await u.app(new Request(`${ORIGIN}/api/records/${READ_KEY}/checkout.json`))).status;
+        seenDeploy = (await u.deploy('POST', '/assets/missing', { hashes: [] })).status;
+      }
+      return realDelete(key);
+    };
+    const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
+    const res = await u.app(
+      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
+        method: 'DELETE',
+        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
+      }),
+    );
+    assert.equal(res.status, 204);
+    assert.equal(seenRead, 404);
+    assert.equal(seenDeploy, 401);
+  });
+
+  it('keeps update files intact when deleting the project row fails', async () => {
+    const u = await published();
+    const before = [...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).sort();
+    assert.ok(before.length > 0);
+    u.store.deleteProject = async () => {
+      throw new Error('db down');
+    };
+    const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
+    const res = await u.app(
+      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
+        method: 'DELETE',
+        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
+      }),
+    );
+    assert.equal(res.status, 500);
+    assert.ok(await u.store.getProject(u.ownerId, u.project.id));
+    assert.deepEqual(
+      [...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).sort(),
+      before,
+    );
+  });
+
+  it('leaves the project row and keys gone if deleting update files fails', async () => {
+    const u = await published();
+    u.bucket!.delete = async () => {
+      throw new Error('r2 down');
+    };
+    const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
+    const res = await u.app(
+      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
+        method: 'DELETE',
+        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
+      }),
+    );
+    assert.equal(res.status, 500);
+    assert.equal(await u.store.getProject(u.ownerId, u.project.id), null);
+    assert.equal((await u.app(new Request(`${ORIGIN}/api/records/${READ_KEY}/checkout.json`))).status, 404);
+    assert.equal((await u.deploy('POST', '/assets/missing', { hashes: [] })).status, 401);
   });
 });

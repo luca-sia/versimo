@@ -72,7 +72,7 @@ import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edg
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
-import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, PinChange, Store, StoredModule } from './store.js';
+import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, PinChange, Project, Store, StoredModule } from './store.js';
 
 export interface Config {
   /** The OIDC issuer, https://lucasia.ai/api/auth. Its endpoints come from discovery. */
@@ -573,14 +573,20 @@ export function createApp(deps: Deps) {
     if (!user) return answer({ status: 'none' });
     if (ask.action === 'check') return answer({ status: 'clear' });
     if (ask.action === 'erase') {
+      const projects = await store.listProjects(user.id);
       const names = new Map<string, string[]>();
-      for (const p of await store.listProjects(user.id)) {
+      for (const p of projects) {
         names.set(p.id, [
           ...(await store.listModules(p.id)).map((m) => m.module),
           ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
         ]);
-        await updates.deleteProject(p.id);
       }
+      // Revoke keys before deleting files so apps and CI stop at once. Keep the user row until files are gone so a retry can finish R2 cleanup.
+      for (const p of projects) {
+        await store.setKey(user.id, p.id, 'read', null);
+        await store.setKey(user.id, p.id, 'deploy', null);
+      }
+      for (const p of projects) await updates.deleteProject(p.id);
       await store.eraseUser(user.id);
       for (const [id, modules] of names) await purgeRecords(id, modules);
       return answer({ status: 'erased' });
@@ -1767,11 +1773,15 @@ export function createApp(deps: Deps) {
     if (!id) {
       if (method === 'GET') return json({ projects: await store.listProjects(s.uid) });
       if (method === 'POST') {
+        const name = projectName((await body(request)).name);
+        let p: Project | null;
         if (deps.planLimits) {
           const { projects } = await deps.planLimits(s.uid);
-          if ((await store.listProjects(s.uid)).length >= projects) throw new HttpError(403, projectLimitSentence(projects));
+          p = await store.createProject(s.uid, name, projects);
+          if (!p) throw new HttpError(403, projectLimitSentence(projects));
+        } else {
+          p = await store.createProject(s.uid, name);
         }
-        const p = await store.createProject(s.uid, projectName((await body(request)).name));
         tell('project_created');
         return json({ project: p, modules: [] }, 201);
       }
@@ -1791,9 +1801,10 @@ export function createApp(deps: Deps) {
           ...(await store.listModules(p.id)).map((m) => m.module),
           ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
         ];
-        await updates.deleteProject(p.id);
-        await store.deleteProject(s.uid, p.id);
+        // Delete the row first so keys stop at once and a failed database delete never leaves a live project with no files.
+        if (!(await store.deleteProject(s.uid, p.id))) throw new HttpError(404, 'No such project');
         await purgeRecords(p.id, names);
+        await updates.deleteProject(p.id);
         tell('project_deleted');
         return new Response(null, { status: 204 });
       }

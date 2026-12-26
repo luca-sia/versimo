@@ -398,4 +398,4 @@ Done when you sign in on versimo.dev/app, add a project and it is still there af
 
 ## Plan limits
 
-Off unless the Worker var `PLAN_LIMITS` is exactly `on`. When on, every person is held to the free plan (`api/src/plan-limits.ts`): one project, and 100 free AI credits a month on the slow basic model, after which they add their own AI key. The project check is not atomic, so two creates at the same moment can both pass. Plans are not stored per person yet, so there is no paid tier here.
+Off unless the Worker var `PLAN_LIMITS` is exactly `on`. When on, every person is held to the free plan (`api/src/plan-limits.ts`): one project, and 100 free AI credits a month on the slow basic model, after which they add their own AI key. The project count is checked in the same step as the insert, so parallel creates cannot pass the limit. Plans are not stored per person yet, so there is no paid tier here.
