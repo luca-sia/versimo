@@ -68,13 +68,8 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return `${web}/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(state)}`;
     },
 
-    /**
-     * The installations the person behind this code can really see, or null
-     * when GitHub does not accept the code. The installation id in the callback
-     * URL can be forged, so we ask GitHub with the person's own token.
-     * Suspended installations are left out, because they can read nothing.
-     */
-    async userInstallations(code: string): Promise<Installation[] | null> {
+    /** The person's own token for a callback code, or null when GitHub does not accept the code. */
+    async userToken(code: string): Promise<string | null> {
       const res = await doFetch(`${web}/login/oauth/access_token`, {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'versimo' },
@@ -82,7 +77,15 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       });
       if (!res.ok) return null;
       const { access_token: token } = (await res.json()) as { access_token?: unknown };
-      if (typeof token !== 'string' || !token) return null;
+      return typeof token === 'string' && token ? token : null;
+    },
+
+    /**
+     * The installations the person can really see. The installation id in the
+     * callback URL can be forged, so we ask GitHub with the person's own token.
+     * Suspended installations are left out, because they can read nothing.
+     */
+    async userInstallations(token: string): Promise<Installation[]> {
       const installs = await pages(
         token,
         '/user/installations',
@@ -91,11 +94,21 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return installs.filter((i) => !i.suspended_at).map((i) => ({ id: i.id, account: i.account?.login ?? String(i.id) }));
     },
 
-    /** owner/name of every repository the installation can see. */
-    async repositories(installationId: number): Promise<string[]> {
-      const token = await installationToken(installationId);
-      const repos = await pages(token, '/installation/repositories', (b) => (b.repositories ?? []) as { full_name: string }[]);
-      return repos.map((r) => r.full_name).sort((a, b) => a.localeCompare(b));
+    /**
+     * owner/name of every repository in the installation that this person can
+     * push to. The app may see more than they do, and it opens branches, so its
+     * own list must never stand in for theirs.
+     */
+    async userRepositories(token: string, installationId: number): Promise<string[]> {
+      const repos = await pages(
+        token,
+        `/user/installations/${installationId}/repositories`,
+        (b) => (b.repositories ?? []) as { full_name: string; permissions?: { push?: boolean } }[],
+      );
+      return repos
+        .filter((r) => r.permissions?.push === true)
+        .map((r) => r.full_name)
+        .sort((a, b) => a.localeCompare(b));
     },
 
     /** Modules and versions from the repository's module/vX.Y.Z tags. */

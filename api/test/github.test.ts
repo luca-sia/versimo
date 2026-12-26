@@ -33,6 +33,8 @@ interface GitHubState {
   /** Installations each user code can see. */
   userInstalls: Record<string, number[]>;
   repos: Record<number, string[]>;
+  /** Repositories the person sees, when fewer than the installation. False means read only. */
+  userRepos: Record<number, Record<string, boolean>>;
   tags: Record<string, string[]>;
   /** Installations GitHub has suspended. */
   suspended: number[];
@@ -46,6 +48,7 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     userInstalls: { 'good-code': [42] },
     repos: { 42: ['acme/shop'] },
     tags: { 'acme/shop': ['billing/v2.4.0', 'billing/v2.3.1', 'search/v1.0.0-rc.1', 'v9.9.9'] },
+    userRepos: {},
     suspended: [],
     broken: [],
     calls: [],
@@ -70,10 +73,14 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
       assert.match(auth, /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
       return Response.json({ token: `inst-${tokenMatch[1]}`, expires_at: '2026-11-26T00:00:00Z' }, { status: 201 });
     }
-    if (url.pathname === '/installation/repositories') {
-      const id = Number(auth.replace('Bearer inst-', ''));
+    const listMatch = /^\/user\/installations\/(\d+)\/repositories$/.exec(url.pathname);
+    if (listMatch) {
+      const id = Number(listMatch[1]);
+      const code = auth.replace('Bearer user-', '');
+      if (!s.userInstalls[code]?.includes(id)) return new Response('{}', { status: 403 });
       if (s.broken.includes(id)) return new Response('{}', { status: 502 });
-      return Response.json({ repositories: (s.repos[id] ?? []).map((full_name) => ({ full_name })) });
+      const seen = s.userRepos[id] ?? Object.fromEntries((s.repos[id] ?? []).map((name) => [name, true]));
+      return Response.json({ repositories: Object.entries(seen).map(([full_name, push]) => ({ full_name, permissions: { pull: true, push } })) });
     }
     const tagMatch = /^\/repos\/([^/]+)\/([^/]+)\/tags$/.exec(url.pathname);
     if (tagMatch) {
@@ -92,11 +99,11 @@ async function setup(cfg: Config = config, gh = fakeGitHub()) {
   const token = await sign({ uid: user.id, name: 'Catalin', email: 'c@example.com' }, base.sessionSecret, 3600);
   const app = createApp({ store, config: cfg, fetch: gh.fetch });
   const session = `versimo_session=${token}`;
-  const call = (method: string, path: string, body?: unknown) =>
+  const call = (method: string, path: string, body?: unknown, person = '') =>
     app(
       new Request(ORIGIN + path, {
         method,
-        headers: { cookie: session, origin: ORIGIN, 'content-type': 'application/json' },
+        headers: { cookie: person ? `${session}; ${person}` : session, origin: ORIGIN, 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
     );
@@ -118,6 +125,15 @@ async function connectState(app: ReturnType<typeof createApp>, session: string, 
   assert.equal(target.origin + target.pathname, 'https://github.com/login/oauth/authorize');
   assert.equal(target.searchParams.get('client_id'), 'gh-client');
   return target.searchParams.get('state')!;
+}
+
+/** The sealed GitHub token cookie the callback set. */
+function personCookie(res: Response): string {
+  const set = res.headers.getSetCookie().find((c) => c.startsWith('versimo_github='));
+  assert.ok(set);
+  assert.match(set, /HttpOnly; Secure; SameSite=Lax/);
+  assert.doesNotMatch(set, /good-code/);
+  return set.split(';')[0]!;
 }
 
 function callback(app: ReturnType<typeof createApp>, session: string, params: Record<string, string>) {
@@ -146,8 +162,11 @@ describe('connect a repo', () => {
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=connected`);
 
-    const got = await (await call('GET', `/api/projects/${project.id}/github`)).json();
-    assert.deepEqual(got, { github: { installationId: 42, repo: 'acme/shop' }, repos: ['acme/shop'] });
+    const path = `/api/projects/${project.id}/github`;
+    const got = await (await call('GET', path, undefined, personCookie(res))).json();
+    assert.deepEqual(got, { github: { installationId: 42, repo: 'acme/shop' }, repos: ['acme/shop'], listed: true });
+    const later = await (await call('GET', path)).json();
+    assert.deepEqual(later, { github: { installationId: 42, repo: 'acme/shop' }, repos: [], listed: false });
     const { modules } = await (await call('GET', `/api/projects/${project.id}`)).json();
     // search only has a release candidate, so it waits for a stable tag.
     assert.deepEqual(modules.map((m: any) => [m.module, m.last, m.current, m.next]), [['billing', '2.3.1', '2.4.0', null]]);
@@ -186,15 +205,17 @@ describe('connect a repo', () => {
     const state = await installState(app, session, project.id);
     const res = await callback(app, session, { code: 'good-code', installation_id: '42', state });
     assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=choose`);
-    const got = await (await call('GET', `/api/projects/${project.id}/github`)).json();
-    assert.deepEqual(got, { github: { installationId: 42, repo: null }, repos: ['acme/blog', 'acme/shop'] });
+    const person = personCookie(res);
+    const got = await (await call('GET', `/api/projects/${project.id}/github`, undefined, person)).json();
+    assert.deepEqual(got, { github: { installationId: 42, repo: null }, repos: ['acme/blog', 'acme/shop'], listed: true });
+    assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'acme/shop' })).status, 409);
 
-    assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'other/secret' })).status, 400);
-    assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'not a repo' })).status, 400);
+    assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'other/secret' }, person)).status, 400);
+    assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo: 'not a repo' }, person)).status, 400);
     for (const repo of ['../shop', './shop', 'acme/..', 'acme/.']) {
-      assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo })).status, 400, repo);
+      assert.equal((await call('PUT', `/api/projects/${project.id}/github`, { repo }, person)).status, 400, repo);
     }
-    const put = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'ACME/shop' });
+    const put = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'ACME/shop' }, person);
     assert.equal(put.status, 200);
     assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
   });
@@ -244,18 +265,85 @@ describe('connect a repo', () => {
     assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/shop' });
   });
 
-  it('goes back to the app when GitHub fails, and still shows the link', async () => {
-    const { app, session, project, store, user, call } = await setup(config, fakeGitHub({ broken: [42] }));
+  it('never lists or connects a repo the person cannot push to themselves', async () => {
+    const all = ['acme/secret', 'acme/shop', 'acme/wiki'];
+    const some = fakeGitHub({ repos: { 42: all }, userRepos: { 42: { 'acme/shop': true, 'acme/web': true, 'acme/wiki': false } } });
+    const { app, session, project, store, user, call } = await setup(config, some);
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/secret' });
     const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
-    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=failed`);
-    assert.equal(await store.getGithub(user.id, project.id), null);
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=choose`);
+    const person = personCookie(res);
+    const path = `/api/projects/${project.id}/github`;
+    const got: any = await (await call('GET', path, undefined, person)).json();
+    assert.deepEqual(got.repos, ['acme/shop', 'acme/web']);
+    for (const repo of ['acme/secret', 'acme/wiki']) assert.equal((await call('PUT', path, { repo }, person)).status, 400, repo);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: null });
 
-    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
-    const got = await call('GET', `/api/projects/${project.id}/github`);
+    const none = await setup(config, fakeGitHub({ repos: { 42: ['acme/secret'] }, userRepos: { 42: { 'acme/secret': false } } }));
+    const single = await callback(none.app, none.session, {
+      code: 'good-code',
+      installation_id: '42',
+      state: await installState(none.app, none.session, none.project.id),
+    });
+    assert.equal(single.headers.get('location'), `/app?project=${none.project.id}&github=choose`);
+    assert.deepEqual(await none.store.getGithub(none.user.id, none.project.id), { installationId: 42, repo: null });
+  });
+
+  it('uses the GitHub cookie only for its own person, project and installation, for 15 minutes', async (t) => {
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, user, call } = await setup(config, gh);
+    const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    const person = personCookie(res);
+    const listed = async (id: string) => ((await (await call('GET', `/api/projects/${id}/github`, undefined, person)).json()) as any).listed;
+    assert.equal(await listed(project.id), true);
+
+    const other = await store.createProject(user.id, 'Other');
+    await store.setGithub(user.id, other.id, { installationId: 42, repo: null });
+    assert.equal(await listed(other.id), false);
+    await store.setGithub(user.id, project.id, { installationId: 43, repo: null });
+    assert.equal(await listed(project.id), false);
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: null });
+    const bad = await call('GET', `/api/projects/${project.id}/github`, undefined, 'versimo_github=v1.nope.nope');
+    assert.equal(((await bad.json()) as any).listed, false);
+
+    const stranger = await store.upsertUser({ issuer: base.issuer, subject: 'sam', email: 's@example.com', name: 'Sam' });
+    const theirs = await store.createProject(stranger.id, 'Theirs');
+    const cookie = `versimo_session=${await sign({ uid: stranger.id }, base.sessionSecret, 3600)}; ${person}`;
+    assert.equal((await app(new Request(`${ORIGIN}/api/projects/${project.id}/github`, { headers: { cookie } }))).status, 404);
+    await store.setGithub(stranger.id, theirs.id, { installationId: 42, repo: null });
+    const got: any = await (await app(new Request(`${ORIGIN}/api/projects/${theirs.id}/github`, { headers: { cookie } }))).json();
+    assert.equal(got.listed, false);
+
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 16 * 60 * 1000);
+    assert.equal(await listed(project.id), false);
+  });
+
+  it('waits for an owner when the person may only ask for the app', async () => {
+    const { app, session, project, store, user, gh } = await setup();
+    const state = await installState(app, session, project.id);
+    const res = await callback(app, session, { code: 'good-code', setup_action: 'request', state });
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=requested`);
+    const bare = await callback(app, session, { setup_action: 'request' });
+    assert.equal(bare.headers.get('location'), '/app?github=requested');
+    assert.equal(await store.getGithub(user.id, project.id), null);
+    assert.deepEqual(gh.state.calls, []);
+  });
+
+  it('goes back to the app when GitHub fails, and still shows the link', async () => {
+    const { app, session, project, store, user, call, gh } = await setup(config, fakeGitHub());
+    const ok = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    gh.state.broken.push(42);
+    const got = await call('GET', `/api/projects/${project.id}/github`, undefined, personCookie(ok));
     assert.equal(got.status, 200);
     const body: any = await got.json();
     assert.deepEqual([body.github.repo, body.repos], ['acme/shop', []]);
-    assert.match(body.error, /GitHub did not list/);
+    assert.match(body.error, /disconnect and connect again/);
+
+    await store.setGithub(user.id, project.id, null);
+    const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+    assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=failed`);
+    assert.equal(await store.getGithub(user.id, project.id), null);
   });
 
   it('needs an installation before a repo can be picked, and disconnects', async () => {

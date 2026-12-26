@@ -39,8 +39,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/projects/:id/archive-requests` `{ from, to }` | Ask for archived history between two days (`YYYY-MM-DD`, from 2000-01-01, not in the future). `dueAt` is now plus the plan response time: 30 days on Free, 7 days on Pro, 1 hour on Team. Everyone is on Free until plans are stored |
 | `GET /api/projects/:id/github/install` | Starts installing the GitHub app for this project. Redirects to GitHub |
 | `GET /api/projects/:id/github/connect` | Connects the app where it is already installed, or starts installing it when it is not. `?installation=<id>` picks one of several |
-| `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `account`, `cancelled`, `denied`, `expired`, `failed`). `account` means the app is installed in several places, listed in `accounts=<id>:<name>,...` |
-| `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos }`, the repos the installation can see. When GitHub does not answer, `repos` is empty and there is an `error` |
+| `GET /app/github/callback` | Back from GitHub. Checks the installer, connects the repo and goes back to `/app?project=:id&github=connected` (or `choose`, `account`, `cancelled`, `denied`, `requested`, `expired`, `failed`). `account` means the app is installed in several places, listed in `accounts=<id>:<name>,...` |
+| `GET /api/projects/:id/github` | `{ github: { installationId, repo } \| null, repos, listed }`. `repos` are the ones this person can push to, for 15 minutes after they come back from GitHub. Then `listed` is false, and `connect?installation=<id>` lists them again. When GitHub does not answer there is an `error` |
 | `PUT /api/projects/:id/github` `{ repo }` | Connect one of those repos and add its modules from tags |
 | `DELETE /api/projects/:id/github` | Disconnect |
 | `GET /api/projects/:id/posthog` | `{ posthog: { region, projectId, keyHint } \| null }`. The key itself is never sent back |
@@ -83,7 +83,7 @@ Every write needs the session cookie and `Origin: https://versimo.dev`, except t
 
 ## GitHub app
 
-Connecting a repo goes through the Versimo GitHub app, with "Request user authorization (OAuth) during installation" on. GitHub sends the person back to `/app/github/callback` with a code and an installation id. The id in that URL could be forged, so the Worker swaps the code for the person's own token and checks that they can see that installation before it saves anything.
+Connecting a repo goes through the Versimo GitHub app, with "Request user authorization (OAuth) during installation" on. GitHub sends the person back to `/app/github/callback` with a code and an installation id. The id in that URL could be forged, so the Worker swaps the code for the person's own token and checks that they can see that installation before it saves anything. The app can see more repos than the person, so the list, the pick and an automatic connection all come from the person's own token and need push access. That token is not saved. It stays 15 minutes in an HttpOnly cookie, sealed with a key derived from `SESSION_SECRET` (purpose `github-person`) and bound to the person, project and installation.
 
 Modules come from tags. When a repo is connected, every module with a stable `module/vX.Y.Z` tag that the project does not have yet is added, with current as the newest stable version and last the one before. After that a new module's first stable tag adds it. Tags never change a module that exists: drafting next stays a choice. The GitHub routes answer 503 until the six `GITHUB_*` settings are set. See [docs/github-app.md](../docs/github-app.md).
 
