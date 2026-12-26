@@ -147,7 +147,7 @@ With a key saved and the repository connected, every pull request opened, reopen
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - Anthropic bills the key's owner. Versimo charges no credits on an own key. Without a key, a project can ask for [free credits](#free-ai-credits) when they are on.
-- Drafts and pull requests from outside the team (author association other than owner, member or collaborator) are skipped, so a stranger cannot spend the owner's key.
+- Drafts and pull requests from outside the team are skipped, so a stranger cannot spend the owner's key or credits. The team is anyone GitHub calls owner, member or collaborator, or who can push to the repo. GitHub does not name a member whose membership is private, so the API asks it about push access. When GitHub does not answer, there is no review.
 - A diff over 400,000 characters is not sent. The pull request gets a note to split it.
 - The review runs after the webhook answers, with `waitUntil`.
 - The key is sealed like the PostHog key (HKDF, purpose `anthropic-key`). It only ever goes to `api.anthropic.com`.

@@ -1313,6 +1313,22 @@ export function createApp(deps: Deps) {
     }
   }
 
+  /**
+   * Whether the pull request's author is on the team. GitHub names a member whose membership is private,
+   * which is its default, CONTRIBUTOR or NONE in a webhook. So for anyone it does not name, ask if they can push.
+   */
+  async function fromTeam(installationId: number, repo: string, pull: any): Promise<boolean> {
+    if (TEAM.has(String(pull.author_association ?? ''))) return true;
+    const login = pull.user?.login;
+    if (typeof login !== 'string' || !login) return false;
+    try {
+      return await github().canPush(installationId, repo, login);
+    } catch (error) {
+      logFailure('ai_review_author', error);
+      return false;
+    }
+  }
+
   /** Reviews one pull request and posts the result. */
   async function reviewPull(installationId: number, repo: string, pull: any, action: string, link: AiLink): Promise<void> {
     const started = Date.now();
@@ -1594,10 +1610,10 @@ export function createApp(deps: Deps) {
       const repo = String(payload.repository?.full_name ?? '');
       const pull = payload.pull_request;
       if (!REPO.test(repo) || !pull || pull.draft || !Number.isSafeInteger(Number(pull.number))) return json({ ignored: true }, 202);
-      // Pull requests from outside the team would spend the owner's key, so only the team's get a review.
-      if (!TEAM.has(String(pull.author_association ?? ''))) return json({ ignored: true }, 202);
       const link = await reviewKey(await store.projectsForRepo(installationId, repo));
       if (!link) return json({ ignored: true }, 202);
+      // Pull requests from outside the team would spend the owner's key or credits, so only the team's get a review.
+      if (!(await fromTeam(installationId, repo, pull))) return json({ ignored: true }, 202);
       // GitHub waits only ten seconds for an answer, so the review runs after it.
       const work = reviewPull(installationId, repo, pull, String(payload.action), link).catch((error) => {
         logFailure('ai_review', error);

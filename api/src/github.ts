@@ -129,6 +129,15 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return createGitHub({ token, fetch: doFetch, apiUrl: api }).moduleVersions(owner, name);
     },
 
+    /** True when this person can push to the repository. A public repo gives everyone else read. */
+    async canPush(installationId: number, repo: string, login: string): Promise<boolean> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`, { headers: headers(token) });
+      if (!res.ok) throw new Error(`GitHub permission ${repo}: ${res.status}`);
+      const { permission } = (await res.json()) as { permission?: unknown };
+      return permission === 'admin' || permission === 'write';
+    },
+
     /** The pull request's diff, as GitHub renders it. */
     async pullDiff(installationId: number, repo: string, number: number): Promise<string> {
       const token = await installationToken(installationId);
