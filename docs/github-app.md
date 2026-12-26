@@ -25,7 +25,7 @@ For a module with no record yet, Versimo starts one from its tags: current is th
 | Permission | Level | Why |
 | --- | --- | --- |
 | Metadata | Read | Required by GitHub for every app |
-| Contents | Write | Read code and tags, and create the branch a pull request comes from |
+| Contents | Write | Read code, tags and the [guide files](../api/README.md#the-repository-guide) the AI review uses, and create the branch a pull request comes from |
 | Pull requests | Write | Open pull requests, turn on auto merge and post the AI review |
 
 Events: `create` (a new tag adds its module) and `pull_request` (a draft or patch merged or closed, and the AI review when the project has its own key). GitHub also sends `installation` events, so uninstalling the app disconnects its projects.

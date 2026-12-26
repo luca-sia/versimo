@@ -147,11 +147,29 @@ With a key saved and the repository connected, every pull request opened, reopen
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review checks every changed function rather than stopping at the first bug, compares code against its own comments and names, tries common edge inputs, and starts with "Looks good" or "Needs changes".
+- It knows the repository when the repository has [a guide](#the-repository-guide).
 - Anthropic bills the key's owner. Versimo charges no credits on an own key. Without a key, a project can ask for [free credits](#free-ai-credits) when they are on.
 - Drafts and pull requests from outside the team are skipped, so someone without push access cannot spend the owner's key or credits. The team is anyone who can push to the repo (write or admin access). The API asks GitHub for every author, so members and collaborators with read access only are skipped and members whose membership is private are still reviewed. When GitHub does not answer, or the author has no login, there is no review.
 - A diff over 400,000 characters is not sent. The pull request gets a note to split it.
 - The review runs after the webhook answers, with `waitUntil`.
 - The key is sealed like the PostHog key (HKDF, purpose `anthropic-key`). It only ever goes to `api.anthropic.com`.
+
+### The repository guide
+
+Every AI review, on an own key or on free credits, looks for these files and uses what it finds. There is nothing to switch on.
+
+| File | What it is for |
+| --- | --- |
+| `.versimo/review.md` | Instructions for the reviewer: rules to check and what to ignore |
+| `.versimo/memory.md` | What the team has learnt and wants remembered, such as past failures and decisions |
+| `AGENTS.md`, or `AGENT.md`, or `CLAUDE.md` | The guide for coding agents. Only the first that exists and is not empty is read, since they usually repeat each other |
+
+- They are read from the root of the default branch, never from the pull request, so an author cannot change the rules for their own review. A change to a guide counts once it is merged.
+- The guide is background. The prompt tells the model that it cannot approve a change or hide a finding.
+- At most 32,000 bytes in all are sent on an own key and 8,000 on free credits, in the order above. A longer guide is cut at a whole line. On free credits it is cut further, or left out, before it could make a change too big to review. A full 8,000 bytes adds about 11 neurons to a review (an estimate).
+- The comment ends with the files that were read, and says when only the start of one was.
+- When GitHub does not answer within four seconds, the review goes ahead without the guide.
+- Nothing from the guide is stored. It goes to the same model as the change.
 
 ## AI patch drafts after a rollback
 
@@ -188,7 +206,7 @@ Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two sett
 
 ### Checking the model
 
-The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends three short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), and a clean file that must get `Looks good`. Each bug case also checks that the answer names every planted bug, not just `Needs changes`. A run can cost at most 914 neurons in total (under 10% of the 10,000 free neurons a day), worked out from the input size, `FREE_MAX_TOKENS` (8,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
+The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends four short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), a clean file that must get `Looks good`, and a change that is only wrong by a rule in the repository's guide. Each bug case also checks that the answer names every planted bug, not just `Needs changes`. A run can cost at most 1,220 neurons in total (under 13% of the 10,000 free neurons a day), worked out from the input size, `FREE_MAX_TOKENS` (8,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
 
 ## Keys in the KMS
 

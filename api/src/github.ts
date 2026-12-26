@@ -17,6 +17,29 @@ export interface GithubConfig {
   webUrl?: string;
 }
 
+/** A guide file is optional, so a slow answer is not waited for. */
+const GUIDE_TIMEOUT_MS = 4_000;
+
+/** The start of an answer as text, without downloading the rest. */
+async function readStart(res: Response, maxBytes: number): Promise<{ text: string; cut: boolean }> {
+  const decoder = new TextDecoder();
+  let text = '';
+  let left = maxBytes;
+  const reader = res.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value.byteLength > left) {
+      text += decoder.decode(value.subarray(0, left), { stream: true });
+      await reader.cancel();
+      return { text, cut: true };
+    }
+    text += decoder.decode(value, { stream: true });
+    left -= value.byteLength;
+  }
+  return { text: text + decoder.decode(), cut: false };
+}
+
 const API = 'https://api.github.com';
 const WEB = 'https://github.com';
 
@@ -172,6 +195,33 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       });
       if (!res.ok) throw new Error(`GitHub file ${repo}:${path}@${ref}: ${res.status}`);
       return res.text();
+    },
+
+    /**
+     * The start of each of these files on the default branch, in this order, leaving out those that do not
+     * exist. Never read from the pull request, or its author could write the rules for their own review.
+     */
+    async defaultBranchFiles(
+      installationId: number,
+      repo: string,
+      paths: readonly string[],
+      maxBytes: number,
+    ): Promise<{ path: string; text: string; cut: boolean }[]> {
+      const token = await installationToken(installationId);
+      const signal = AbortSignal.timeout(GUIDE_TIMEOUT_MS);
+      const found = await Promise.all(
+        paths.map(async (path) => {
+          // With no ref, GitHub answers from the default branch.
+          const res = await doFetch(`${api}/repos/${repo}/contents/${path}`, {
+            headers: { ...headers(token), accept: 'application/vnd.github.raw+json' },
+            signal,
+          });
+          if (res.status === 404) return [];
+          if (!res.ok) throw new GithubStatusError(res.status, `GitHub file ${repo}:${path}: ${res.status}`);
+          return [{ path, ...(await readStart(res, maxBytes)) }];
+        }),
+      );
+      return found.flat();
     },
 
     /** Opens a pull request from a new branch. Auto merge stays off, so a person reviews it. */
