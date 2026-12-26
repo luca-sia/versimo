@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
-import { MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment, TOO_SLOW } from '../src/ai.js';
+import { FREE_MAX_INPUT_BYTES, MAX_DIFF_CHARS, nextPatch, patchFits, reviewComment, reviewFits, reviewUnits, TOO_SLOW } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
-import { openRouter, workersAi } from '../src/free-ai.js';
-import { check, restBinding } from '../scripts/ai-check.js';
+import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
+import { check, MAX_RUN_NEURONS, restBinding, REVIEW_CASES } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { PlanLimitsOf } from '../src/plan-limits.js';
 import { sign } from '../src/session.js';
@@ -513,6 +513,56 @@ describe('free AI credits', () => {
     assert.equal(await spent(), 92);
   });
 
+  it('sends the review instructions and the whole diff to the free model, and fits inside the daily cap', async () => {
+    const diff = [
+      'diff --git a/src/math.ts b/src/math.ts',
+      '--- /dev/null',
+      '+++ b/src/math.ts',
+      '@@ -0,0 +1,2 @@',
+      '+export const first = (xs: number[]) => xs[0];',
+      '+export const last = (xs: number[]) => xs[xs.length - 1];',
+      '',
+    ].join('\n');
+    const { review, ai } = await ready(undefined, { diff });
+    await review();
+    assert.equal(ai.calls.length, 1);
+    const [system, user] = ai.calls[0]!.input.messages;
+    assert.equal(system.role, 'system');
+    assert.equal(user.role, 'user');
+    for (const expected of [
+      /every changed function/i,
+      /not stop at the first bug/i,
+      /comment or name/i,
+      /empty list/i,
+      /zero/i,
+      /null/i,
+      /first and last/i,
+      /error path/i,
+      /all the bugs/i,
+      /"Looks good" or "Needs changes"/,
+    ]) {
+      assert.match(system.content, expected);
+    }
+    assert.ok(Buffer.byteLength(system.content) <= 1200);
+    assert.ok(user.content.includes(diff));
+
+    const model = workersAi({ run: async () => ({}) });
+    const link = { quality: 'fast' as const, free: { ownerId: 'someone', model } };
+    const small = { repo: 'acme/shop', title: 'Faster checkout', body: 'Caches the cart', diff };
+    assert.ok(reviewFits(link, small));
+    assert.ok(reviewUnits(model, small) <= 300);
+
+    const big = {
+      repo: 'acme/shop',
+      title: 'Big change',
+      body: '',
+      diff: 'a'.repeat(FREE_MAX_INPUT_BYTES - Buffer.byteLength(system.content) - 100),
+    };
+    assert.ok(reviewFits(link, big));
+    assert.ok(reviewUnits(model, big) <= 8000);
+    assert.ok(reviewUnits(model, big) <= FREE_NEURONS_PER_DAY);
+  });
+
   it('runs free credits at fast quality only', async () => {
     const { call, path } = await ready();
     assert.equal((await call('PUT', path, { quality: 'best' })).status, 400);
@@ -751,14 +801,76 @@ describe('free AI credits', () => {
     await assert.rejects(model.run({ system: 's', prompt: 'p', maxTokens: 1, timeoutMs: 5 }), { name: 'FreeTimeout' });
   });
 
-  it('checks the real model over the REST API with the same request', async () => {
-    let url = '';
-    const doFetch = (async (to: string) => {
-      url = to;
-      return Response.json({ result: { choices: [{ message: { content: 'It subtracts' }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } } });
+  it('checks the real model over the REST API with planted bug cases and a clean file', async () => {
+    assert.deepEqual(
+      REVIEW_CASES.map((c) => [c.name, c.expect, c.findings.length]),
+      [
+        ['empty list', 'Needs changes', 1],
+        ['two bugs', 'Needs changes', 2],
+        ['clean file', 'Looks good', 0],
+      ],
+    );
+    assert.equal(MAX_RUN_NEURONS, 914);
+    const urls: string[] = [];
+    const bodies: any[] = [];
+    const replies = [
+      'Needs changes\n- src/average.ts:5 divides by zero on an empty list, returning NaN',
+      'Needs changes\n- src/reports.ts:4 slicePage should use (page - 1) * pageSize\n- src/reports.ts:14 doneRatio divides by zero on an empty list and returns NaN',
+      'Looks good',
+    ];
+    const doFetch = (async (to: string, init?: RequestInit) => {
+      urls.push(to);
+      bodies.push(JSON.parse(String(init?.body)));
+      const content = replies[urls.length - 1]!;
+      return Response.json({ result: { choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 400, completion_tokens: 50 } } });
     }) as typeof fetch;
-    assert.match(await check(restBinding('acct', 'token', doFetch)), /It subtracts/);
-    assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
+    const report = await check(restBinding('acct', 'token', doFetch));
+    assert.equal(urls.length, 3);
+    for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
+    for (const body of bodies) assert.match(body.messages[0].content, /every changed function/i);
+    assert.match(report, /\[ok\] empty list/);
+    assert.match(report, /\[ok\] two bugs/);
+    assert.match(report, /\[ok\] clean file/);
+    assert.match(report, /3 calls, 1200 tokens in, 150 out/);
+
+    const respond = (answers: readonly string[]) => {
+      let i = 0;
+      return (async () =>
+        Response.json({
+          result: { choices: [{ message: { content: answers[i++]! }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10 } },
+        })) as typeof fetch;
+    };
+
+    await assert.rejects(
+      check(restBinding('acct', 'token', respond(['Needs changes\n- test/average.test.ts:5 add a test', replies[1]!, 'Looks good']))),
+      /empty list.*empty list division/,
+    );
+    await assert.rejects(
+      check(
+        restBinding(
+          'acct',
+          'token',
+          respond([
+            replies[0]!,
+            'Needs changes\n- src/reports.ts:4 slicePage should use (page - 1) * pageSize so page 1 does not return an empty list',
+            'Looks good',
+          ]),
+        ),
+      ),
+      /two bugs.*doneRatio empty list division/,
+    );
+    await assert.rejects(
+      check(
+        restBinding(
+          'acct',
+          'token',
+          respond([replies[0]!, 'Needs changes\n- src/reports.ts:14 doneRatio divides by zero on an empty list and returns NaN', 'Looks good']),
+        ),
+      ),
+      /two bugs.*slicePage offset/,
+    );
+    await assert.rejects(check(restBinding('acct', 'token', respond([replies[0]!, replies[1]!, 'Needs changes\n- nit']))), /clean file/);
+
     const refused = (async () => new Response('{}', { status: 403 })) as typeof fetch;
     await assert.rejects(check(restBinding('acct', 'token', refused)), /403/);
   });
