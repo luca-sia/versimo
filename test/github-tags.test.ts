@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { modulesFromTags, parseModuleTag, recordFromTags } from '../src/github/index.js';
-import { validateRecord } from '../src/index.js';
+import { validateRecord, VersimoError } from '../src/index.js';
 
 test('parseModuleTag reads module/vX.Y.Z', () => {
   assert.deepEqual(parseModuleTag('billing/v2.4.0'), { module: 'billing', version: '2.4.0' });
@@ -76,4 +76,34 @@ test('modulesFromTags handles empty input and refs/tags duplicates, and recordFr
   assert.equal(rec?.last, '1.9.0');
   assert.equal(validateRecord(rec).ok, true);
   assert.equal(recordFromTags('billing', ['1.0.0', '1.0.0+dup'], '2026-04-01T00:00:00Z')?.last, null);
+});
+
+test('modulesFromTags handles prototype property names such as constructor', () => {
+  const grouped = modulesFromTags(['constructor/v1.0.0', 'constructor/v1.2.0', 'billing/v2.0.0']);
+  assert.equal(Object.getPrototypeOf(grouped), Object.prototype);
+  assert.deepEqual(grouped, {
+    billing: ['2.0.0'],
+    constructor: ['1.2.0', '1.0.0'],
+  });
+});
+
+test('recordFromTags refuses invalid module names and invalid now values', () => {
+  for (const badModule of ['', 'Billing', 'sign_in', '-billing', 'a--b', 'billing/extra']) {
+    assert.throws(
+      () => recordFromTags(badModule, ['1.0.0'], '2026-04-01T00:00:00Z'),
+      (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT',
+      JSON.stringify(badModule),
+    );
+  }
+  assert.throws(
+    () => recordFromTags('Bad', [], '2026-04-01T00:00:00Z'),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT',
+  );
+  for (const badNow of ['not a date', '', Number.NaN, Number.POSITIVE_INFINITY, new Date('invalid'), '+010000-01-01T00:00:00Z', new Date(-1e14)]) {
+    assert.throws(
+      () => recordFromTags('billing', ['1.0.0'], badNow),
+      (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT',
+      String(badNow),
+    );
+  }
 });

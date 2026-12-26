@@ -249,6 +249,7 @@ export function parseArgs(command: Command, args: string[]): CommandInput {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (!arg.startsWith('--')) {
+      while (positional[0] && Object.hasOwn(input, positional[0].name)) positional.shift();
       const param = positional.shift();
       if (!param) throw refuse(`${command.name} takes no more arguments: ${arg}`);
       input[param.name] = convert(param, arg);
