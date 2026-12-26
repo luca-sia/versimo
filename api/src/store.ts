@@ -88,7 +88,7 @@ export interface ArchiveRequestCursor {
   id: string;
 }
 
-/** A history row as kept in the NAS archive. Ids and action metadata only, never a person's name. */
+/** A history row as kept in the NAS archive. The by name is left out, change fields are kept as written, and a reason is free text. */
 export interface ArchivedHistoryEntry {
   id: string;
   module: string;
