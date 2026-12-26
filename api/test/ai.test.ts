@@ -48,7 +48,7 @@ function fakes(over: Partial<Fake> = {}) {
     messages: [],
     reviews: [],
     calls: [],
-    access: {},
+    access: { catalin: 'write' },
     ...over,
   };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -148,7 +148,15 @@ const pr = (over: Record<string, unknown> = {}) => ({
   action: 'opened',
   installation: { id: 42 },
   repository: { full_name: 'acme/shop' },
-  pull_request: { number: 7, title: 'Faster checkout', body: 'Caches the cart', draft: false, author_association: 'MEMBER', head: { sha: 'abc123' } },
+  pull_request: {
+    number: 7,
+    title: 'Faster checkout',
+    body: 'Caches the cart',
+    draft: false,
+    author_association: 'MEMBER',
+    user: { login: 'catalin' },
+    head: { sha: 'abc123' },
+  },
   ...over,
 });
 
@@ -232,8 +240,9 @@ describe('AI review on pull requests', () => {
     const base = pr();
     for (const payload of [
       { ...base, pull_request: { ...base.pull_request, draft: true } },
-      { ...base, pull_request: { ...base.pull_request, author_association: 'NONE' } },
-      { ...base, pull_request: { ...base.pull_request, author_association: 'FIRST_TIME_CONTRIBUTOR' } },
+      { ...base, pull_request: { ...base.pull_request, author_association: 'NONE', user: { login: 'stranger' } } },
+      { ...base, pull_request: { ...base.pull_request, author_association: 'FIRST_TIME_CONTRIBUTOR', user: { login: 'stranger' } } },
+      { ...base, pull_request: { ...base.pull_request, user: undefined } },
       { ...base, action: 'closed' },
       { ...base, repository: { full_name: 'acme/blog' } },
     ]) {
@@ -247,23 +256,39 @@ describe('AI review on pull requests', () => {
     assert.deepEqual(await (await none.hook('pull_request', pr())).json(), { ignored: true });
   });
 
-  // GitHub calls a member whose membership is private CONTRIBUTOR or NONE in a webhook.
-  it('reviews a pull request from someone GitHub does not name as a member but who can push', async () => {
-    for (const [association, permission] of [['CONTRIBUTOR', 'admin'], ['NONE', 'write']] as const) {
+  // Push access decides who is on the team, not author_association.
+  it('reviews a pull request when the author can push, whatever their association', async () => {
+    for (const [association, permission] of [
+      ['OWNER', 'admin'],
+      ['MEMBER', 'write'],
+      ['MEMBER', 'admin'],
+      ['COLLABORATOR', 'write'],
+      ['COLLABORATOR', 'admin'],
+      ['CONTRIBUTOR', 'admin'],
+      ['NONE', 'write'],
+    ] as const) {
       const { hook, settle, fake } = await ready('fast', { access: { ada: permission } });
       const base = pr();
       const payload = { ...base, pull_request: { ...base.pull_request, author_association: association, user: { login: 'ada' } } };
       assert.deepEqual(await (await hook('pull_request', payload)).json(), { review: 'queued' });
       await settle();
+      assert.ok(fake.calls.includes('GET api.github.com/repos/acme/shop/collaborators/ada/permission'));
       assert.equal(fake.reviews.length, 1);
     }
   });
 
   it('skips a pull request when the author cannot push, or GitHub does not say', async () => {
-    for (const permission of ['read', 'none', 'broken']) {
+    for (const [association, permission] of [
+      ['MEMBER', 'read'],
+      ['COLLABORATOR', 'read'],
+      ['MEMBER', 'broken'],
+      ['CONTRIBUTOR', 'read'],
+      ['CONTRIBUTOR', 'none'],
+      ['CONTRIBUTOR', 'broken'],
+    ] as const) {
       const { hook, settle, fake } = await ready('fast', { access: { 'eve[bot]': permission } });
       const base = pr();
-      const payload = { ...base, pull_request: { ...base.pull_request, author_association: 'CONTRIBUTOR', user: { login: 'eve[bot]' } } };
+      const payload = { ...base, pull_request: { ...base.pull_request, author_association: association, user: { login: 'eve[bot]' } } };
       const res = await hook('pull_request', payload);
       assert.equal(res.status, 202);
       assert.deepEqual(await res.json(), { ignored: true });
@@ -278,8 +303,10 @@ describe('AI review on pull requests', () => {
     const { hook, store, user, project, fake } = await setup();
     await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
     const base = pr();
-    const payload = { ...base, pull_request: { ...base.pull_request, author_association: 'CONTRIBUTOR', user: { login: 'ada' } } };
-    assert.deepEqual(await (await hook('pull_request', payload)).json(), { ignored: true });
+    for (const association of ['MEMBER', 'CONTRIBUTOR']) {
+      const payload = { ...base, pull_request: { ...base.pull_request, author_association: association, user: { login: 'ada' } } };
+      assert.deepEqual(await (await hook('pull_request', payload)).json(), { ignored: true });
+    }
     assert.deepEqual(fake.calls, []);
   });
 

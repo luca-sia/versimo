@@ -179,7 +179,6 @@ const CREDIT_NOTE_ACTIONS = new Set(['opened', 'reopened', 'ready_for_review']);
 /** The first day of this calendar month, UTC. */
 const thisMonth = () => `${new Date().toISOString().slice(0, 7)}-01`;
 const today = () => new Date().toISOString().slice(0, 10);
-const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** A patch draft reads at most this many changed files. More than that is not a patch. */
 const MAX_PATCH_SOURCE_FILES = 20;
 
@@ -1313,11 +1312,10 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * Whether the pull request's author is on the team. GitHub names a member whose membership is private,
-   * which is its default, CONTRIBUTOR or NONE in a webhook. So for anyone it does not name, ask if they can push.
+   * Whether the pull request's author can push to the repo. Always asked of GitHub, never trusted from
+   * author_association.
    */
   async function fromTeam(installationId: number, repo: string, pull: any): Promise<boolean> {
-    if (TEAM.has(String(pull.author_association ?? ''))) return true;
     const login = pull.user?.login;
     if (typeof login !== 'string' || !login) return false;
     try {
