@@ -1067,11 +1067,14 @@ describe('free AI credits', () => {
       '- src/average.ts:5 divides by zero on an empty list',
       '- average divides by zero on an empty list',
       '1. **src/average.ts:4**\n   * **Input:** an empty list\n   * **Fix:** return 0',
+      '  - src/average.ts:5 divides by zero on an empty list\n  - test/average.test.ts:5 add a test',
+      '  - src/average.ts:4\n    * **Input:** an empty list',
       '**src/average.ts, line 4**\nThe result is NaN.',
       'Bug 1: src/average.ts, line 4\n\nThe result is NaN.',
     ]) assert.ok(namesFinding(`Needs changes\n\n${review}`, average), review);
     for (const review of [
       '- src/average.ts:5 the division needs a guard\n- test/average.test.ts:5 add a test for the empty list',
+      '  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
       '- test/average.test.ts:5 average([]) has no test for the empty list',
       '- divides by zero on an empty list',
     ]) assert.ok(!namesFinding(`Needs changes\n${review}`, average), review);

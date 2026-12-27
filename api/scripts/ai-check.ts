@@ -268,15 +268,28 @@ const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_]*(?:\w+:[*_`\s]*)?[\w./-]+\
 
 /**
  * The points of a review after its verdict line, each joined to one line. A point starts at a list item,
- * a heading or a line that opens with a file. Indented lines and plain text belong to the point above.
+ * a heading or a line that opens with a file. List items indented deeper than the current item are
+ * detail lines and belong to the point above, while items at the same or a lower indent are siblings.
+ * Plain text belongs to the point above.
  */
 function points(text: string): string[] {
   const found: string[] = [];
+  let listIndent: number | undefined;
   for (const line of text.split(/\r?\n/).slice(1)) {
-    if (!line.trim()) continue;
-    const starts = /^(?:[-*+•]\s|\d+[.)]\s|#{1,6}\s)/.test(line) || OPENS_WITH_FILE.test(line);
-    if (starts || found.length === 0) found.push(line.trim());
-    else found[found.length - 1] += ` ${line.trim()}`;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const indent = line.length - line.trimStart().length;
+    const heading = /^#{1,6}\s/.test(trimmed);
+    const marker = /^(?:[-*+•]\s|\d+[.)]\s|#{1,6}\s)/.test(trimmed);
+    if (marker) {
+      if (found.length === 0 || heading || listIndent === undefined || indent <= listIndent) {
+        found.push(trimmed);
+        listIndent = heading ? undefined : indent;
+      } else found[found.length - 1] += ` ${trimmed}`;
+    } else if (OPENS_WITH_FILE.test(line) || found.length === 0) {
+      found.push(trimmed);
+      listIndent = undefined;
+    } else found[found.length - 1] += ` ${trimmed}`;
   }
   return found;
 }

@@ -50,6 +50,14 @@ describe('comparing review prompts', () => {
     assert.match(lost, /\| now \| 0 of 5 \| 0 of 4 \| 8 \|/);
   });
 
+  it('does not join indented sibling points into one finding', async () => {
+    const split = fake(
+      () => 'Needs changes\n  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
+    );
+    const report = await compare(split, ['now'], 1);
+    assert.match(report, /\| now \| 0 of 5 \| 4 of 4 \| 0 \|/);
+  });
+
   it('sends every variant the same change, each with its own prompt and model', async () => {
     const ai = fake(ideal);
     await compare(ai, ['every-function', 'strict', 'gpt-oss-20b'], 1);
