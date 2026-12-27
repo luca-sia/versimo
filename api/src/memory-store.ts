@@ -31,6 +31,7 @@ interface ProjectRow extends Project {
   github?: GithubLink | null;
   posthog?: PosthogStored | null;
   slack?: string | null;
+  aiInstructions?: string | null;
   ai?: AiStored | null;
   keys?: Partial<Record<KeyKind, string | null>>;
 }
@@ -557,6 +558,23 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async getAiInstructions(ownerId: string, projectId: string): Promise<string | null> {
+    const row = this.projects.get(projectId);
+    return row && row.ownerId === ownerId ? (row.aiInstructions ?? null) : null;
+  }
+
+  async setAiInstructions(ownerId: string, projectId: string, text: string | null): Promise<boolean> {
+    const row = this.projects.get(projectId);
+    if (!row || row.ownerId !== ownerId) return false;
+    row.aiInstructions = text;
+    row.updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  async aiInstructionsForProject(projectId: string): Promise<string | null> {
+    return this.projects.get(projectId)?.aiInstructions ?? null;
+  }
+
   async findUser(issuer: string, subject: string): Promise<User | null> {
     return this.users.get(`${issuer} ${subject}`) ?? null;
   }
@@ -582,7 +600,7 @@ export class MemoryStore implements Store {
   }
 }
 
-function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, slack: ______, ...project }: ProjectRow): Project {
+function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, slack: ______, aiInstructions: _______, ...project }: ProjectRow): Project {
   return { ...project };
 }
 

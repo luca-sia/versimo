@@ -203,6 +203,12 @@ export interface Store {
   listAiCredits(ownerId: string): Promise<AiCreditMonth[]>;
   /** The sealed Slack webhook URL. Null when the project has none, does not exist or belongs to someone else. */
   getSlack(ownerId: string, projectId: string): Promise<string | null>;
+  /** The project's AI review instructions. Null when none, the project does not exist or belongs to someone else. */
+  getAiInstructions(ownerId: string, projectId: string): Promise<string | null>;
+  /** Saves, or with null removes, the instructions. False when the project is not the owner's. */
+  setAiInstructions(ownerId: string, projectId: string, text: string | null): Promise<boolean>;
+  /** The same text by project id alone, for a review that no person is signed in for. */
+  aiInstructionsForProject(projectId: string): Promise<string | null>;
   /** Saves or, with null, removes the webhook. False when the project is not the owner's. */
   setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */
