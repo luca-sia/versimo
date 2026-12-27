@@ -337,8 +337,11 @@ class Runtime:
         return out
 
     def resolve(self, module: str, user_id: Optional[str] = None) -> Optional[Resolution]:
-        r = self.record(module)
-        return _resolve(r, user_id) if r is not None else None
+        try:
+            r = self.record(module)
+            return _resolve(r, user_id) if r is not None else None
+        except Exception:
+            return None
 
     def version(self, module: str, user_id: Optional[str] = None) -> Optional[str]:
         r = self.resolve(module, user_id)

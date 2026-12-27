@@ -527,10 +527,116 @@ describe('github webhook', () => {
     assert.equal((await hook(app, 'ping', { zen: 'hi' })).status, 202);
   });
 
+  /** A webhook call whose body arrives in 1 MB parts with no length given, and what was read of it. */
+  function streamed(megabytes: number, headers: Record<string, string>) {
+    const seen = { parts: 0, cancelled: false };
+    const part = new Uint8Array(1024 * 1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (seen.parts === megabytes) return controller.close();
+          seen.parts += 1;
+          controller.enqueue(part);
+        },
+        cancel() {
+          seen.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const init = { method: 'POST', headers: { 'x-github-event': 'ping', ...headers }, body, duplex: 'half' };
+    return { seen, request: new Request(`${ORIGIN}/api/github/webhook`, init as RequestInit) };
+  }
+  const SIGNATURE = `sha256=${'0'.repeat(64)}`;
+
+  it('stops reading a body once it is larger than any GitHub sends', async () => {
+    const { app } = await connected();
+    const { seen, request } = streamed(60, { 'x-hub-signature-256': SIGNATURE });
+    assert.equal((await app(request)).status, 413);
+    assert.equal(seen.parts, 26);
+    assert.equal(seen.cancelled, true);
+  });
+
+  it('refuses a body that says it is too large, or has no signature, without reading it', async () => {
+    const { app } = await connected();
+    const large = streamed(60, { 'x-hub-signature-256': SIGNATURE, 'content-length': String(60 * 1024 * 1024) });
+    assert.equal((await app(large.request)).status, 413);
+    assert.equal(large.seen.parts, 0);
+    const unsigned = streamed(60, {});
+    assert.equal((await app(unsigned.request)).status, 401);
+    assert.equal(unsigned.seen.parts, 0);
+  });
+
+  it('still takes the largest payload GitHub sends', async () => {
+    const { app } = await connected();
+    const empty = JSON.stringify({ zen: '' }).length;
+    const res = await hook(app, 'ping', { zen: 'z'.repeat(25 * 1024 * 1024 - empty) });
+    assert.equal(res.status, 202);
+  });
+
   it('disconnects projects when the app is uninstalled', async () => {
     const { app, store, user, project } = await connected();
     const res = await hook(app, 'installation', { action: 'deleted', installation: { id: 42 } });
     assert.deepEqual(await res.json(), { cleared: 1 });
     assert.equal(await store.getGithub(user.id, project.id), null);
+  });
+
+  it('refuses a signed body that is not a JSON object', async () => {
+    const { app } = await connected();
+    for (const event of ['installation', 'create', 'pull_request', 'ping']) {
+      for (const payload of [null, [], 'text', 42]) {
+        const res = await hook(app, event, payload);
+        assert.equal(res.status, 400, `${event} ${JSON.stringify(payload)}`);
+      }
+    }
+  });
+
+  it('ignores a webhook whose installation id is not a positive safe integer', async () => {
+    const { app, store, user, project } = await connected();
+    const seen: number[] = [];
+    const clear = store.clearInstallation.bind(store);
+    store.clearInstallation = async (id: number) => {
+      seen.push(id);
+      if (!Number.isSafeInteger(id)) throw new Error('invalid input syntax for type bigint');
+      return clear(id);
+    };
+    const forRepo = store.projectsForRepo.bind(store);
+    store.projectsForRepo = async (id: number, repo: string) => {
+      seen.push(id);
+      if (!Number.isSafeInteger(id)) throw new Error('invalid input syntax for type bigint');
+      return forRepo(id, repo);
+    };
+
+    const rawHook = (event: string, body: string) =>
+      app(
+        new Request(`${ORIGIN}/api/github/webhook`, {
+          method: 'POST',
+          headers: {
+            'x-github-event': event,
+            'x-hub-signature-256': `sha256=${createHmac('sha256', 'hook-secret').update(body).digest('hex')}`,
+          },
+          body,
+        }),
+      );
+
+    for (const id of [1.5, Number.MAX_SAFE_INTEGER + 1, true, '42', 0, -1]) {
+      const del = await hook(app, 'installation', { action: 'deleted', installation: { id } });
+      assert.equal(del.status, 202, String(id));
+      assert.deepEqual(await del.json(), { ignored: true });
+
+      const tag = await hook(app, 'create', {
+        ref: 'search/v1.0.0',
+        ref_type: 'tag',
+        repository: { full_name: 'acme/shop' },
+        installation: { id },
+      });
+      assert.equal(tag.status, 202, String(id));
+      assert.deepEqual(await tag.json(), { ignored: true });
+    }
+    const huge = await rawHook('installation', '{"action":"deleted","installation":{"id":1e400}}');
+    assert.equal(huge.status, 202);
+    assert.deepEqual(await huge.json(), { ignored: true });
+    assert.deepEqual(seen, []);
+    assert.deepEqual(await store.getGithub(user.id, project.id), { installationId: 42, repo: 'acme/shop' });
   });
 });

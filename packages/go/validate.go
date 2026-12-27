@@ -52,7 +52,7 @@ func isDateTime(v any) bool {
 		return false
 	}
 	// The reference implementation accepts 24:00:00 and any day up to 31.
-	if hour > 24 || (hour == 24 && (minute != 0 || second != 0)) {
+	if hour > 24 || (hour == 24 && (minute != 0 || second != 0 || strings.Trim(m[7], ".0") != "")) {
 		return false
 	}
 	if m[8] != "" && (atoi(m[8]) > 23 || atoi(m[9]) > 59) {

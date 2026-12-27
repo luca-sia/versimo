@@ -24,6 +24,17 @@ class VectorsTest {
     }
 
     @Test
+    fun loneSurrogatesHashAsReplacementChar() {
+        assertEquals(bucketFor("billing", "\uFFFD"), bucketFor("billing", "\uD800"))
+        assertEquals(bucketFor("billing", "\uFFFD"), bucketFor("billing", "\uDC00"))
+        assertEquals(bucketFor("\uFFFD", "user-1"), bucketFor("\uD800", "user-1"))
+        assertEquals(bucketFor("billing", "\uFFFD\uD83D\uDE00"), bucketFor("billing", "\uD800\uD83D\uDE00"))
+        assertEquals(bucketFor("billing", "\uFFFD\uFFFD"), bucketFor("billing", "\uDC00\uD800"))
+        val rec = ModuleRecord("billing", "2.3.1", "2.4.0", "2.5.0", 50, true, "2026-03-12T09:30:00Z")
+        assertEquals(resolve(rec, "\uFFFD"), resolve(rec, "\uD800"))
+    }
+
+    @Test
     fun resolveCases() {
         for (c in list("resolve")) {
             val r = resolve(ModuleRecord.fromMap(c["record"]), c["userId"] as String?)

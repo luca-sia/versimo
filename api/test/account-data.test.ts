@@ -218,14 +218,10 @@ describe('the account-data address', () => {
     const me = async (a: ReturnType<typeof createApp>, cookie: string) =>
       ((await (await a(new Request(`${config.appOrigin}/api/me`, { headers: { cookie } }))).json()) as { user: unknown }).user;
     let activeChecks = 0;
-    let endedChecks = 0;
     const checkActive = store.sessionActive.bind(store);
-    const checkEnded = store.sessionEnded.bind(store);
     store.sessionActive = async (userId, sid) => (activeChecks++, checkActive(userId, sid));
-    store.sessionEnded = async (sid) => (endedChecks++, checkEnded(sid));
     assert.ok(await me(app, session));
     assert.equal(activeChecks, 1);
-    assert.equal(endedChecks, 0);
 
     assert.deepEqual(await (await post(app, await idp.accountDataToken('erase'))).json(), { status: 'erased' });
 

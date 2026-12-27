@@ -64,17 +64,38 @@ data class RuntimeFile(
     }
 }
 
+private fun wholeLong(v: Any?): Long? = when (v) {
+    is Int -> v.toLong()
+    is Long -> v
+    is Short -> v.toLong()
+    is Byte -> v.toLong()
+    is Double -> if (v.isFinite() && v == Math.floor(v) && v >= -MAX_SAFE_INTEGER.toDouble() && v <= MAX_SAFE_INTEGER.toDouble()) {
+        v.toLong()
+    } else {
+        null
+    }
+    is Float -> {
+        val d = v.toDouble()
+        if (d.isFinite() && d == Math.floor(d) && d >= -MAX_SAFE_INTEGER.toDouble() && d <= MAX_SAFE_INTEGER.toDouble()) {
+            d.toLong()
+        } else {
+            null
+        }
+    }
+    else -> null
+}
+
 /** Checks a runtime file. It never throws. Each error names the field. */
 fun validateRuntimeFile(file: Any?): ValidationResult {
     if (file !is Map<*, *>) return ValidationResult(false, listOf("file must be an object"))
     val errors = mutableListOf<String>()
     for (key in file.keys) if (key !in RUNTIME_KEYS) errors.add("$key is not allowed")
     if (file.containsKey("\$schema") && file["\$schema"] !is String) errors.add("\$schema must be a string")
-    if (file["format"] != RUNTIME_FORMAT.toLong()) errors.add("format must be $RUNTIME_FORMAT")
+    if (wholeLong(file["format"]) != RUNTIME_FORMAT.toLong()) errors.add("format must be $RUNTIME_FORMAT")
     val app = file["app"]
     if (app !is String || app.isEmpty() || app.length > 200) errors.add("app must be a string of 1 to 200 characters")
-    val revision = file["revision"]
-    if (revision !is Long || revision < 0 || revision > MAX_SAFE_INTEGER) {
+    val revision = wholeLong(file["revision"])
+    if (revision == null || revision < 0 || revision > MAX_SAFE_INTEGER) {
         errors.add("revision must be a whole number of 0 or more")
     }
     if (!isDateTime(file["updatedAt"])) errors.add("updatedAt must be an ISO 8601 date-time")

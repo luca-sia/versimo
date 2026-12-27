@@ -130,8 +130,12 @@ func ParseRuntimeFile(data []byte) (RuntimeFile, error) {
 	if r := ValidateRuntimeFile(raw); !r.OK {
 		return RuntimeFile{}, newError(CodeInvalidRecord, "Invalid runtime file: "+r.Errors[0])
 	}
+	bytes, err := json.Marshal(raw)
+	if err != nil {
+		return RuntimeFile{}, &Error{Code: CodeInvalidRecord, Message: "Invalid runtime file: " + err.Error(), Err: err}
+	}
 	var file RuntimeFile
-	if err := json.Unmarshal(data, &file); err != nil {
+	if err := json.Unmarshal(bytes, &file); err != nil {
 		return RuntimeFile{}, &Error{Code: CodeInvalidRecord, Message: "Invalid runtime file: " + err.Error(), Err: err}
 	}
 	return file, nil

@@ -481,12 +481,16 @@ export function createUpdates(deps: UpdatesDeps = {}) {
   /** One immutable asset, from the edge cache when it has it. */
   async function asset(request: Request, projectId: string, hash: string): Promise<Response> {
     if (!HASH.test(hash)) return json({ error: 'Not found' }, 404);
+    const b = bucket();
     const etag = `"${hash}"`;
-    if (sentEtags(request).includes(etag)) return new Response(null, { status: 304, headers: { ...ASSET_HEADERS, etag } });
     const cacheKey = new Request(new URL(request.url).toString(), { method: 'GET' });
     const cached = await deps.cache?.match(cacheKey);
+    if (sentEtags(request).includes(etag)) {
+      if (!cached && !(await b.head(assetKey(projectId, hash)))) return json({ error: 'Not found' }, 404);
+      return new Response(null, { status: 304, headers: { ...ASSET_HEADERS, etag } });
+    }
     if (cached) return cached;
-    const obj = await bucket().get(assetKey(projectId, hash));
+    const obj = await b.get(assetKey(projectId, hash));
     if (!obj) return json({ error: 'Not found' }, 404);
     const res = new Response(obj.body, { headers: { ...ASSET_HEADERS, etag } });
     if (!deps.cache) return res;

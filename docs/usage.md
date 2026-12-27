@@ -223,6 +223,8 @@ npx versimo promote app
 npx versimo rollback app         # after an automatic return to last
 ```
 
+Give each positional value and each flag once. A repeated value is refused.
+
 The command reads `VERSIMO_DEPLOY_KEY`. From code, use `createDeployClient({ key })`, which has the same calls.
 
 The read key also gives each module a status badge for your README. It shows current, next with its share, or unhealthy in red:

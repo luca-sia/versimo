@@ -34,3 +34,15 @@ test('compareSemver follows the prerelease rules of the spec', () => {
 test('compareSemver ignores build metadata', () => {
   assert.equal(compareSemver('1.0.0+a', '1.0.0+b'), 0);
 });
+
+test('compareSemver keeps precision on large numeric identifiers', () => {
+  const pairs: [string, string][] = [
+    ['1.0.0-9007199254740992', '1.0.0-9007199254740993'],
+    ['9007199254740992.0.0', '9007199254740993.0.0'],
+    ['99999999999999999998.0.0', '99999999999999999999.0.0'],
+  ];
+  for (const [a, b] of pairs) {
+    assert.equal(compareSemver(a, b), -1, `${a} < ${b}`);
+    assert.equal(compareSemver(b, a), 1, `${b} > ${a}`);
+  }
+});

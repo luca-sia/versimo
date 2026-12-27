@@ -295,7 +295,6 @@ export interface Store {
    * keepSeconds. False when that token id was already recorded.
    */
   endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean>;
-  sessionEnded(sid: string): Promise<boolean>;
   /** True when the person still exists and the account session, if named, has not ended. */
   sessionActive(userId: string, sid?: string): Promise<boolean>;
   /** The person this issuer knows by this subject, or null when they never signed in or were erased. */

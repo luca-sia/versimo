@@ -55,6 +55,35 @@ class RuntimeTest {
     }
 
     @Test
+    fun runtimeValidationAcceptsWholeFloatsAndInts() {
+        val floatJson = """{"format":1.0,"app":"shop","revision":1000.0,"updatedAt":"2026-03-12T09:30:00.000Z","signature":null,"modules":[]}"""
+        assertTrue(validateRuntimeFile(Json.parse(floatJson)).ok)
+        assertEquals(1000L, RuntimeFile.fromJson(floatJson).revision)
+
+        val expJson = """{"format":1,"app":"shop","revision":1e3,"updatedAt":"2026-03-12T09:30:00.000Z","signature":null,"modules":[]}"""
+        assertTrue(validateRuntimeFile(Json.parse(expJson)).ok)
+        assertEquals(1000L, RuntimeFile.fromJson(expJson).revision)
+
+        val intMap = mapOf(
+            "format" to 1,
+            "app" to "shop",
+            "revision" to 1000,
+            "updatedAt" to "2026-03-12T09:30:00.000Z",
+            "signature" to null,
+            "modules" to emptyList<Any>(),
+        )
+        assertTrue(validateRuntimeFile(intMap).ok)
+        assertEquals(1000L, RuntimeFile.fromMap(intMap).revision)
+
+        assertFalse(validateRuntimeFile(intMap + ("format" to 1.5)).ok)
+        assertFalse(validateRuntimeFile(intMap + ("revision" to 1.5)).ok)
+        assertFalse(validateRuntimeFile(intMap + ("revision" to Double.POSITIVE_INFINITY)).ok)
+        assertFalse(validateRuntimeFile(intMap + ("revision" to Double.NaN)).ok)
+        assertFalse(validateRuntimeFile(intMap + ("revision" to 9_007_199_254_740_992.0)).ok)
+        assertFalse(validateRuntimeFile(intMap + ("revision" to 9_007_199_254_740_992L)).ok)
+    }
+
+    @Test
     fun runtimeBuild() {
         for (c in list("runtimeBuild")) {
             val modules = (c["modules"] as List<*>).map { ModuleRecord.fromMap(it) }

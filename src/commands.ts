@@ -258,6 +258,7 @@ export function parseArgs(command: Command, args: string[]): CommandInput {
     const [flag, inline] = arg.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
     const param = command.params.find((p) => p.name === flag && p.type !== 'lines');
     if (!param) throw refuse(`${command.name} does not take --${flag}`);
+    if (Object.hasOwn(input, flag)) throw refuse(`--${flag} is given more than once`);
     if (param.type === 'boolean') {
       if (inline !== undefined && inline !== 'true' && inline !== 'false') throw refuse(`--${flag} takes true or false`);
       input[flag] = inline !== 'false';
