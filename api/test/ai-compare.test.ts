@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { COMPARE_CASES, compare, MAX_NEURONS, readAnswer, VARIANTS } from '../scripts/ai-compare.js';
+import { reviewPrompt } from '../src/ai.js';
+import { FREE_NEURONS_PER_DAY } from '../src/free-ai.js';
+
+const usage = { prompt_tokens: 500, completion_tokens: 200 };
+
+/** Answers each case from its prompt and counts the calls. */
+function fake(reply: (prompt: string, model: string) => string) {
+  const calls: { model: string; input: any }[] = [];
+  return {
+    calls,
+    run: async (model: string, input: Record<string, unknown>) => {
+      calls.push({ model, input });
+      return { choices: [{ message: { content: reply((input as any).messages[1].content, model) } }], usage };
+    },
+  };
+}
+const byPrompt = new Map(COMPARE_CASES.map((c) => [reviewPrompt(c.input), c]));
+const ideal = (prompt: string): string => {
+  const item = byPrompt.get(prompt)!;
+  return item.expect === 'Looks good' ? 'Looks good' : 'Needs changes\n- slicePage offset, doneRatio divides by zero on an empty list, clock.now(), await the write';
+};
+
+describe('comparing review prompts', () => {
+  it('has as many clean cases as broken ones, and stays inside the free neurons with the app at its cap', () => {
+    assert.equal(COMPARE_CASES.length, 8);
+    assert.equal(COMPARE_CASES.filter((c) => c.expect === 'Looks good').length, 4);
+    assert.equal(byPrompt.size, 8);
+    assert.ok(MAX_NEURONS + 8_000 <= FREE_NEURONS_PER_DAY);
+  });
+
+  it('counts bugs found and false alarms apart', async () => {
+    const good = await compare(fake(ideal), ['now'], 2);
+    assert.match(good, /\| now \| 10 of 10 \| 0 of 8 \| 0 \|/);
+    const alarmist = await compare(fake(() => 'Needs changes\n- add more tests'), ['now'], 1);
+    assert.match(alarmist, /\| now \| 0 of 5 \| 4 of 4 \| 0 \|/);
+    const blind = await compare(fake(() => '**Looks good**'), ['now'], 1);
+    assert.match(blind, /\| now \| 0 of 5 \| 0 of 4 \| 0 \|/);
+    const lost = await compare(fake(() => 'I think it is fine'), ['now'], 1);
+    assert.match(lost, /\| now \| 0 of 5 \| 0 of 4 \| 8 \|/);
+  });
+
+  it('sends every variant the same change, each with its own prompt and model', async () => {
+    const ai = fake(ideal);
+    await compare(ai, ['before', 'strict', 'gpt-oss-20b'], 1);
+    assert.equal(ai.calls.length, 24);
+    const first = ai.calls.slice(0, 3);
+    assert.equal(new Set(first.map((c) => c.input.messages[1].content)).size, 1);
+    assert.deepEqual(first.map((c) => c.input.messages[0].content), ['before', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.system));
+    assert.deepEqual(first.map((c) => c.model), ['before', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.model));
+  });
+
+  it('stops before it could pass the budget, counting a failed call at the most it could cost', async () => {
+    const ai = fake(ideal);
+    const report = await compare(ai, ['now'], 5, 300);
+    assert.match(report, /Stopped in run/);
+    assert.ok(ai.calls.length > 0 && ai.calls.length < 40);
+    let failing = 0;
+    const broken = { run: async () => { failing++; throw new Error('Cloudflare answered 500'); } };
+    const down = await compare(broken, ['now'], 5, 300);
+    assert.equal(failing, 2);
+    assert.match(down, /Cloudflare answered 500/);
+  });
+
+  it('reads the chat, responses and plain answer shapes, and refuses one with no counts', () => {
+    const want = { text: 'Looks good', tokensIn: 500, tokensOut: 200 };
+    assert.deepEqual(readAnswer({ choices: [{ message: { content: 'Looks good ' } }], usage }), want);
+    assert.deepEqual(readAnswer({ response: 'Looks good', usage }), want);
+    const output = [{ type: 'reasoning', content: [{ text: 'hm' }] }, { type: 'message', content: [{ text: 'Looks good' }] }];
+    assert.deepEqual(readAnswer({ output, usage: { input_tokens: 500, output_tokens: 200 } }), want);
+    assert.throws(() => readAnswer({ response: 'Looks good' }), /token counts/);
+  });
+
+  it('refuses an unknown variant or too many runs', async () => {
+    await assert.rejects(compare(fake(ideal), ['nope'], 1), /Pick from/);
+    await assert.rejects(compare(fake(ideal), [], 1), /Pick from/);
+    for (const runs of [0, 6, 1.5, NaN]) await assert.rejects(compare(fake(ideal), ['now'], runs), /Runs must be/);
+  });
+});

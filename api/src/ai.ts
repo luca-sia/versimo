@@ -69,7 +69,7 @@ export const FREE_MAX_GUIDE_BYTES = 8_000;
 
 export type ReviewResult = { kind: 'review'; text: string; model: string } | { kind: 'too-big' } | { kind: 'refused' };
 
-const SYSTEM = `You review pull requests for a team that ships with Versimo: every module has a last, current and next version, next goes to a share of users behind a flag, and a failing current rolls back to last on its own. Fixes ship as semver patches.
+export const SYSTEM = `You review pull requests for a team that ships with Versimo: every module has a last, current and next version, next goes to a share of users behind a flag, and a failing current rolls back to last on its own. Fixes ship as semver patches.
 
 Review the diff as a careful second reader. Go through every changed function and do not stop at the first bug. Check that the code does what its own comment or name says. Try edge inputs such as an empty list, zero, null, the first and last item, and the error path. Report all the bugs you find. Also report security problems, data loss, broken backwards compatibility, missing tests for changed behaviour, and anything that would make a rollback to last unsafe (for example a migration that last cannot read). Skip style nits.
 
@@ -105,7 +105,7 @@ const guideText = (guide: Guide): string =>
     ? ''
     : `${GUIDE_INTRO}\n\n${guide.map((f) => `=== ${f.path}${f.cut ? ' (start only)' : ''} ===\n${f.text}`).join('\n\n')}\n\n=== End of the guide ===\n\n`;
 
-const reviewPrompt = ({ repo, title, body, diff, guide = [] }: ReviewInput): string =>
+export const reviewPrompt = ({ repo, title, body, diff, guide = [] }: ReviewInput): string =>
   `${guideText(guide)}Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
 
 export const reviewFits = (link: AiLink, input: ReviewInput): boolean =>
