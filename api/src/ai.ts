@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 import type { FreeAnswer, FreeModel } from './free-ai.js';
+import { lessonsText, type Lesson } from './lessons.js';
 
 /**
  * AI review and patch drafts (V5), on the customer's own Anthropic key or on free
@@ -35,8 +36,14 @@ const TEMPLATE_TOKENS = 200;
 
 /** A call on the customer's own key, or a free one for the person named. */
 export type AiLink =
-  | { quality: Quality; apiKey: string; free?: undefined; instructions?: string }
-  | { quality: 'fast'; free: { ownerId: string; model: FreeModel }; instructions?: string };
+  | { quality: Quality; apiKey: string; free?: undefined; instructions?: string; lessons?: readonly Lesson[] }
+  | {
+      quality: 'fast';
+      /** `backup` is true when another provider answers in place of the usual one. */
+      free: { ownerId: string; model: FreeModel; backup?: boolean };
+      instructions?: string;
+      lessons?: readonly Lesson[];
+    };
 
 /** Told what a free call cost, when the provider says. */
 export type Spent = (units: number) => void;
@@ -50,6 +57,8 @@ export interface ReviewInput {
   guide?: Guide;
   /** The project's own instructions from Versimo, sent before everything else. */
   instructions?: string;
+  /** The lessons from the project's memory that fit the change. */
+  lessons?: readonly Lesson[];
 }
 
 /** The most characters of AI review instructions a project can save. */
@@ -115,8 +124,8 @@ const INSTRUCTIONS_INTRO = `The team's own instructions for reviews of this proj
 const instructionsText = (instructions?: string): string =>
   instructions?.trim() ? `${INSTRUCTIONS_INTRO}\n\n=== Instructions ===\n${instructions.trim()}\n=== End of the instructions ===\n\n` : '';
 
-export const reviewPrompt = ({ repo, title, body, diff, guide = [], instructions }: ReviewInput): string =>
-  `${instructionsText(instructions)}${guideText(guide)}Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
+export const reviewPrompt = ({ repo, title, body, diff, guide = [], instructions, lessons = [] }: ReviewInput): string =>
+  `${instructionsText(instructions)}${guideText(guide)}${lessonsText(lessons)}Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
 
 export const reviewFits = (link: AiLink, input: ReviewInput): boolean =>
   link.free ? bytes(SYSTEM + reviewPrompt(input)) <= FREE_MAX_INPUT_BYTES : input.diff.length <= MAX_DIFF_CHARS;
@@ -153,12 +162,23 @@ export function withGuide(link: AiLink, input: ReviewInput, files: Guide): Revie
   return { ...input, guide };
 }
 
+/** Adds the lessons, best first, that still leave the review small enough. The guide gets the room after them. */
+export function withLessons(link: AiLink, input: ReviewInput, lessons: readonly Lesson[]): ReviewInput {
+  for (let n = lessons.length; n > 0; n--) {
+    const more = { ...input, lessons: lessons.slice(0, n) };
+    if (reviewFits(link, more)) return more;
+  }
+  return input;
+}
+
 /** What to reserve from the daily cap before a free review. */
 export const reviewUnits = (model: FreeModel, input: ReviewInput): number => mostUnits(model, SYSTEM + reviewPrompt(input));
 
 export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch, spent?: Spent): Promise<ReviewResult> {
   if (!reviewFits(link, input)) return { kind: 'too-big' };
-  const prompt = reviewPrompt(input);
+  // Lessons go to the backup provider only when all of them were taught in public.
+  const lessons = link.free?.backup && !input.lessons?.every((l) => l.source?.private === false) ? [] : input.lessons;
+  const prompt = reviewPrompt({ ...input, lessons });
   if (link.free) {
     const answer = await askFree(link.free.model, SYSTEM, prompt, spent);
     return answer.text ? { kind: 'review', text: answer.text, model: 'free' } : { kind: 'refused' };

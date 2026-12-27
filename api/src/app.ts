@@ -47,6 +47,7 @@ import {
   TOO_SLOW,
   UNAVAILABLE,
   withGuide,
+  withLessons,
   MAX_INSTRUCTIONS_CHARS,
   type AiLink,
   type Guide,
@@ -55,6 +56,16 @@ import {
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
+import { MAX_FREE_LINE_COMMENTS, MAX_LINE_COMMENTS, splitReview } from './review-points.js';
+import {
+  lessonsUsed,
+  lessonWords,
+  MAX_LIVE_LESSONS,
+  memorySettings,
+  pickLessons,
+  type LessonAnswer,
+  type LessonWords,
+} from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
@@ -639,6 +650,7 @@ export function createApp(deps: Deps) {
         ai: ai && { quality: ai.quality },
         slack: (await store.getSlack(user.id, p.id)) !== null,
         aiInstructions: await store.getAiInstructions(user.id, p.id),
+        reviewMemory: { lessons: await store.listLessons(user.id, p.id), settings: await store.memorySettings(p.id) },
         keys: {
           read: (await store.hasKey(user.id, p.id, 'read')) === true,
           deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
@@ -821,6 +833,63 @@ export function createApp(deps: Deps) {
       if ([...text.trim()].length > MAX_INSTRUCTIONS_CHARS) throw new HttpError(400, `instructions can be at most ${MAX_INSTRUCTIONS_CHARS} characters`);
       await store.setAiInstructions(s.uid, projectId, text.trim());
       return json({ instructions: text.trim() });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  /**
+   * The memory of the project's AI reviews: GET all of it, POST a lesson, PUT the settings, and PUT, DELETE
+   * or POST an answer to one lesson.
+   */
+  async function memoryProject(s: Session, projectId: string, id: string | undefined, action: string | undefined, request: Request): Promise<Response> {
+    const method = request.method;
+    const by = s.name ?? s.email;
+    const words = (input: Record<string, unknown>): LessonWords => {
+      const read = lessonWords(input);
+      if ('error' in read) throw new HttpError(400, read.error);
+      return read;
+    };
+    const full = () => new HttpError(409, `The memory holds up to ${MAX_LIVE_LESSONS} lessons. Delete one first.`);
+    if (!id) {
+      if (method === 'GET') {
+        return json({ lessons: await store.listLessons(s.uid, projectId), settings: await store.memorySettings(projectId) });
+      }
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const lesson = await store.addLesson(s.uid, projectId, words(await body(request)), by);
+      if (lesson === 'full') throw full();
+      if (!lesson) throw new HttpError(404, 'No such project');
+      return json({ lesson }, 201);
+    }
+    if (id === 'settings' && !action) {
+      if (method !== 'PUT') throw new HttpError(405, 'Method not allowed');
+      const settings = memorySettings(await body(request));
+      if ('error' in settings) throw new HttpError(400, settings.error);
+      if (!(await store.setMemorySettings(s.uid, projectId, settings))) throw new HttpError(404, 'No such project');
+      return json({ settings });
+    }
+    if (!UUID.test(id)) throw new HttpError(404, 'No such lesson');
+    if (action === 'answer') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const input = await body(request);
+      const { answer } = input;
+      if (answer !== 'yes' && answer !== 'no' && answer !== 'auto' && answer !== 'amend') {
+        throw new HttpError(400, 'answer must be yes, no, auto or amend');
+      }
+      const given: LessonAnswer = answer === 'amend' ? { answer, words: words(input) } : { answer };
+      const lesson = await store.answerLesson(s.uid, projectId, id, given, by);
+      if (lesson === 'full') throw full();
+      if (!lesson) throw new HttpError(404, 'No lesson is waiting for this answer');
+      return json({ lesson });
+    }
+    if (action) throw new HttpError(404, 'Not found');
+    if (method === 'PUT') {
+      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), by);
+      if (!lesson) throw new HttpError(404, 'No such lesson in force');
+      return json({ lesson });
+    }
+    if (method === 'DELETE') {
+      if (!(await store.deleteLesson(s.uid, projectId, id))) throw new HttpError(404, 'No such lesson');
+      return new Response(null, { status: 204 });
     }
     throw new HttpError(405, 'Method not allowed');
   }
@@ -1333,10 +1402,15 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
-  /** Adds the project's saved review instructions to a link, when it has any. */
-  async function withInstructions(link: AiLink, projectId: string): Promise<AiLink> {
+  /** Adds the project's saved review instructions and its memory to a link. */
+  async function withProject(link: AiLink, projectId: string): Promise<AiLink> {
     const instructions = await store.aiInstructionsForProject(projectId);
-    return instructions ? { ...link, instructions } : link;
+    const lessons = await store.liveLessons(projectId).catch((error: unknown) => {
+      // A review without its memory is better than none.
+      logFailure('ai_review_memory', error);
+      return [];
+    });
+    return { ...link, ...(instructions ? { instructions } : {}), lessons };
   }
 
   /**
@@ -1350,9 +1424,9 @@ export function createApp(deps: Deps) {
       if (!stored) continue;
       if (stored.sealedKey) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
-        if (apiKey) return withInstructions({ quality: stored.quality, apiKey }, id);
+        if (apiKey) return withProject({ quality: stored.quality, apiKey }, id);
       } else if (config.aiCredits) {
-        free ??= await withInstructions({ quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } }, id);
+        free ??= await withProject({ quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } }, id);
       }
     }
     return free;
@@ -1378,7 +1452,7 @@ export function createApp(deps: Deps) {
     if (timeLeft() < MIN_CALL_MS) return { unavailable: true };
     const timed = (on: FreeModel): AiLink => ({
       quality: 'fast',
-      free: { ownerId, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
+      free: { ownerId, backup: on === backup, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
     });
     const monthly = (await limitsOf(ownerId)).aiCreditsPerMonth;
     const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, monthly, day, neurons, cap);
@@ -1443,8 +1517,12 @@ export function createApp(deps: Deps) {
     const app = github();
     const number = Number(pull.number);
     const [diff, files] = await Promise.all([app.pullDiff(installationId, repo, number), repoGuide(installationId, repo)]);
-    const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
-    const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions }, files);
+    const post = async (text: string) => {
+      await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
+    };
+    const change = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions };
+    const lessons = pickLessons(link.lessons ?? [], { title: change.title, diff, public: pull.base?.repo?.private !== true });
+    const input = withGuide(link, withLessons(link, change, lessons), files);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
@@ -1452,7 +1530,25 @@ export function createApp(deps: Deps) {
       (model) => reviewUnits(model, input),
       (on, spent) => reviewPullRequest(on, input, doFetch, spent),
     );
-    if ('result' in call) return post(reviewComment(call.result, link, input.guide));
+    if ('result' in call) {
+      const { result } = call;
+      const used = result.kind === 'review' ? lessonsUsed(result.text, input.lessons ?? []) : '';
+      if (result.kind === 'review') {
+        if (splitReview(result.text, diff).comments.length) {
+          // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
+          const earlier = await app.earlierComments(installationId, repo, number).catch((error: unknown) => {
+            logFailure('ai_review_earlier', error);
+            return null;
+          });
+          if (earlier) {
+            const { body, comments } = splitReview(result.text, diff, { limit: link.free ? MAX_FREE_LINE_COMMENTS : MAX_LINE_COMMENTS, earlier });
+            const text = reviewComment({ ...result, text: body + used }, link, input.guide);
+            if (await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text, comments)) return;
+          }
+        }
+      }
+      return post(reviewComment(result.kind === 'review' ? { ...result, text: result.text + used } : result, link, input.guide));
+    }
     if ('slow' in call) return post(TOO_SLOW);
     if (!CREDIT_NOTE_ACTIONS.has(action)) return;
     if ('unavailable' in call) return post(UNAVAILABLE);
@@ -1944,6 +2040,7 @@ export function createApp(deps: Deps) {
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
     if (sub === 'ai-instructions' && !moduleName) return aiInstructionsProject(s, p.id, request);
+    if (sub === 'memory' && !extra) return memoryProject(s, p.id, moduleName, action, request);
     if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);

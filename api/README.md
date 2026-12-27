@@ -159,9 +159,30 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
 - Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, stops its keys, deletes them, and then deletes the rows, so a delete that fails part way can be asked for again. Without the bucket the update routes answer 503.
 
+## The memory of AI reviews
+
+Short lessons that a team taught, private to one project. Every review reads up to 10 that fit the change: first those about a changed file or folder, then those that share words with the change. They come after the instructions and the repository's own files, and those win when they disagree.
+
+- A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
+- What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project.
+- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, deleted ones at once.
+- A review names the lessons it used, in full and with a link to the comment that taught them. A lesson taught while the repository was private is never sent with a review of a public one. Lessons go to the backup AI provider only when all of them were taught in public.
+- A project holds up to 200 lessons in force and 100 waiting.
+
+Nothing teaches the memory from comments yet: `teachLesson` in the store has no caller, and the setting for who can teach has no effect until it does.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/projects/:id/memory` | `{ lessons, settings }`, newest first, with history |
+| `POST /api/projects/:id/memory` `{ text, kind, path? }` | Adds a lesson, in force at once |
+| `PUT /api/projects/:id/memory/:lesson` `{ text, kind, path? }` | Puts new words in force in its place |
+| `DELETE /api/projects/:id/memory/:lesson` | Deletes it at once |
+| `POST /api/projects/:id/memory/:lesson/answer` `{ answer }` | `yes`, `no`, `auto`, or `amend` with the new words |
+| `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin` or `named`, and `auto` holds the kinds that need no answer |
+
 ## AI review on your own key
 
-With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
+With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review reports bugs, security problems, data loss, broken backwards compatibility, missing tests and anything that makes a rollback unsafe. It skips style, and starts with "Looks good" or "Needs changes".
@@ -255,6 +276,8 @@ select created_at, app, client, page, message from issue_reports order by create
 `migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
 
 `migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
+
+`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). Both go with their project. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
 ## Issue reports
 
@@ -392,6 +415,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0018_issue_report_forwarding.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0021_review_memory.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.
