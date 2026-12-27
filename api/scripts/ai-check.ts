@@ -275,6 +275,7 @@ const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_]*(?:\w+:[*_`\s]*)?[\w./-]+\
 function points(text: string): string[] {
   const found: string[] = [];
   let listIndent: number | undefined;
+  let fileIndent: number | undefined;
   for (const line of text.split(/\r?\n/).slice(1)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -285,10 +286,13 @@ function points(text: string): string[] {
       if (found.length === 0 || heading || listIndent === undefined || indent <= listIndent) {
         found.push(trimmed);
         listIndent = heading ? undefined : indent;
+        fileIndent = undefined;
       } else found[found.length - 1] += ` ${trimmed}`;
-    } else if (OPENS_WITH_FILE.test(line) || found.length === 0) {
+    } else if (found.length === 0 || (OPENS_WITH_FILE.test(trimmed) && indent <= (fileIndent ?? listIndent ?? indent))) {
+      // A file-led line is a sibling of the point above at the same or a lower indent, and detail when deeper.
       found.push(trimmed);
       listIndent = undefined;
+      fileIndent = indent;
     } else found[found.length - 1] += ` ${trimmed}`;
   }
   return found;
@@ -296,11 +300,23 @@ function points(text: string): string[] {
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** True when the point is about the buggy function: by its file and line, or by its name when no test file is given as the place. */
+const SOURCE_FILE = /[\w./-]+\.(?:ts|tsx|js|sql)\b/;
+const TEST_FILE = /\.test\.\w+$|(?:^|\/)(?:tests?|__tests__)\//;
+
+/**
+ * True when the point is about the buggy function: by its file and line, or by its name when no test file is given as the place.
+ * The place is the first file the point names: a point that opens on a test file is about that test, even when it mentions the
+ * source file, and the line number counts only when it sits right beside the source file's own name.
+ */
 function atPlace(point: string, { fn, file, lines }: ReviewFinding): boolean {
-  if (new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`).test(point)) {
+  const first = SOURCE_FILE.exec(point)?.[0];
+  if (first && TEST_FILE.test(first)) return false;
+  const named = new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`).exec(point);
+  if (named) {
     if (!lines) return true;
-    const line = Number(/(?:\.ts\W{0,3}:\s*|\blines?\s+|\bL|\.ts\W{0,3}\()(\d+)/i.exec(point)?.[1]);
+    const after = /^\W{0,3}(?::\s*|\(|,?\s*lines?\s+|\s*L)(\d+)/i.exec(point.slice(named.index + named[0].length))?.[1];
+    const before = /\blines?\s+(\d+)\W+(?:in|of)\s+\S*$/i.exec(point.slice(0, named.index))?.[1];
+    const line = Number(after ?? before);
     if (line >= lines[0] && line <= lines[1]) return true;
   } else if (/\.test\.ts\b/.test(point)) return false;
   return new RegExp(`(?<![\\w./-])${escapeRegExp(fn)}(?![\\w./-])`).test(point);

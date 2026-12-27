@@ -1077,6 +1077,9 @@ describe('free AI credits', () => {
       '  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
       '- test/average.test.ts:5 average([]) has no test for the empty list',
       '- divides by zero on an empty list',
+      '- test/average.test.ts:5 add an empty list test for src/average.ts.',
+      '- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4.',
+      '  src/average.ts:5 the division needs a guard\n  test/average.test.ts:5 add a test for the empty list',
     ]) assert.ok(!namesFinding(`Needs changes\n${review}`, average), review);
 
     const [offset, ratio] = [finding('two bugs', 0), finding('two bugs', 1)];
@@ -1084,6 +1087,9 @@ describe('free AI credits', () => {
     assert.ok(namesFinding(both, offset) && namesFinding(both, ratio));
     const wrong = 'Needs changes\n- src/reports.ts:4 slicePage divides by zero because it uses page * pageSize';
     assert.ok(namesFinding(wrong, offset) && !namesFinding(wrong, ratio));
+    // A test-only suggestion that mentions the source file, or borrows its line number, earns no credit.
+    assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4 on an empty list', ratio));
+    assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts on an empty list', ratio));
     // The guide's own file is named in the text of the point and does not start a new one.
     assert.ok(namesFinding('Needs changes\n\n**src/voucher.ts:2** Time.\n\nThe guide says to use `clock.now()` from `src/clock.ts`.', finding('repository guide')));
   });
