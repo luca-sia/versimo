@@ -54,25 +54,32 @@ interface Fake {
   guide: Record<string, string>;
 }
 
-const stalled = new Set<ReturnType<typeof setInterval>>();
+const stalled = new Set<(reason: unknown) => void>();
 
 const stall = (init?: RequestInit) =>
   new Promise<Response>((_, reject) => {
     // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
     const open = setInterval(() => {}, 1000);
-    stalled.add(open);
-    const signal = init?.signal;
-    if (!signal) return;
-    signal.addEventListener('abort', () => {
+    const stop = (reason: unknown) => {
       clearInterval(open);
-      stalled.delete(open);
-      reject(signal.reason);
-    });
+      stalled.delete(stop);
+      reject(reason);
+    };
+    stalled.add(stop);
+    const signal = init?.signal;
+    if (!signal) {
+      stop(new Error('A stalled request needs an abort signal.'));
+      return;
+    }
+    if (signal.aborted) {
+      stop(signal.reason);
+      return;
+    }
+    signal.addEventListener('abort', () => stop(signal.reason), { once: true });
   });
 
 function stopStalls() {
-  for (const open of stalled) clearInterval(open);
-  stalled.clear();
+  for (const stop of [...stalled]) stop(new Error('A stalled request outlived its test.'));
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -418,7 +425,9 @@ describe('the repository guide in a review', () => {
         const { prompt, comment } = await reviewed({ 'AGENTS.md': bad, 'CLAUDE.md': 'Two.' });
         assert.match(prompt, /^Repository:/);
         assert.match(comment, /^Needs changes/);
-        assert.match(String(errors.mock.calls.at(-1)!.arguments[0]), /ai_review_guide/);
+        const logged = String(errors.mock.calls.at(-1)!.arguments[0]);
+        assert.match(logged, /ai_review_guide/);
+        if (bad === 'hang') assert.match(logged, /TimeoutError/);
       }
     } finally {
       errors.mock.restore();
