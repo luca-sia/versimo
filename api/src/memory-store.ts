@@ -122,7 +122,15 @@ export class MemoryStore implements Store {
     return [...this.projects.values()].filter((p) => p.ownerId === ownerId).map(strip);
   }
 
-  async createProject(ownerId: string, name: string): Promise<Project> {
+  async createProject(ownerId: string, name: string): Promise<Project>;
+  async createProject(ownerId: string, name: string, limit: number): Promise<Project | null>;
+  async createProject(ownerId: string, name: string, limit?: number): Promise<Project | null> {
+    // No await between this count and the insert, so parallel calls run one after another, as the locked Postgres transaction does.
+    if (limit !== undefined) {
+      let count = 0;
+      for (const p of this.projects.values()) if (p.ownerId === ownerId) count += 1;
+      if (count >= limit) return null;
+    }
     const now = new Date().toISOString();
     const row: ProjectRow = { id: this.id(), ownerId, name, createdAt: now, updatedAt: now };
     this.projects.set(row.id, row);

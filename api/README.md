@@ -150,7 +150,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - A rollback or promote only switches the record. The update date is the newer of the bundle date and the history row that last moved a channel to that version, so apps on the newer bundle go back on their next check with nothing uploaded. A rollout step or a draft of next leaves the update of users on current as it was.
 - Manifests carry a strong ETag, so a check that finds nothing new is a 304. Assets are immutable and served from the edge cache, always as `application/octet-stream` with `nosniff` and a `sandbox` content security policy, since they share the versimo.dev origin. The manifest carries each asset's real type.
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
-- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, deletes them. Without the bucket the update routes answer 503.
+- Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, stops its keys, deletes them, and then deletes the rows, so a delete that fails part way can be asked for again. Without the bucket the update routes answer 503.
 
 ## AI review on your own key
 
@@ -408,4 +408,4 @@ Done when you sign in on versimo.dev/app, add a project and it is still there af
 
 ## Plan limits
 
-Off unless the Worker var `PLAN_LIMITS` is exactly `on`. When on, every person is held to the free plan (`api/src/plan-limits.ts`): one project, and 100 free AI credits a month on the slow basic model, after which they add their own AI key. The project check is not atomic, so two creates at the same moment can both pass. Plans are not stored per person yet, so there is no paid tier here.
+Off unless the Worker var `PLAN_LIMITS` is exactly `on`. When on, every person is held to the free plan (`api/src/plan-limits.ts`): one project, and 100 free AI credits a month on the slow basic model, after which they add their own AI key. The project count is checked in the same step as the insert, so parallel creates cannot pass the limit. Plans are not stored per person yet, so there is no paid tier here.
