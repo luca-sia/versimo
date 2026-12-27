@@ -1255,6 +1255,15 @@ describe('free AI credits', () => {
     assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4 on an empty list', ratio));
     assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts on an empty list', ratio));
     // The guide's own file is named in the text of the point and does not start a new one.
+    const oneLine = 'Needs changes\n- src/reports.ts:4 has an off-by-one offset. src/reports.ts:14 divides by zero on an empty list.';
+    assert.ok(namesFinding(oneLine, offset) && namesFinding(oneLine, ratio));
+    // Deeper bullets are detail of the file line above them. Bullets at its indent are not.
+    assert.ok(namesFinding('Needs changes\nsrc/average.ts:5\n  - An empty list returns NaN.', average));
+    assert.ok(!namesFinding('Needs changes\nsrc/average.ts:5\n- An empty list returns NaN.', average));
+    // A linked file starts a point too.
+    const [source, tests] = ['[src/average.ts:5](https://x) needs a guard', '[test/average.test.ts:5](https://x) has no empty list case'];
+    for (const review of [`${source}\n${tests}`, `${tests}\n${source}`]) assert.ok(!namesFinding(`Needs changes\n${review}`, average), review);
+    assert.ok(namesFinding('Needs changes\n[test/average.test.ts:5](https://x) needs a case\n[src/average.ts:5](https://x) returns NaN', average));
     assert.ok(namesFinding('Needs changes\n\n**src/voucher.ts:2** Time.\n\nThe guide says to use `clock.now()` from `src/clock.ts`.', finding('repository guide')));
   });
 

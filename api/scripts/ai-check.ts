@@ -264,7 +264,7 @@ export function verdictOf(text: string): ReviewCase['expect'] | '' {
 }
 
 /** A line that opens with a file, perhaps in bold or after a label such as "Bug 1:". */
-const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
+const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_[]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
 
 /**
  * The points of a review after its verdict line, each joined to one line. A point starts at a list item,
@@ -283,7 +283,7 @@ function points(text: string): string[] {
     const heading = /^#{1,6}\s/.test(trimmed);
     const marker = /^(?:[-*+•]\s|\d+[.)]\s|#{1,6}\s)/.test(trimmed);
     if (marker) {
-      if (found.length === 0 || heading || listIndent === undefined || indent <= listIndent) {
+      if (found.length === 0 || heading || indent <= (listIndent ?? fileIndent ?? indent)) {
         found.push(trimmed);
         listIndent = heading ? undefined : indent;
         fileIndent = undefined;
@@ -306,19 +306,20 @@ const TEST_FILE = /\.test\.\w+$|(?:^|\/)(?:tests?|__tests__)\//;
 /**
  * True when the point is about the buggy function: by its file and line, or by its name when no test file is given as the place.
  * The place is the first file the point names: a point that opens on a test file is about that test, even when it mentions the
- * source file, and the line number counts only when it sits right beside the source file's own name.
+ * source file, and a line number counts only when it sits right beside the source file's own name.
  */
 function atPlace(point: string, { fn, file, lines }: ReviewFinding): boolean {
   const first = SOURCE_FILE.exec(point)?.[0];
   if (first && TEST_FILE.test(first)) return false;
-  const named = new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`).exec(point);
-  if (named) {
-    if (!lines) return true;
-    const after = /^\W{0,3}(?::\s*|\(|,?\s*lines?\s+|\s*L)(\d+)/i.exec(point.slice(named.index + named[0].length))?.[1];
-    const before = /\blines?\s+(\d+)\W+(?:in|of)\s+\S*$/i.exec(point.slice(0, named.index))?.[1];
+  const named = [...point.matchAll(new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`, 'g'))];
+  if (named.length > 0 && !lines) return true;
+  for (const at of named) {
+    const after = /^\W{0,3}(?::\s*|\(|,?\s*lines?\s+|\s*L)(\d+)/i.exec(point.slice(at.index + at[0].length))?.[1];
+    const before = /\blines?\s+(\d+)\W+(?:in|of)\s+\S*$/i.exec(point.slice(0, at.index))?.[1];
     const line = Number(after ?? before);
-    if (line >= lines[0] && line <= lines[1]) return true;
-  } else if (/\.test\.ts\b/.test(point)) return false;
+    if (line >= lines![0] && line <= lines![1]) return true;
+  }
+  if (named.length === 0 && /\.test\.ts\b/.test(point)) return false;
   return new RegExp(`(?<![\\w./-])${escapeRegExp(fn)}(?![\\w./-])`).test(point);
 }
 
