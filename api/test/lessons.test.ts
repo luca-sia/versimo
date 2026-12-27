@@ -179,4 +179,14 @@ describe('the words of an answer', () => {
     assert.equal(ownWords('> only a quote'), '');
     assert.equal(ownWords('Fine <!-- never closed'), 'Fine');
   });
+
+  it('reads the longest comment GitHub allows without delay, whatever it holds', () => {
+    for (const part of ['\n', '\r\n', ' ', '\t\n', ' \n>', '```\n', '~~~\n```\n', '<!--', '> \n', '`', '\u2028']) {
+      const start = performance.now();
+      ownWords(part.repeat(65_536 / part.length));
+      ownWords(`a${part.repeat(65_536 / part.length)}a`);
+      const took = performance.now() - start;
+      assert.ok(took < 500, `${JSON.stringify(part)} took ${Math.round(took)} ms`);
+    }
+  });
 });

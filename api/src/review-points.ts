@@ -64,7 +64,7 @@ function placeFinder(paths: string[]): RegExp | null {
 
 /** The code a point quotes, first to last, leaving out code blocks and bare names such as `total`. */
 function quotes(point: string): string[] {
-  return [...point.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
+  return [...point.replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
     .map((m) => m[1]!.trim())
     .filter((code) => code.length >= 6 && !/^\w+$/.test(code));
 }

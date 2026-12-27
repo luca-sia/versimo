@@ -115,6 +115,26 @@ function memoryContract(make: () => Promise<Store>) {
       assert.equal(await store.deleteLesson(a.id, p.id, held.id), false);
     });
 
+    it('leaves one in force when the lesson it replaces was changed first', async () => {
+      const { store, a, p } = await people('changed-first');
+      const first = is(await store.addLesson(a.id, p.id, words('Old'), null, null));
+      const [one, two] = [is(await store.teachLesson(p.id, taught('One', { replaces: first.id }))), is(await store.teachLesson(p.id, taught('Two', { replaces: first.id })))];
+      const edited = is(await store.editLesson(a.id, p.id, first.id, words('Edited'), null, null));
+      // The model was still reading when the owner made the edit.
+      const late = is(await store.teachLesson(p.id, taught('Late', { replaces: first.id })));
+      assert.equal(late.replaces, edited.id);
+      for (const [held, text] of [[one, 'One'], [two, 'Two'], [late, 'Late']] as const) {
+        await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, null, null);
+        assert.deepEqual(await live(store, p.id), [text]);
+      }
+      const waiting = is(await store.teachLesson(p.id, taught('Waiting', { replaces: late.id })));
+      await store.setMemorySettings(a.id, p.id, { teach: 'push', teachers: [], auto: ['fact'] });
+      await store.teachLesson(p.id, taught('Auto', { replaces: first.id }));
+      assert.deepEqual(await live(store, p.id), ['Auto']);
+      await store.answerLesson(a.id, p.id, waiting.id, { answer: 'yes' }, null, null);
+      assert.deepEqual(await live(store, p.id), ['Waiting']);
+    });
+
     it('remembers the repository, and keeps one that was ever private that way', async () => {
       const { store, a, b, p } = await people('repo');
       const open = { id: 77, private: false };

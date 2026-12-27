@@ -92,6 +92,7 @@ export function lessonWords(input: { text?: unknown; kind?: unknown; path?: unkn
   let path: string | null = null;
   if (input.path !== undefined && input.path !== null && input.path !== '') {
     if (typeof input.path !== 'string') return { error: 'path must be a folder or file in the repository' };
+    if (input.path.length > 10 * MAX_LESSON_PATH) return { error: `path can be at most ${MAX_LESSON_PATH} characters` };
     path = input.path.trim().replace(/^\.\//, '').replace(/\/+$/, '');
     if (!path || path.length > MAX_LESSON_PATH || path.startsWith('/') || /[\p{Cc}\p{Cf}*]/u.test(path) || path.split('/').includes('..')) {
       return { error: 'path must be a folder or file in the repository, such as src/pay' };
@@ -199,7 +200,7 @@ export const teachPrompt = ({ path, comment, reply, known }: TeachInput): string
 export function taughtIn(answer: string, known: readonly Lesson[]): (LessonWords & { replaces: string | null }) | null {
   let found: any;
   try {
-    found = JSON.parse(answer.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''))?.lesson;
+    found = JSON.parse(answer.trim().replace(/^```(?:json)?|```$/g, ''))?.lesson;
   } catch {
     return null;
   }
@@ -209,12 +210,16 @@ export function taughtIn(answer: string, known: readonly Lesson[]): (LessonWords
   return { ...words, replaces: (Number.isInteger(found.replaces) && known[found.replaces - 1]?.id) || null };
 }
 
+/** The most of an answer that is read at all. GitHub allows 65,536 characters. */
+const REPLY_CHARS = 20_000;
+
 /** What the person wrote themselves: no quoted lines, code blocks, suggestions or hidden comments. */
 export const ownWords = (reply: string): string =>
   reply
+    .slice(0, REPLY_CHARS)
     .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/^\s*(```|~~~)[\s\S]*?(?:^\s*\1.*$|(?![\s\S]))/gm, '')
-    .replace(/^\s*>.*$/gm, '')
+    .replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gm, '')
+    .replace(/^[ \t]*>.*$/gm, '')
     .trim();
 
 /** Answers too short to hold a lesson, such as "Fixed, thanks", which are not worth a model call. */

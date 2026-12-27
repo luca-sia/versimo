@@ -114,10 +114,12 @@ async function countLessons(tx: postgres.TransactionSql, projectId: string, stat
 }
 
 /** Ends a live lesson that another one takes the place of. False when it is not live. */
-async function replaceLesson(tx: postgres.TransactionSql, projectId: string, id: string): Promise<boolean> {
+async function replaceLesson(tx: postgres.TransactionSql, projectId: string, id: string, by: string): Promise<boolean> {
   const rows = await tx`
     update review.lessons set status = 'replaced', ended_at = now()
     where project_id = ${projectId} and id = ${id} and status = 'live' returning id`;
+  // Held lessons that were to replace the old one now replace the new one, so a later yes leaves one in force.
+  if (rows.length > 0) await tx`update review.lessons set replaces = ${by} where project_id = ${projectId} and replaces = ${id} and status = 'held' and id <> ${by}`;
   return rows.length > 0;
 }
 
@@ -391,19 +393,27 @@ export class PgStore implements Store {
       const [seen] = await tx`select 1 from review.lessons where project_id = ${projectId} and source_id = ${source.id}`;
       if (seen) return 'seen' as const;
       const [old] = taught.replaces
-        ? await tx`select id from review.lessons where project_id = ${projectId} and id = ${taught.replaces} and status = 'live'`
+        ? // It may have been replaced while the model was reading, so this follows it to the one in force now.
+          await tx`
+            with recursive heirs as (
+              select id, status from review.lessons where project_id = ${projectId} and id = ${taught.replaces}
+              union
+              select l.id, l.status from review.lessons l join heirs h on l.replaces = h.id
+              where l.project_id = ${projectId} and l.status in ('live', 'replaced')
+            )
+            select id from heirs where status = 'live' limit 1`
         : [];
       const room = (await countLessons(tx, projectId, 'live')) - (old ? 1 : 0) < MAX_LIVE_LESSONS;
       const [on] = await tx`select 1 from review.settings where project_id = ${projectId} and auto_kinds ? ${taught.kind}`;
       const auto = room && on !== undefined;
       if (!auto && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return 'full' as const;
-      if (auto && old) await replaceLesson(tx, projectId, old.id);
       const [row] = await tx`
         insert into review.lessons
           (project_id, kind, body, path, status, replaces, source_id, source_url, taught_by, repo_id, repo_private, approved_by)
         values (${projectId}, ${taught.kind}, ${taught.text}, ${taught.path}, ${auto ? 'live' : 'held'}, ${old?.id ?? null},
           ${source.id}, ${source.url}, ${source.login}, ${taught.repo.id}, ${taught.repo.private}, ${auto ? 'auto' : null})
         returning *`;
+      if (auto && old) await replaceLesson(tx, projectId, old.id, row!.id);
       return toLesson(row!);
     });
   }
@@ -417,7 +427,7 @@ export class PgStore implements Store {
           update review.lessons set status = 'refused', ended_at = now() where project_id = ${projectId} and id = ${id} returning *`;
         return toLesson(row!);
       }
-      if (held.replaces) await replaceLesson(tx, projectId, held.replaces);
+      if (held.replaces) await replaceLesson(tx, projectId, held.replaces, id);
       // Counted after the old one made room. Nothing was changed when there was no old one to replace.
       if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
       const about = answer.answer === 'amend' ? repoAfterEdit(toLesson(held).repo, repo) : toLesson(held).repo;
@@ -437,9 +447,9 @@ export class PgStore implements Store {
 
   async editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null> {
     return this.inMemory(projectId, ownerId, async (tx) => {
-      if (!(await replaceLesson(tx, projectId, id))) return null;
-      const [old] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id}`;
-      const about = repoAfterEdit(toLesson(old!).repo, repo);
+      const [old] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id} and status = 'live'`;
+      if (!old) return null;
+      const about = repoAfterEdit(toLesson(old).repo, repo);
       // source_id stays on the old row, so the comment still counts as seen while that row is kept.
       const [row] = await tx`
         insert into review.lessons (project_id, layer, stack, kind, body, path, status, replaces, source_url, taught_by, repo_id, repo_private, approved_by)
@@ -447,6 +457,7 @@ export class PgStore implements Store {
           ${about?.id ?? null}::bigint, ${about?.private ?? null}::boolean, ${by}
         from review.lessons where project_id = ${projectId} and id = ${id}
         returning *`;
+      await replaceLesson(tx, projectId, id, row!.id);
       return toLesson(row!);
     });
   }
