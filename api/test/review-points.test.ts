@@ -102,26 +102,26 @@ describe('points on their lines', () => {
   });
 });
 
-describe('points an earlier review made', () => {
+describe('points on code an earlier review commented on', () => {
   const split = (text: string, earlier: EarlierComment[], limit?: number) => splitReview(`Needs changes\n${text}`, diff, { earlier, limit });
   const before = (over: Partial<EarlierComment>): EarlierComment => ({ path: 'src/files.ts', line: 6, code: '  store.write(to, data);', body: 'Wrong', ...over });
 
-  it('leaves out a point on the same line, also when the line has moved', () => {
+  it('keeps a point on the same line in the review, also when the line has moved', () => {
     for (const line of [6, 40, null]) {
       const { body, comments } = split('- src/files.ts:6 is not awaited\n- src/files.ts:5 is wrong', [before({ line })]);
       assert.deepEqual(comments.map((c) => c.line), [5]);
-      assert.equal(body, 'Needs changes\n\n1 point is on the line it is about. 1 point is left out, because an earlier review commented on the same code.');
+      assert.equal(body, 'Needs changes\n\n1 point is on the line it is about.\n\n- src/files.ts:6 is not awaited');
     }
   });
 
-  it('leaves out a point that quotes the same code on another line', () => {
+  it('keeps a point that quotes the same code on another line in the review', () => {
     const earlier = [before({ line: 7, code: '  await store.remove(from);', body: '`src/files.ts:7` runs before `store.write(to, data)` is done' })];
     assert.equal(split('- `src/files.ts:6`: await `store.write(to, data)`', earlier).comments.length, 0);
     // The file name itself is no quote.
     assert.equal(split('- `src/files.ts:5` is wrong', earlier).comments.length, 1);
   });
 
-  it('keeps a point when the code on the line has changed, or it is in another file', () => {
+  it('comments on the line when its code has changed, or it is in another file', () => {
     assert.equal(split('- src/files.ts:6 is wrong', [before({ code: '  store.write(to);' })]).comments.length, 1);
     assert.equal(split('- src/files.ts:6 is wrong', [before({ path: 'src/reports.ts' })]).comments.length, 1);
   });

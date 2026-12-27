@@ -93,15 +93,16 @@ function unlist(rows: string[]): string {
 }
 
 /**
- * True when an earlier review already commented on this line, or quoted the same code in this file. The
- * words differ from one review to the next, so they are not compared. Text that stands on several lines,
- * such as a closing bracket, only counts on the same line.
+ * True when an earlier review already commented on this line, or quoted the same code in this file. It may
+ * still be a new problem, and the words differ from one review to the next, so nothing here can tell. Text
+ * that stands on several lines, such as a closing bracket, only counts on the same line.
  */
-function repeats(point: LineComment, lines: Map<number, string>, paths: ReadonlySet<string>, earlier: readonly EarlierComment[]): boolean {
+function commentedOn(point: LineComment, files: Map<string, Map<number, string>>, earlier: readonly EarlierComment[]): boolean {
+  const lines = files.get(point.path)!;
   const code = lines.get(point.line)!.trim();
   const alone = [...lines.values()].filter((l) => l.trim() === code).length === 1;
   // A file name in backticks is not code, and most points have one.
-  const quoted = quotes(point.body).filter((q) => ![...paths].some((p) => q.startsWith(p)));
+  const quoted = quotes(point.body).filter((q) => ![...files.keys()].some((p) => q.startsWith(p)));
   return earlier.some(
     (e) =>
       e.path === point.path &&
@@ -109,7 +110,10 @@ function repeats(point: LineComment, lines: Map<number, string>, paths: Readonly
   );
 }
 
-/** `limit` is for the whole pull request, so the comments that earlier reviews left count towards it. */
+/**
+ * `limit` is for the whole pull request, so the comments that earlier reviews left count towards it. A point
+ * on code they commented on stays in the review itself: that never piles up on the line, and never hides a new problem.
+ */
 export function splitReview(
   text: string,
   diff: string,
@@ -148,27 +152,16 @@ export function splitReview(
   const comments: LineComment[] = [];
   const kept: string[] = [];
   const room = limit - earlier.length;
-  let repeated = 0;
   for (const { point, rows } of blocks) {
     const found = point ? place.exec(rows.join('\n')) : null;
     const path = found && [...files.keys()].find((p) => p.toLowerCase() === found[1]!.toLowerCase());
     const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
     const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
-    if (comment && repeats(comment, files.get(comment.path)!, new Set(files.keys()), earlier)) repeated++;
-    else if (comment && comments.length < room) comments.push(comment);
+    if (comment && comments.length < room && !commentedOn(comment, files, earlier)) comments.push(comment);
     else kept.push(rows.join('\n').trimEnd());
   }
-  if (comments.length === 0 && repeated === 0) return whole;
-  const count = [
-    comments.length === 1 ? '1 point is on the line it is about.' : comments.length ? `${comments.length} points are on the lines they are about.` : '',
-    repeated === 1
-      ? '1 point is left out, because an earlier review commented on the same code.'
-      : repeated
-        ? `${repeated} points are left out, because earlier reviews commented on the same code.`
-        : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  if (comments.length === 0) return whole;
+  const count = comments.length === 1 ? '1 point is on the line it is about.' : `${comments.length} points are on the lines they are about.`;
   const [verdict = '', ...others] = kept.join('\n').split('\n');
   return { body: [verdict, count, others.join('\n').trim()].filter(Boolean).join('\n\n'), comments };
 }

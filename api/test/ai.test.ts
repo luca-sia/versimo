@@ -374,7 +374,7 @@ describe('AI review on pull requests', () => {
     }
   });
 
-  it('does not make a point again that its own earlier review made on the line', async () => {
+  it('keeps a point in the review when its own earlier review commented on the line', async () => {
     const diff = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n';
     const mine = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: null, diff_hunk: '@@ -0,0 +1 @@\n+const a = 1;', body: 'No test' };
     const run = async (comments: Fake['comments']) => {
@@ -386,7 +386,7 @@ describe('AI review on pull requests', () => {
     };
     const again = await run([mine]);
     assert.equal(again.comments, undefined);
-    assert.match(again.body, /^Needs changes\n\n1 point is left out, because an earlier review commented on the same code\./);
+    assert.match(again.body, /^Needs changes\n- x\.ts:1 add a test/);
     // A person's comment, a reply and a person who took the name do not count.
     const others = [{ ...mine, user: { login: 'dana', type: 'User' } }, { ...mine, in_reply_to_id: 1 }, { ...mine, user: { login: 'versimo[bot]', type: 'User' } }];
     assert.equal((await run(others)).comments.length, 1);
