@@ -42,6 +42,9 @@ async function published(opts: Parameters<typeof updatesApp>[0] = {}) {
   return { ...u, launch, image, bundle, published: (await res.json()).bundle, manifest };
 }
 
+const assetBytes = (bucket: MemoryBucket) =>
+  [...bucket.objects].filter(([k]) => k.includes('/assets/')).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
+
 describe('update deploy routes', () => {
   it('stores assets once by hash, reports missing ones and refuses bytes that do not match', async () => {
     const { deploy, bucket } = await updatesApp();
@@ -100,7 +103,7 @@ describe('update deploy routes', () => {
     assert.equal([...bucket!.objects.keys()].filter((k) => k.includes('usage')).length, 0);
   });
 
-  it('keeps one upload when two arrive with the same upload time', async () => {
+  it('never passes the quota when two uploads carry the same time, and a retry then fits', async () => {
     const fixed = new Date('2026-12-01T00:00:00.000Z');
     let entering = 0;
     let done = 0;
@@ -131,10 +134,49 @@ describe('update deploy routes', () => {
     ]);
     assert.deepEqual(
       replies.map((r) => r.status).sort((x, y) => x - y),
-      [201, 413],
+      [413, 413],
     );
-    const stored = [...bucket.objects].filter(([k]) => k.includes('/assets/')).reduce((n, [, o]) => n + o.bytes.byteLength, 0);
-    assert.equal(stored, 10);
+    assert.equal(assetBytes(bucket), 0);
+    assert.equal((await deploy('PUT', `/assets/${hashOf(a!)}`, a)).status, 201);
+    assert.equal(assetBytes(bucket), 10);
+  });
+
+  it('refuses a late upload that shares its time with one already kept, whichever key sorts first', async () => {
+    const fixed = new Date('2026-12-01T00:00:00.000Z');
+    const files = ['aaaaaaaaaa', 'bbbbbbbbbb'].map(enc);
+    for (const [first, second] of [files, [...files].reverse()] as [Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>][]) {
+      let firstDone!: () => void;
+      const kept = new Promise<void>((r) => (firstDone = r));
+      let lists = 0;
+      let bothListed!: () => void;
+      const listed = new Promise<void>((r) => (bothListed = r));
+      class StaggeredBucket extends MemoryBucket {
+        override async list(options: { prefix: string; cursor?: string }) {
+          const page = await super.list(options);
+          lists += 1;
+          if (lists === 2) bothListed();
+          if (lists <= 2) await listed;
+          return page;
+        }
+
+        override async put(key: string, value: ArrayBuffer | string, options?: Parameters<MemoryBucket['put']>[2]) {
+          if (key.endsWith(`/${hashOf(second)}`)) await kept;
+          const res = await super.put(key, value, options);
+          this.objects.get(key)!.uploaded = fixed;
+          return res;
+        }
+      }
+      const bucket = new StaggeredBucket();
+      const { deploy } = await updatesApp({ bucket, maxProjectBytes: 10 });
+      const one = deploy('PUT', `/assets/${hashOf(first)}`, first).then((res) => {
+        firstDone();
+        return res;
+      });
+      const two = deploy('PUT', `/assets/${hashOf(second)}`, second);
+      assert.equal((await one).status, 201);
+      assert.equal((await two).status, 413);
+      assert.equal(assetBytes(bucket), 10);
+    }
   });
 
   it('does not let a second upload of the same hash delete an already stored asset', async () => {
@@ -495,43 +537,38 @@ describe('deleting project updates', () => {
     assert.equal(seenDeploy, 401);
   });
 
-  it('keeps update files intact when deleting the project row fails', async () => {
+  it('finishes on a retry when the bucket or the database fails part way', async () => {
     const u = await published();
-    const before = [...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).sort();
-    assert.ok(before.length > 0);
-    u.store.deleteProject = async () => {
-      throw new Error('db down');
-    };
+    const left = () => [...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).length;
     const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
-    const res = await u.app(
-      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
-        method: 'DELETE',
-        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
-      }),
-    );
-    assert.equal(res.status, 500);
-    assert.ok(await u.store.getProject(u.ownerId, u.project.id));
-    assert.deepEqual(
-      [...u.bucket!.objects.keys()].filter((key) => key.startsWith(`updates/${u.project.id}/`)).sort(),
-      before,
-    );
-  });
-
-  it('leaves the project row and keys gone if deleting update files fails', async () => {
-    const u = await published();
+    const remove = () =>
+      u.app(
+        new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
+          method: 'DELETE',
+          headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
+        }),
+      );
+    const realDelete = u.bucket!.delete.bind(u.bucket);
     u.bucket!.delete = async () => {
       throw new Error('r2 down');
     };
-    const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
-    const res = await u.app(
-      new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
-        method: 'DELETE',
-        headers: { cookie: `versimo_session=${token}`, origin: ORIGIN, 'content-type': 'application/json' },
-      }),
-    );
-    assert.equal(res.status, 500);
-    assert.equal(await u.store.getProject(u.ownerId, u.project.id), null);
+    assert.equal((await remove()).status, 500);
+    assert.ok(left() > 0);
+    assert.ok(await u.store.getProject(u.ownerId, u.project.id));
     assert.equal((await u.app(new Request(`${ORIGIN}/api/records/${READ_KEY}/checkout.json`))).status, 404);
     assert.equal((await u.deploy('POST', '/assets/missing', { hashes: [] })).status, 401);
+
+    u.bucket!.delete = realDelete;
+    const realRow = u.store.deleteProject.bind(u.store);
+    u.store.deleteProject = async () => {
+      throw new Error('db down');
+    };
+    assert.equal((await remove()).status, 500);
+    assert.ok(await u.store.getProject(u.ownerId, u.project.id));
+
+    u.store.deleteProject = realRow;
+    assert.equal((await remove()).status, 204);
+    assert.equal(left(), 0);
+    assert.equal(await u.store.getProject(u.ownerId, u.project.id), null);
   });
 });

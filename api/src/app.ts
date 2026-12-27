@@ -581,11 +581,7 @@ export function createApp(deps: Deps) {
           ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
         ]);
       }
-      // Revoke keys before deleting files so apps and CI stop at once. Keep the user row until files are gone so a retry can finish R2 cleanup.
-      for (const p of projects) {
-        await store.setKey(user.id, p.id, 'read', null);
-        await store.setKey(user.id, p.id, 'deploy', null);
-      }
+      for (const p of projects) await revokeKeys(user.id, p.id);
       for (const p of projects) await updates.deleteProject(p.id);
       await store.eraseUser(user.id);
       for (const [id, modules] of names) await purgeRecords(id, modules);
@@ -1054,6 +1050,15 @@ export function createApp(deps: Deps) {
     if (deps.waitUntil) deps.waitUntil(put);
     else await put;
     return answer(body, signature, 'miss');
+  }
+
+  /**
+   * Stops apps and CI before a project's files are deleted. The rows stay until the files are gone, so a delete
+   * that fails part way can be asked for again and still knows which files to remove.
+   */
+  async function revokeKeys(ownerId: string, projectId: string): Promise<void> {
+    await store.setKey(ownerId, projectId, 'read', null);
+    await store.setKey(ownerId, projectId, 'deploy', null);
   }
 
   /** Clears the edge copy of these modules, here and through the global purge hook. A failure is logged and never undoes the change. */
@@ -1801,10 +1806,10 @@ export function createApp(deps: Deps) {
           ...(await store.listModules(p.id)).map((m) => m.module),
           ...(await store.listPlanRecords(p.id)).map((plan) => `${PLAN_PREFIX}${plan}`),
         ];
-        // Delete the row first so keys stop at once and a failed database delete never leaves a live project with no files.
-        if (!(await store.deleteProject(s.uid, p.id))) throw new HttpError(404, 'No such project');
+        await revokeKeys(s.uid, p.id);
         await purgeRecords(p.id, names);
         await updates.deleteProject(p.id);
+        if (!(await store.deleteProject(s.uid, p.id))) throw new HttpError(404, 'No such project');
         tell('project_deleted');
         return new Response(null, { status: 204 });
       }

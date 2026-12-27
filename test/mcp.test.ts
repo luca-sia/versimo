@@ -180,3 +180,44 @@ test('handles malformed requests, falsy ids, older protocols, re-initialisation 
   await server.handle({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list' } });
   assert.deepEqual(labels, ['First-Client-ab12cd', 'Second-Client-ab12cd']);
 });
+
+test('tools/call refuses non-object arguments and allows missing arguments', async () => {
+  let listCalls = 0;
+  const server = createMcpServer({
+    version: '1.0.0',
+    sessionId: 'ab12cd',
+    connect: () =>
+      ({
+        client: () =>
+          ({
+            list: async () => {
+              listCalls++;
+              return [];
+            },
+          }) as never,
+        readFile: async () => '',
+      }) satisfies CommandContext,
+  });
+
+  for (const bad of [[], [1], null, 'text', '', 42, true, new Date()]) {
+    const answer = (await server.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'list', arguments: bad },
+    })) as { error?: { code: number; message: string }; result?: unknown };
+    assert.equal(answer.result, undefined, JSON.stringify(bad));
+    assert.equal(answer.error?.code, -32602, JSON.stringify(bad));
+  }
+  assert.equal(listCalls, 0);
+
+  const missing = (await server.handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'list' },
+  })) as { result?: { isError?: boolean; content: { text: string }[] } };
+  assert.equal(missing.result?.isError, undefined);
+  assert.equal(missing.result?.content[0]?.text, '[]');
+  assert.equal(listCalls, 1);
+});

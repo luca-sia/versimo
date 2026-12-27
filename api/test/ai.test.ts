@@ -13,9 +13,11 @@ import {
   reviewFits,
   reviewUnits,
   startOf,
+  SYSTEM,
   TOO_SLOW,
 } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
+import { githubApp } from '../src/github.js';
 import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
 import { check, MAX_RUN_NEURONS, restBinding, REVIEW_CASES } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
@@ -51,6 +53,18 @@ interface Fake {
   /** Guide files on the default branch. "broken" makes GitHub fail, "hang" makes it never answer. */
   guide: Record<string, string>;
 }
+
+const stall = (init?: RequestInit) =>
+  new Promise<Response>((_, reject) => {
+    // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
+    const open = setInterval(() => {}, 1000);
+    const signal = init?.signal;
+    if (!signal) return;
+    signal.addEventListener('abort', () => {
+      clearInterval(open);
+      reject(signal.reason);
+    });
+  });
 
 function fakes(over: Partial<Fake> = {}) {
   const s: Fake = {
@@ -113,16 +127,7 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname.startsWith('/repos/acme/shop/contents/') && !url.search) {
         const text = s.guide[url.pathname.slice('/repos/acme/shop/contents/'.length)];
         if (text === 'broken') return new Response('{}', { status: 502 });
-        if (text === 'hang') {
-          return new Promise<Response>((_, reject) => {
-            // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
-            const open = setInterval(() => {}, 1000);
-            init!.signal!.addEventListener('abort', () => {
-              clearInterval(open);
-              reject(init!.signal!.reason);
-            });
-          });
-        }
+        if (text === 'hang') return stall(init);
         if (text !== undefined) return new Response(text);
       }
       if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
@@ -411,6 +416,32 @@ describe('the repository guide in a review', () => {
     }
   });
 
+  it('ends the guide timeout while getting the installation token', async () => {
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (/^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)) return stall(init);
+      return new Response('{}', { status: 404 });
+    }) as typeof globalThis.fetch;
+    const app = githubApp(config.github!, fetch);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const out = await Promise.race([
+        app.defaultBranchFiles(42, 'acme/shop', ['AGENTS.md'], MAX_GUIDE_BYTES).then(
+          () => 'read',
+          (error: unknown) => error,
+        ),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('waited'), 8000);
+        }),
+      ]);
+      assert.ok(out instanceof Error, `expected the guide timeout to end the wait, got ${String(out)}`);
+      assert.equal((out as { code?: string }).code, 'SOURCE_ERROR');
+      assert.match(out.message, /timeout|abort/i);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   it('cuts a long guide at a whole line and says so', async () => {
     const line = 'Prices are whole pence.\n';
     for (const [free, max] of [[false, MAX_GUIDE_BYTES], [true, FREE_MAX_GUIDE_BYTES]] as const) {
@@ -674,15 +705,10 @@ describe('free AI credits', () => {
     assert.equal(system.role, 'system');
     assert.equal(user.role, 'user');
     for (const expected of [
-      /every changed function/i,
-      /not stop at the first bug/i,
-      /comment or name/i,
-      /empty list/i,
-      /zero/i,
-      /null/i,
-      /first and last/i,
-      /error path/i,
-      /all the bugs/i,
+      /only what matters/i,
+      /missing tests/i,
+      /rollback to last unsafe/i,
+      /skip style nits/i,
       /"Looks good" or "Needs changes"/,
     ]) {
       assert.match(system.content, expected);
@@ -955,7 +981,7 @@ describe('free AI credits', () => {
         ['repository guide', 'Needs changes', 1],
       ],
     );
-    assert.equal(MAX_RUN_NEURONS, 1220);
+    assert.equal(MAX_RUN_NEURONS, 1216);
     const urls: string[] = [];
     const bodies: any[] = [];
     const replies = [
@@ -974,7 +1000,7 @@ describe('free AI credits', () => {
     assert.equal(urls.length, 4);
     assert.match(bodies[3].messages[1].content, /=== AGENTS\.md ===[\s\S]*clock\.now/);
     for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
-    for (const body of bodies) assert.match(body.messages[0].content, /every changed function/i);
+    for (const body of bodies) assert.equal(body.messages[0].content, SYSTEM);
     assert.match(report, /\[ok\] empty list/);
     assert.match(report, /\[ok\] two bugs/);
     assert.match(report, /\[ok\] clean file/);

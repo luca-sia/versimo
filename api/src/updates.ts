@@ -273,11 +273,11 @@ const publicBundle = (b: StoredBundle) => ({
 
 const sum = (objects: ListedObject[]) => objects.reduce((n, o) => n + o.size, 0);
 
-/** Total order on upload time, with the key breaking ties so two equal timestamps cannot both count each other. */
-const notAfter = (a: ListedObject, b: ListedObject) => {
-  const diff = a.uploaded.getTime() - b.uploaded.getTime();
-  return diff < 0 || (diff === 0 && a.key <= b.key);
-};
+/**
+ * Uploads with the same time count each other. Nothing says which one was stored first, so a tie at the limit
+ * may refuse both, and a retry then fits. Picking a winner by key could let both stay and pass the limit.
+ */
+const notAfter = (a: ListedObject, b: ListedObject) => a.uploaded.getTime() <= b.uploaded.getTime();
 
 export function createUpdates(deps: UpdatesDeps = {}) {
   function bucket(): UpdatesBucket {
