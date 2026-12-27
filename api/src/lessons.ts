@@ -151,3 +151,56 @@ export function lessonsUsed(review: string, lessons: readonly Lesson[]): string 
   );
   return used.length ? `\n\nFrom this project's memory:\n${used.join('\n')}` : '';
 }
+
+export const TEACH_SYSTEM = `You keep the memory of a code reviewer. A teammate answered one of the reviewer's comments on a pull request. Decide whether the answer holds a lesson that would help reviews of other changes in this repository.
+
+A lesson is a lasting fact about the code, a convention of the team, or the reason why this kind of point is a false alarm here. These are not lessons: thanks, "fixed", a question, a plan for later, a decision about this change only, and anything about a person. When in doubt, there is no lesson.
+
+Write the lesson as one or two plain sentences, at most 300 characters, that make sense without the pull request. Say only what the teammate said, no wider. Never put in code longer than a name, or a key, password or address.
+
+Answer with only JSON: {"lesson": null} or {"lesson": {"text": "...", "kind": "false-alarm" or "convention" or "fact", "path": the folder or file it is about, or null for the whole repository, "replaces": the number of a known lesson that this one corrects or contradicts, or null}}`;
+
+/** Room for the model's thinking as well as its short answer. */
+export const TEACH_MAX_TOKENS = 1500;
+/** The most of the comment and of the answer that is sent. */
+const TEACH_CHARS = 4000;
+
+export interface TeachInput {
+  /** The file the comment is on. */
+  path: string;
+  comment: string;
+  reply: string;
+  /** Lessons in force that the new one could replace. */
+  known: readonly Lesson[];
+}
+
+export const teachPrompt = ({ path, comment, reply, known }: TeachInput): string =>
+  [
+    `File: ${path}`,
+    `The reviewer's comment:\n${comment.slice(0, TEACH_CHARS)}`,
+    `The teammate's answer:\n${reply.slice(0, TEACH_CHARS)}`,
+    `Known lessons:\n${known.map((l, i) => `${i + 1}. ${l.text}`).join('\n') || '(none)'}`,
+  ].join('\n\n');
+
+/** The lesson in a model's answer, or null when it found none or its answer cannot be used. */
+export function taughtIn(answer: string, known: readonly Lesson[]): (LessonWords & { replaces: string | null }) | null {
+  let found: any;
+  try {
+    found = JSON.parse(answer.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''))?.lesson;
+  } catch {
+    return null;
+  }
+  if (!found || typeof found !== 'object') return null;
+  const words = lessonWords(found);
+  if ('error' in words) return null;
+  return { ...words, replaces: (Number.isInteger(found.replaces) && known[found.replaces - 1]?.id) || null };
+}
+
+/** Answers too short to hold a lesson, such as "Fixed, thanks", which are not worth a model call. */
+export const tooShortToTeach = (reply: string): boolean => (reply.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;
+
+/** What Versimo answers in the thread. */
+export const taughtReply = (lesson: Lesson, where: string): string =>
+  lesson.status === 'live'
+    ? `Noted for later reviews: “${plain(lesson.text)}” You can change or delete it [in Versimo](${where}).`
+    : `Noted, and not used until the project's owner says yes [in Versimo](${where}): “${plain(lesson.text)}”`;

@@ -48,6 +48,8 @@ import {
   UNAVAILABLE,
   withGuide,
   withLessons,
+  findLesson,
+  teachUnits,
   MAX_INSTRUCTIONS_CHARS,
   type AiLink,
   type Guide,
@@ -63,6 +65,8 @@ import {
   MAX_LIVE_LESSONS,
   memorySettings,
   pickLessons,
+  taughtReply,
+  tooShortToTeach,
   type LessonAnswer,
   type LessonWords,
 } from './lessons.js';
@@ -104,7 +108,7 @@ export interface Config {
   /** Where saved issue chat reports are sent on. Without it they stay in the database. */
   issueForward?: IssueForward;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
-  aiCredits?: { model: FreeModel; dailyCap: number; backup?: FreeModel };
+  aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
 
 export interface Deps {
@@ -1403,22 +1407,22 @@ export function createApp(deps: Deps) {
   }
 
   /** Adds the project's saved review instructions and its memory to a link. */
-  async function withProject(link: AiLink, projectId: string): Promise<AiLink> {
+  async function withProject(link: AiLink, projectId: string): Promise<AiLink & { projectId: string }> {
     const instructions = await store.aiInstructionsForProject(projectId);
     const lessons = await store.liveLessons(projectId).catch((error: unknown) => {
       // A review without its memory is better than none.
       logFailure('ai_review_memory', error);
       return [];
     });
-    return { ...link, ...(instructions ? { instructions } : {}), lessons };
+    return { ...link, projectId, ...(instructions ? { instructions } : {}), lessons };
   }
 
   /**
    * The own key of the first connected project that has one, otherwise free credits for the first that
-   * asked for them. Read before answering.
+   * asked for them. Read before answering. Patch drafts can run on a free model of their own.
    */
-  async function reviewKey(projectIds: string[]): Promise<AiLink | null> {
-    let free: AiLink | null = null;
+  async function reviewKey(projectIds: string[], use: 'review' | 'patch' = 'review'): Promise<(AiLink & { projectId: string }) | null> {
+    let free: (AiLink & { projectId: string }) | null = null;
     for (const id of projectIds) {
       const stored = await store.aiForProject(id);
       if (!stored) continue;
@@ -1426,7 +1430,8 @@ export function createApp(deps: Deps) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
         if (apiKey) return withProject({ quality: stored.quality, apiKey }, id);
       } else if (config.aiCredits) {
-        free ??= await withProject({ quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } }, id);
+        const model = (use === 'patch' && config.aiCredits.patchModel) || config.aiCredits.model;
+        free ??= await withProject({ quality: 'fast', free: { ownerId: stored.ownerId, model } }, id);
       }
     }
     return free;
@@ -1492,7 +1497,7 @@ export function createApp(deps: Deps) {
     const login = pull.user?.login;
     if (typeof login !== 'string' || !login) return false;
     try {
-      return await github().canPush(installationId, repo, login);
+      return (await github().permission(installationId, repo, login)) !== 'none';
     } catch (error) {
       logFailure('ai_review_author', error);
       return false;
@@ -1555,6 +1560,40 @@ export function createApp(deps: Deps) {
     return post(call.used ? NO_CREDITS : NONE_TODAY);
   }
 
+  /** Whether this person's answers teach the project. People who cannot push never do, whatever the setting. */
+  async function mayTeach(installationId: number, repo: string, projectId: string, login: string): Promise<boolean> {
+    const { teach, teachers } = await store.memorySettings(projectId);
+    if (teach === 'named' && !teachers.includes(login.toLowerCase())) return false;
+    const permission = await github().permission(installationId, repo, login);
+    return teach === 'admin' ? permission === 'admin' : permission !== 'none';
+  }
+
+  /** Learns from an answer to one of Versimo's own review comments, and says in the thread what it noted. */
+  async function learnFrom(installationId: number, payload: any, link: AiLink & { projectId: string }): Promise<void> {
+    const started = Date.now();
+    const app = github();
+    const { comment } = payload;
+    const repo = String(payload.repository.full_name);
+    const login = String(comment.user.login);
+    const point = await app.ownComment(installationId, repo, comment.in_reply_to_id);
+    if (!point || !(await mayTeach(installationId, repo, link.projectId, login))) return;
+    const isPrivate = payload.repository.private === true;
+    const known = pickLessons(link.lessons ?? [], {
+      title: comment.body,
+      diff: `diff --git a/${point.path} b/${point.path}\n+${point.body.replace(/\n/g, ' ')}`,
+      public: !isPrivate,
+    });
+    const input = { path: point.path, comment: point.body, reply: comment.body, known };
+    const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent));
+    if (!('result' in call) || !call.result) return;
+    const lesson = await store.teachLesson(link.projectId, {
+      ...call.result,
+      source: { id: comment.id, url: String(comment.html_url), login, private: isPrivate },
+    });
+    if (!lesson || typeof lesson === 'string') return;
+    await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson, `${config.appOrigin}/app`));
+  }
+
   /**
    * What a patch draft needs, read while the database is open: the key, the repository and the
    * versions of the module's latest rollback. Null when any of them is missing.
@@ -1563,7 +1602,7 @@ export function createApp(deps: Deps) {
     if (!config.github) return null;
     const gh = await store.getGithub(uid, projectId);
     if (!gh?.repo) return null;
-    const link = await reviewKey([projectId]);
+    const link = await reviewKey([projectId], 'patch');
     if (!link) return null;
     const entry = await store.lastRollback(projectId, module);
     if (!entry?.from || !entry.to) return null;
@@ -1897,6 +1936,19 @@ export function createApp(deps: Deps) {
       if (deps.waitUntil) deps.waitUntil(work);
       else await work;
       return json({ review: 'queued' }, 202);
+    }
+    if (event === 'pull_request_review_comment' && payload.action === 'created' && installationId !== null) {
+      const { comment } = payload;
+      const repo = String(payload.repository?.full_name ?? '');
+      const answers =
+        comment?.user?.type === 'User' && typeof comment.body === 'string' && [comment.id, comment.in_reply_to_id, payload.pull_request?.number].every(Number.isSafeInteger);
+      if (!REPO.test(repo) || !answers || tooShortToTeach(comment.body)) return json({ ignored: true }, 202);
+      const link = await reviewKey(await store.projectsForRepo(installationId, repo));
+      if (!link) return json({ ignored: true }, 202);
+      const work = learnFrom(installationId, payload, link).catch((error) => logFailure('ai_review_learn', error));
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+      return json({ learning: 'queued' }, 202);
     }
     return json({ ignored: true }, 202);
   }

@@ -15,5 +15,5 @@
     "contents": "write",
     "pull_requests": "write"
   },
-  "default_events": ["create", "pull_request"]
+  "default_events": ["create", "pull_request", "pull_request_review_comment"]
 }

@@ -5,6 +5,7 @@ import { describe, it, mock } from 'node:test';
 import {
   FREE_MAX_GUIDE_BYTES,
   FREE_MAX_INPUT_BYTES,
+  FREE_SYSTEM,
   MAX_DIFF_CHARS,
   MAX_GUIDE_BYTES,
   nextPatch,
@@ -18,7 +19,7 @@ import {
 } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { githubApp } from '../src/github.js';
-import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
+import { FREE_NEURONS_PER_DAY, openRouter, PATCH_MODEL, workersAi } from '../src/free-ai.js';
 import { check, MAX_RUN_NEURONS, namesFinding, restBinding, REVIEW_CASES, verdictOf } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { PlanLimitsOf } from '../src/plan-limits.js';
@@ -47,6 +48,10 @@ interface Fake {
   git: { method: string; path: string; body: any }[];
   messages: any[];
   reviews: { path: string; body: any }[];
+  /** Who wrote the review comment that a person answers. */
+  pointBy?: string;
+  /** What Versimo wrote in the threads of review comments. */
+  replies: string[];
   /** GitHub answers 422 to a review with comments on lines. */
   refuseLines?: boolean;
   /** The comments on lines already on the pull request, or 'down' when GitHub cannot list them. */
@@ -101,6 +106,7 @@ function fakes(over: Partial<Fake> = {}) {
     git: [],
     messages: [],
     reviews: [],
+    replies: [],
     calls: [],
     access: { catalin: 'write' },
     guide: {},
@@ -194,6 +200,13 @@ function fakes(over: Partial<Fake> = {}) {
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
         return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
+      }
+      if (url.pathname === '/repos/acme/shop/pulls/comments/500') {
+        return Response.json({ user: { login: s.pointBy ?? 'versimo[bot]', type: 'Bot' }, path: 'src/pay/card.ts', body: 'src/pay/card.ts:3 has no sign-in check' });
+      }
+      if (url.pathname === '/repos/acme/shop/pulls/7/comments/500/replies' && method === 'POST') {
+        s.replies.push(JSON.parse(String(init?.body)).body);
+        return Response.json({ id: 1 }, { status: 201 });
       }
       if (url.pathname === '/repos/acme/shop/pulls/7/comments' && method === 'GET') {
         return s.comments === 'down' ? Response.json({}, { status: 502 }) : Response.json(s.comments ?? []);
@@ -311,6 +324,7 @@ describe('AI review on pull requests', () => {
     assert.equal(fake.messages.length, 1);
     const sent = fake.messages[0];
     assert.equal(sent.body.model, 'claude-sonnet-5-5');
+    assert.equal(sent.body.system, SYSTEM);
     assert.deepEqual(sent.body.output_config, { effort: 'medium' });
     assert.equal(sent.body.fallbacks, 'default');
     assert.match(sent.beta, /server-side-fallback-2026-07-01/);
@@ -833,8 +847,115 @@ function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang'
       };
     },
   };
-  return { calls, state, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
+  return { calls, state, binding, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
 }
+
+describe('learning from answers to review comments', () => {
+  const LESSON = JSON.stringify({ lesson: { text: 'The gateway checks sign-in before src/pay runs.', kind: 'false-alarm', path: 'src/pay', replaces: null } });
+  const answer = (over: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => ({
+    action: 'created',
+    installation: { id: 42 },
+    repository: { full_name: 'acme/shop', private: true },
+    pull_request: { number: 7 },
+    comment: {
+      id: 501,
+      in_reply_to_id: 500,
+      user: { login: 'catalin', type: 'User' },
+      body: 'The gateway already checks this for every payment route.',
+      html_url: 'https://github.com/acme/shop/pull/7#discussion_r501',
+      ...over,
+    },
+    ...event,
+  });
+  async function ready(over: Partial<Fake> = {}) {
+    const ctx = await setup({ reply: LESSON, ...over });
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
+    const send = async (payload: unknown) => {
+      const res = await (await ctx.hook('pull_request_review_comment', payload)).json();
+      await ctx.settle();
+      return res;
+    };
+    return { ...ctx, send, lessons: () => ctx.store.listLessons(ctx.user.id, ctx.project.id) };
+  }
+
+  it('holds the lesson, says so in the thread, and learns once from one comment', async () => {
+    const { send, lessons, fake } = await ready();
+    assert.deepEqual(await send(answer()), { learning: 'queued' });
+    const [held] = await lessons();
+    assert.equal(held!.status, 'held');
+    assert.deepEqual([held!.text, held!.kind, held!.path], ['The gateway checks sign-in before src/pay runs.', 'false-alarm', 'src/pay']);
+    assert.deepEqual(held!.source, { url: 'https://github.com/acme/shop/pull/7#discussion_r501', login: 'catalin', private: true });
+    // The cheapest model does this, whatever the quality of the reviews.
+    assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
+    assert.match(fake.messages[0].body.messages[0].content, /has no sign-in check[\s\S]*already checks this/);
+    assert.equal(fake.replies.length, 1);
+    assert.match(fake.replies[0]!, /^Noted, and not used until the project's owner says yes \[in Versimo\]\(https:\/\/versimo\.\S+\/app\): “The gateway checks/);
+    await send(answer());
+    assert.equal((await lessons()).length, 1);
+    assert.equal(fake.replies.length, 1);
+  });
+
+  it('replaces an older lesson at once when its kind is on auto', async () => {
+    const reply = JSON.stringify({ lesson: { text: 'The gateway checks sign-in, but not for refunds.', kind: 'fact', path: null, replaces: 1 } });
+    const { send, lessons, store, user, project, fake } = await ready({ reply });
+    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, null);
+    assert.ok(old && typeof old === 'object');
+    await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: ['fact'] });
+    await send(answer());
+    assert.match(fake.messages[0].body.messages[0].content, /1\. The gateway checks sign-in\./);
+    assert.deepEqual((await lessons()).map((l) => [l.status, l.replaces]), [['live', old.id], ['replaced', null]]);
+    assert.match(fake.replies[0]!, /^Noted for later reviews/);
+  });
+
+  it('learns only from people the project lets teach, and never from outsiders', async () => {
+    const access = { catalin: 'write', boss: 'admin', reader: 'read' };
+    for (const [teach, teachers, who, learns] of [
+      ['push', [], 'catalin', true],
+      ['push', [], 'reader', false],
+      ['push', [], 'stranger', false],
+      ['admin', [], 'catalin', false],
+      ['admin', [], 'boss', true],
+      ['named', ['catalin'], 'Catalin', true],
+      ['named', ['catalin'], 'boss', false],
+      ['named', ['reader'], 'reader', false],
+    ] as const) {
+      const { send, lessons, store, user, project, fake } = await ready({ access: { ...access, Catalin: 'write' } });
+      await store.setMemorySettings(user.id, project.id, { teach, teachers: [...teachers], auto: [] });
+      await send(answer({ user: { login: who, type: 'User' } }));
+      assert.equal((await lessons()).length, learns ? 1 : 0, `${teach} ${who}`);
+      assert.equal(fake.messages.length, learns ? 1 : 0);
+    }
+  });
+
+  it('asks no model about bots, short answers, edits, new threads and answers to someone else', async () => {
+    const { send, fake } = await ready();
+    for (const payload of [
+      answer({ user: { login: 'versimo[bot]', type: 'Bot' } }),
+      answer({ body: 'Fixed, thanks!' }),
+      answer({ in_reply_to_id: undefined }),
+      answer({}, { action: 'edited' }),
+      answer({}, { repository: { full_name: 'acme/blog' } }),
+    ]) {
+      assert.deepEqual(await send(payload), { ignored: true });
+    }
+    fake.pointBy = 'coderabbitai[bot]';
+    await send(answer());
+    assert.equal(fake.messages.length, 0);
+    assert.equal(fake.replies.length, 0);
+  });
+
+  it('says nothing when there is no lesson, or the model answers with something else', async () => {
+    const secret = JSON.stringify({ lesson: { text: `Use the key ghp_${'aB3'.repeat(12)}`, kind: 'fact', path: null } });
+    for (const reply of ['{"lesson": null}', 'No lesson here', '[]', '{"lesson": {"text": "x", "kind": "rule"}}', secret]) {
+      const { send, lessons, fake } = await ready({ reply });
+      await send(answer());
+      assert.equal(fake.messages.length, 1);
+      assert.deepEqual(await lessons(), []);
+      assert.deepEqual(fake.replies, []);
+    }
+  });
+});
 
 describe('free AI credits', () => {
   const month = (at: Date) => `${at.toISOString().slice(0, 7)}-01`;
@@ -909,13 +1030,14 @@ describe('free AI credits', () => {
     const { optIn, review, fake, ai, used, spent } = await ready();
     assert.deepEqual((await optIn.json()).ai, { quality: 'fast', keyHint: null, ownKey: false });
     assert.deepEqual(await review(), { review: 'queued' });
-    assert.equal(ai.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
-    assert.equal(ai.calls[0]!.input.max_completion_tokens, 8000);
+    assert.equal(ai.calls[0]!.model, '@cf/openai/gpt-oss-120b');
+    assert.equal(ai.calls[0]!.input.max_completion_tokens, 3000);
+    assert.equal(ai.calls[0]!.input.messages[0].content, FREE_SYSTEM);
     assert.equal(fake.messages.length, 0);
     assert.match(fake.reviews[0]!.body.body, /basic quality, on a free credit/);
     assert.equal(await used(), 1);
     // 10,000 input and 1,000 output tokens, rounded up.
-    assert.equal(await spent(), 92);
+    assert.equal(await spent(), 387);
   });
 
   it('sends the review instructions and the whole diff to the free model, and fits inside the daily cap', async () => {
@@ -935,15 +1057,15 @@ describe('free AI credits', () => {
     assert.equal(system.role, 'system');
     assert.equal(user.role, 'user');
     for (const expected of [
-      /only what matters/i,
-      /missing tests/i,
+      /test each problem before you report it/i,
+      /data loss/i,
       /rollback to last unsafe/i,
-      /skip style nits/i,
+      /drop style/i,
       /"Looks good" or "Needs changes"/,
     ]) {
       assert.match(system.content, expected);
     }
-    assert.ok(Buffer.byteLength(system.content) <= 1200);
+    assert.ok(Buffer.byteLength(system.content) <= 2200);
     assert.ok(user.content.includes(diff));
 
     const model = workersAi({ run: async () => ({}) });
@@ -1032,7 +1154,7 @@ describe('free AI credits', () => {
     assert.equal(ai.calls.length, 1);
     assert.equal(fake.reviews.length, 0);
     assert.equal(await used(), 0);
-    assert.ok((await spent()) >= 292);
+    assert.ok((await spent()) >= 250);
   });
 
   it('stops a slow call, keeps the credit used and says so', async () => {
@@ -1081,6 +1203,36 @@ describe('free AI credits', () => {
       assert.equal(ai.calls.length, 1);
       assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, pulls);
     }
+  });
+
+  it('drafts patches on their own free model when there is one', async () => {
+    const free = freeAi({ reply: '{}' });
+    const patch = freeAi({ reply: JSON.stringify({ summary: 'Guard', files: [{ path: 'src/billing.ts', content: 'x\n' }] }) });
+    const config = { aiCredits: { ...free.aiCredits().aiCredits, patchModel: workersAi(patch.binding, undefined, PATCH_MODEL) } };
+    const { call, project, fake, settle, review } = await ready(config, {}, free);
+    await call('POST', `/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    await call('POST', `/api/projects/${project.id}/modules/billing/rollback`, {});
+    await settle();
+    assert.equal(free.calls.length, 0);
+    assert.equal(patch.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
+    assert.equal(patch.calls[0]!.input.max_completion_tokens, 8000);
+    assert.deepEqual(patch.calls[0]!.input.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, 1);
+    await review();
+    assert.equal(patch.calls.length, 1);
+    assert.equal(free.calls[0]!.model, '@cf/openai/gpt-oss-120b');
+  });
+
+  it('reads an answer in the responses shape, without the thinking', async () => {
+    const output = [
+      { type: 'reasoning', content: [{ text: 'hm' }] },
+      { type: 'message', content: [{ text: 'Looks good' }] },
+    ];
+    const ask = (status: string, out: unknown[] = output) =>
+      workersAi({ run: async () => ({ output: out, status, usage: { input_tokens: 5, output_tokens: 2 } }) }).run({ system: 's', prompt: 'p', maxTokens: 9 });
+    assert.deepEqual(await ask('completed'), { text: 'Looks good', cutOff: false, inputTokens: 5, outputTokens: 2 });
+    assert.deepEqual(await ask('incomplete', output.slice(0, 1)), { text: '', cutOff: true, inputTokens: 5, outputTokens: 2 });
+    await assert.rejects(ask('completed', output.slice(0, 1)), /no answer/);
   });
 
   it('stops a backup call whose answer starts and then stalls', async () => {
@@ -1143,7 +1295,7 @@ describe('free AI credits', () => {
     assert.equal(sent.length, 1);
     assert.match(fake.reviews[0]!.body.body, /From the backup/);
     assert.equal(await used(), 1);
-    assert.ok((await spent()) >= 292);
+    assert.ok((await spent()) >= 250);
   });
 
   it('gives the credit back and says to try later when the backup fails too', async () => {
@@ -1168,7 +1320,7 @@ describe('free AI credits', () => {
   });
 
   it('takes no credit for an empty or unknown answer, and tries the backup', async () => {
-    for (const raw of [null, { response: 'text' }, { choices: [{ message: { content: ' ' }, finish_reason: 'stop' }] }]) {
+    for (const raw of [null, { other: 'text' }, { choices: [{ message: { content: ' ' }, finish_reason: 'stop' }] }]) {
       const alone = freeAi({ raw });
       const one = await ready(undefined, {}, alone);
       await quietly(one.review);
@@ -1225,7 +1377,7 @@ describe('free AI credits', () => {
         ['repository guide', 'Needs changes', 1],
       ],
     );
-    assert.equal(MAX_RUN_NEURONS, 1216);
+    assert.equal(MAX_RUN_NEURONS, 1186);
     const urls: string[] = [];
     const bodies: any[] = [];
     const replies = [
@@ -1243,8 +1395,8 @@ describe('free AI credits', () => {
     const report = await check(restBinding('acct', 'token', doFetch));
     assert.equal(urls.length, 4);
     assert.match(bodies[3].messages[1].content, /=== AGENTS\.md ===[\s\S]*clock\.now/);
-    for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
-    for (const body of bodies) assert.equal(body.messages[0].content, SYSTEM);
+    for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/openai/gpt-oss-120b');
+    for (const body of bodies) assert.equal(body.messages[0].content, FREE_SYSTEM);
     assert.match(report, /\[ok\] empty list/);
     assert.match(report, /\[ok\] two bugs/);
     assert.match(report, /\[ok\] clean file/);
