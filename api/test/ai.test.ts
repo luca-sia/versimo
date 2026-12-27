@@ -52,8 +52,10 @@ interface Fake {
   guide: Record<string, string>;
   /** Status to answer from Anthropic /v1/messages, or 'network' to fail the call. */
   anthropicFail?: number | 'network';
+  /** Makes the patch draft branch already exist on GitHub. */
+  branchExists?: boolean;
   /** Which GitHub call should fail with 502, or 'network' on compare. */
-  githubFail?: 'token' | 'compare' | 'file' | 'pr' | 'network';
+  githubFail?: 'token' | 'compare' | 'file' | 'pr' | 'prNetwork' | 'network';
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -149,8 +151,12 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
       if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
       if (url.pathname === '/repos/acme/shop/git/commits/base1') return Response.json({ tree: { sha: 'tree1' } });
+      if (url.pathname === '/repos/acme/shop/git/refs' && method === 'POST' && s.branchExists) {
+        return Response.json({ message: 'Reference already exists' }, { status: 422 });
+      }
       if (url.pathname.startsWith('/repos/acme/shop/git/') || (url.pathname === '/repos/acme/shop/pulls' && method === 'POST')) {
         if (s.githubFail === 'pr' && url.pathname.endsWith('/pulls')) return new Response('{}', { status: 502 });
+        if (s.githubFail === 'prNetwork' && url.pathname.endsWith('/pulls')) throw new TypeError('fetch failed');
         const body = JSON.parse(String(init?.body));
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
@@ -557,6 +563,18 @@ describe('AI patch drafts after a rollback', () => {
     assert.match(fake.messages.at(-1).body.messages[0].content, /Still NaN for gift cards/);
   });
 
+  it('answers 400 with a clear reason when the draft branch already exists', async () => {
+    const { call, project, settle, fake } = await rolledBack();
+    await settle();
+    fake.branchExists = true;
+    const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.match(body.error, /versimo\/patch-billing-v2\.5\.1/);
+    assert.match(body.error, /already exists/);
+    assert.doesNotMatch(body.error, /Could not reach GitHub/);
+  });
+
   it('refuses a hand request with no key, no repository or no rollback', async () => {
     const none = await setup();
     await none.call('POST', `/api/projects/${none.project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
@@ -596,7 +614,7 @@ describe('AI patch drafts after a rollback', () => {
   });
 
   it('answers 502 on GitHub and Anthropic outages during a hand patch draft', async () => {
-    for (const githubFail of ['token', 'compare', 'file', 'pr', 'network'] as const) {
+    for (const githubFail of ['token', 'compare', 'file', 'pr', 'prNetwork', 'network'] as const) {
       const { call, project, settle, fake } = await rolledBack();
       await settle();
       fake.githubFail = githubFail;
