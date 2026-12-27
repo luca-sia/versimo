@@ -19,7 +19,7 @@ import {
 import { createApp, type Config } from '../src/app.js';
 import { githubApp } from '../src/github.js';
 import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
-import { check, MAX_RUN_NEURONS, restBinding, REVIEW_CASES } from '../scripts/ai-check.js';
+import { check, MAX_RUN_NEURONS, namesFinding, restBinding, REVIEW_CASES, verdictOf } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { PlanLimitsOf } from '../src/plan-limits.js';
 import { sign } from '../src/session.js';
@@ -1216,6 +1216,46 @@ describe('free AI credits', () => {
 
     const refused = (async () => new Response('{}', { status: 403 })) as typeof fetch;
     await assert.rejects(check(restBinding('acct', 'token', refused)), /403/);
+  });
+
+  it('reads a verdict with formatting or a reason after it', () => {
+    for (const text of ['Looks good', '**Looks good**', 'Looks good.', '## Looks good\n\nNothing to raise.']) assert.equal(verdictOf(text), 'Looks good');
+    for (const text of ['**Needs changes** - one bug found\n- a', 'needs changes:\n- a']) assert.equal(verdictOf(text), 'Needs changes');
+    for (const text of ['', 'I think it looks good', 'Looks goodish']) assert.equal(verdictOf(text), '');
+  });
+
+  it('wants the bug and its place in the same point of a review', () => {
+    const finding = (name: string, index = 0) => REVIEW_CASES.find((c) => c.name === name)!.findings[index]!;
+    const average = finding('empty list');
+    for (const review of [
+      '- src/average.ts:5 divides by zero on an empty list',
+      '- average divides by zero on an empty list',
+      '1. **src/average.ts:4**\n   * **Input:** an empty list\n   * **Fix:** return 0',
+      '  - src/average.ts:5 divides by zero on an empty list\n  - test/average.test.ts:5 add a test',
+      '  - src/average.ts:4\n    * **Input:** an empty list',
+      '**src/average.ts, line 4**\nThe result is NaN.',
+      'Bug 1: src/average.ts, line 4\n\nThe result is NaN.',
+    ]) assert.ok(namesFinding(`Needs changes\n\n${review}`, average), review);
+    for (const review of [
+      '- src/average.ts:5 the division needs a guard\n- test/average.test.ts:5 add a test for the empty list',
+      '  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
+      '- test/average.test.ts:5 average([]) has no test for the empty list',
+      '- divides by zero on an empty list',
+      '- test/average.test.ts:5 add an empty list test for src/average.ts.',
+      '- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4.',
+      '  src/average.ts:5 the division needs a guard\n  test/average.test.ts:5 add a test for the empty list',
+    ]) assert.ok(!namesFinding(`Needs changes\n${review}`, average), review);
+
+    const [offset, ratio] = [finding('two bugs', 0), finding('two bugs', 1)];
+    const both = 'Needs changes\n- src/reports.ts:4 uses page * pageSize\n- line 14 in src/reports.ts returns NaN on an empty list';
+    assert.ok(namesFinding(both, offset) && namesFinding(both, ratio));
+    const wrong = 'Needs changes\n- src/reports.ts:4 slicePage divides by zero because it uses page * pageSize';
+    assert.ok(namesFinding(wrong, offset) && !namesFinding(wrong, ratio));
+    // A test-only suggestion that mentions the source file, or borrows its line number, earns no credit.
+    assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4 on an empty list', ratio));
+    assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts on an empty list', ratio));
+    // The guide's own file is named in the text of the point and does not start a new one.
+    assert.ok(namesFinding('Needs changes\n\n**src/voucher.ts:2** Time.\n\nThe guide says to use `clock.now()` from `src/clock.ts`.', finding('repository guide')));
   });
 
   it('prefers the saved own key and takes no credit', async () => {

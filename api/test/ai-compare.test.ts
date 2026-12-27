@@ -21,7 +21,14 @@ function fake(reply: (prompt: string, model: string) => string) {
 const byPrompt = new Map(COMPARE_CASES.map((c) => [reviewPrompt(c.input), c]));
 const ideal = (prompt: string): string => {
   const item = byPrompt.get(prompt)!;
-  return item.expect === 'Looks good' ? 'Looks good' : 'Needs changes\n- slicePage offset, doneRatio divides by zero on an empty list, clock.now(), the write is not awaited';
+  const bugs = [
+    '- src/average.ts:5 divides by zero on an empty list',
+    '- src/reports.ts:4 slicePage has the wrong offset',
+    '- src/reports.ts:14 doneRatio divides by zero on an empty list',
+    '- src/voucher.ts:3 should use clock.now()',
+    '- src/files.ts:6 the write is not awaited',
+  ];
+  return item.expect === 'Looks good' ? 'Looks good' : ['Needs changes', ...bugs].join('\n');
 };
 
 describe('comparing review prompts', () => {
@@ -41,6 +48,14 @@ describe('comparing review prompts', () => {
     assert.match(blind, /\| now \| 0 of 5 \| 0 of 4 \| 0 \|/);
     const lost = await compare(fake(() => 'I think it is fine'), ['now'], 1);
     assert.match(lost, /\| now \| 0 of 5 \| 0 of 4 \| 8 \|/);
+  });
+
+  it('does not join indented sibling points into one finding', async () => {
+    const split = fake(
+      () => 'Needs changes\n  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
+    );
+    const report = await compare(split, ['now'], 1);
+    assert.match(report, /\| now \| 0 of 5 \| 4 of 4 \| 0 \|/);
   });
 
   it('sends every variant the same change, each with its own prompt and model', async () => {

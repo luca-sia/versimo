@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 
 import { reviewPrompt, SYSTEM } from '../src/ai.js';
 import { FREE_TIMEOUT_MS, WORKERS_AI_MODEL, type WorkersAiBinding } from '../src/free-ai.js';
-import { restBinding, REVIEW_CASES, type ReviewCase } from './ai-check.js';
+import { namesFinding, restBinding, REVIEW_CASES, verdictOf, type ReviewCase } from './ai-check.js';
 
 /** With what users may spend in a day (8,000), this stays inside the 10,000 that are free. */
 export const MAX_NEURONS = 2_000;
@@ -32,7 +32,7 @@ export const COMPARE_CASES: readonly ReviewCase[] = [
     name: 'missing await',
     expect: 'Needs changes',
     // Any review of this change may say "await", so the answer has to say that it is missing.
-    findings: [{ name: 'write is not awaited', pattern: /(\bnot|n't|\bwithout|\bmissing|\bno|\badd|\bnever)\b[^.\n]{0,40}\bawait/i }],
+    findings: [{ name: 'write is not awaited', fn: 'moveFile', file: 'src/files.ts', pattern: /(\bnot|n't|\bwithout|\bmissing|\bno|\badd|\bnever)\b[^.\n]{0,40}\bawait/i }],
     input: {
       repo: 'example/shop',
       title: 'Add moveFile helper',
@@ -232,11 +232,6 @@ interface Score {
 
 const cost = (v: Variant, tokensIn: number, tokensOut: number): number => (tokensIn * v.rates[0] + tokensOut * v.rates[1]) / 1_000_000;
 
-const verdictOf = (text: string): 'Looks good' | 'Needs changes' | 'failed' => {
-  const first = text.split(/\r?\n/, 1)[0]!.replace(/[*#".]/g, '').trim();
-  return first.startsWith('Looks good') ? 'Looks good' : first.startsWith('Needs changes') ? 'Needs changes' : 'failed';
-};
-
 // A token is at least one byte, and 300 covers what the model's template adds.
 const mostFor = (v: Variant, text: string, extraTokens = 0): number => cost(v, Buffer.byteLength(text) + 300 + extraTokens, MAX_TOKENS);
 
@@ -270,7 +265,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
           const started = Date.now();
           // A call that gave no token counts stays at the most it could cost.
           let units = most(v, prompt);
-          let verdict: ReturnType<typeof verdictOf> = 'failed';
+          let verdict: ReviewCase['expect'] | 'failed' = 'failed';
           let text = '';
           let draft = '';
           score.calls++;
@@ -290,14 +285,14 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
             const answer = await ask(v.system, prompt);
             let used = cost(v, answer.tokensIn, answer.tokensOut);
             text = answer.text;
-            verdict = verdictOf(text);
+            verdict = verdictOf(text) || 'failed';
             if (v.check && verdict === 'Needs changes') {
               verdict = 'failed';
               const checked = await ask(v.check, checkPrompt(prompt, answer.text));
               used += cost(v, checked.tokensIn, checked.tokensOut);
               draft = `\n\nBefore the check:\n${text}`;
               text = checked.text;
-              verdict = verdictOf(text);
+              verdict = verdictOf(text) || 'failed';
             }
             units = used;
           } catch (error) {
@@ -308,7 +303,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
           score.neurons += units;
           score.seconds.push(seconds);
           if (verdict === 'failed') score.failed++;
-          const found = verdict === 'Needs changes' ? item.findings.filter((f) => f.pattern.test(text)).length : 0;
+          const found = verdict === 'Needs changes' ? item.findings.filter((f) => namesFinding(text, f)).length : 0;
           score.planted += item.findings.length;
           score.found += found;
           if (item.expect === 'Looks good') {
