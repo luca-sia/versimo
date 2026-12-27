@@ -229,18 +229,18 @@ describe('update deploy routes', () => {
     }
     const bucket = new RaceBucket();
     const { deploy, project } = await updatesApp({ bucket, maxProjectBytes: 15 });
-    const firstA = deploy('PUT', `/assets/${hashA}`, a).then((res) => {
-      releaseFirstADone();
-      return res;
-    });
-    const secondA = deploy('PUT', `/assets/${hashA}`, a).then((res) => {
-      releaseSecondADone();
-      return res;
-    });
-    const uploadB = deploy('PUT', `/assets/${hashB}`, b);
-    const [r1, r2, r3] = await Promise.all([firstA, secondA, uploadB]);
-    assert.equal(r1.status, 201);
-    assert.equal(r2.status, 200);
+    // Either upload of A can reach the bucket first, so the order comes from which one is answered first.
+    let answeredA = 0;
+    const uploadA = () =>
+      deploy('PUT', `/assets/${hashA}`, a).then((res) => {
+        answeredA += 1;
+        if (answeredA === 1) releaseFirstADone();
+        else releaseSecondADone();
+        return res;
+      });
+    const uploadB = () => deploy('PUT', `/assets/${hashB}`, b);
+    const [r1, r2, r3] = await Promise.all([uploadA(), uploadA(), uploadB()]);
+    assert.deepEqual([r1.status, r2.status].sort((x, y) => x - y), [200, 201]);
     assert.equal(r3.status, 413);
     assert.equal(bucket.objects.has(`updates/${project.id}/assets/${hashA}`), true);
     assert.equal(bucket.objects.has(`updates/${project.id}/assets/${hashB}`), false);
