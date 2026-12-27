@@ -81,6 +81,7 @@ describe('AI review instructions', () => {
       guide: [{ path: 'AGENTS.md', text: 'guide text', cut: false }],
     });
     assert.ok(prompt.startsWith("The team's own instructions"));
+    assert.equal(prompt.match(/come[s]? first/g)?.length, 1);
     assert.ok(prompt.indexOf('Look at money first.') < prompt.indexOf('guide text'));
     assert.ok(prompt.indexOf('guide text') < prompt.indexOf('Repository: a/b'));
   });

@@ -284,6 +284,25 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.aiForProject(p.id), null);
     });
 
+    it('keeps one AI review instructions text per project, for its owner only', async () => {
+      const store = await make();
+      const a = await store.upsertUser(identity('instructions-a'));
+      const b = await store.upsertUser(identity('instructions-b'));
+      const p = await store.createProject(a.id, 'Shop');
+      const other = await store.createProject(a.id, 'Other');
+      assert.equal(await store.getAiInstructions(a.id, p.id), null);
+      assert.equal(await store.aiInstructionsForProject(p.id), null);
+      assert.equal(await store.setAiInstructions(b.id, p.id, 'Theirs.'), false);
+      assert.equal(await store.setAiInstructions(a.id, p.id, 'Check money maths first.'), true);
+      assert.equal(await store.getAiInstructions(a.id, p.id), 'Check money maths first.');
+      assert.equal(await store.getAiInstructions(b.id, p.id), null);
+      assert.equal(await store.aiInstructionsForProject(p.id), 'Check money maths first.');
+      assert.equal(await store.aiInstructionsForProject(other.id), null);
+      assert.equal(await store.setAiInstructions(a.id, p.id, null), true);
+      assert.equal(await store.getAiInstructions(a.id, p.id), null);
+      assert.equal(await store.aiInstructionsForProject(p.id), null);
+    });
+
     it('keeps one read and one deploy key hash per project, for its owner only', async () => {
       const store = await make();
       const a = await store.upsertUser(identity('rk-a'));
@@ -878,6 +897,39 @@ describe('postgres sessionActive query count', () => {
     assert.equal(await store.sessionActive(uid), true);
     assert.equal(queries.length, 1);
     assert.deepEqual(queries[0]!.values, [uid]);
+  });
+});
+
+describe('postgres AI review instructions queries', () => {
+  it('reads and writes instructions only for the owner of the project', async () => {
+    const queries: { text: string; values: unknown[] }[] = [];
+    let rows: Record<string, unknown>[] = [];
+    const fakeSql = (async (parts: TemplateStringsArray, ...values: unknown[]) => {
+      queries.push({ text: parts.join('?'), values });
+      return rows;
+    }) as unknown as postgres.Sql;
+    const store = new PgStore(fakeSql);
+    const uid = '11111111-1111-4111-8111-111111111111';
+    const pid = '22222222-2222-4222-8222-222222222222';
+
+    rows = [{ ai_instructions: 'Check money first.' }];
+    assert.equal(await store.getAiInstructions(uid, pid), 'Check money first.');
+    assert.match(queries[0]!.text, /select ai_instructions from projects\s+where id = \? and owner_id = \? and ai_instructions is not null/);
+    assert.deepEqual(queries[0]!.values, [pid, uid]);
+
+    rows = [{ ai_instructions: 'Check money first.' }];
+    assert.equal(await store.aiInstructionsForProject(pid), 'Check money first.');
+    assert.match(queries[1]!.text, /select ai_instructions from projects where id = \? and ai_instructions is not null/);
+    assert.deepEqual(queries[1]!.values, [pid]);
+
+    rows = [{ id: pid }];
+    assert.equal(await store.setAiInstructions(uid, pid, 'Look at money first.'), true);
+    assert.match(queries[2]!.text, /update projects set ai_instructions = \?, updated_at = now\(\)\s+where id = \? and owner_id = \?\s+returning id/);
+    assert.deepEqual(queries[2]!.values, ['Look at money first.', pid, uid]);
+
+    rows = [];
+    assert.equal(await store.setAiInstructions(uid, pid, null), false);
+    assert.deepEqual(queries[3]!.values, [null, pid, uid]);
   });
 });
 

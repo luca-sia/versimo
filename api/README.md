@@ -120,7 +120,7 @@ A release script that already runs last, current and next on its own keeps Versi
 
 ## AI review instructions
 
-A project can save up to 4,000 characters of its own instructions for AI reviews (`ai-instructions` routes above). Every review of a pull request on that project sends them first, before the repository guide and the change, so they come ahead of everything else. When several projects share a repository, the instructions of the project whose key or free credits make the call are used. They are plain text, not sealed, and are part of a person's account export. Like the guide, they are background: they cannot change how the reviewer answers or tell it to leave out a finding.
+A project can save up to 4,000 characters of its own instructions for AI reviews (`ai-instructions` routes above). Every review of a pull request on that project sends them first, before the repository guide and the change, so they come ahead of everything else. On free credits the prompt can be at most 90,000 bytes. Instructions count towards that limit, so they leave less room for the guide and the change. When several projects share a repository, the instructions of the project whose key or free credits make the call are used. They are plain text, not sealed, and are part of a person's account export. Like the guide, they are background: they cannot change how the reviewer answers or tell it to leave out a finding.
 
 ## Slack alerts
 
