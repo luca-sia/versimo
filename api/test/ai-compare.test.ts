@@ -46,29 +46,29 @@ describe('comparing review prompts', () => {
     assert.ok(large!.input.diff.includes(`+      ${LARGE_BUG.wrong}`));
     assert.ok(!large!.input.diff.includes(LARGE_BUG.right));
     const ai = fake(ideal);
-    const report = await compare(ai, ['gpt-oss-120b', 'gpt-oss-120b-low'], 1);
+    const report = await compare(ai, ['now', 'now-low'], 1);
     assert.equal(ai.calls.length, 18);
     assert.doesNotMatch(report, /Stopped/);
     assert.deepEqual(ai.calls.slice(0, 2).map((c) => c.input.reasoning_effort), [undefined, 'low']);
   });
 
   it('counts bugs found and false alarms apart', async () => {
-    const good = await compare(fake(ideal), ['now'], 2);
-    assert.match(good, /\| now \| 12 of 12 \| 0 of 8 \| 0 \|/);
-    const alarmist = await compare(fake(() => 'Needs changes\n- add more tests'), ['now'], 1);
-    assert.match(alarmist, /\| now \| 0 of 6 \| 4 of 4 \| 0 \|/);
-    const blind = await compare(fake(() => '**Looks good**'), ['now'], 1);
-    assert.match(blind, /\| now \| 0 of 6 \| 0 of 4 \| 0 \|/);
-    const lost = await compare(fake(() => 'I think it is fine'), ['now'], 1);
-    assert.match(lost, /\| now \| 0 of 6 \| 0 of 4 \| 9 \|/);
+    const good = await compare(fake(ideal), ['glm'], 2);
+    assert.match(good, /\| glm \| 12 of 12 \| 0 of 8 \| 0 \|/);
+    const alarmist = await compare(fake(() => 'Needs changes\n- add more tests'), ['glm'], 1);
+    assert.match(alarmist, /\| glm \| 0 of 6 \| 4 of 4 \| 0 \|/);
+    const blind = await compare(fake(() => '**Looks good**'), ['glm'], 1);
+    assert.match(blind, /\| glm \| 0 of 6 \| 0 of 4 \| 0 \|/);
+    const lost = await compare(fake(() => 'I think it is fine'), ['glm'], 1);
+    assert.match(lost, /\| glm \| 0 of 6 \| 0 of 4 \| 9 \|/);
   });
 
   it('does not join indented sibling points into one finding', async () => {
     const split = fake(
       () => 'Needs changes\n  - src/average.ts:5 the division needs a guard\n  - test/average.test.ts:5 add a test for the empty list',
     );
-    const report = await compare(split, ['now'], 1);
-    assert.match(report, /\| now \| 0 of 6 \| 4 of 4 \| 0 \|/);
+    const report = await compare(split, ['glm'], 1);
+    assert.match(report, /\| glm \| 0 of 6 \| 4 of 4 \| 0 \|/);
   });
 
   it('sends every variant the same change, each with its own prompt and model', async () => {
@@ -96,30 +96,30 @@ describe('comparing review prompts', () => {
         return { choices: [{ message: { content: checking ? second : 'Needs changes\n- made up point' } }], usage };
       },
     });
-    const cleared = await compare(replies('Looks good'), ['now-checked'], 1);
+    const cleared = await compare(replies('Looks good'), ['glm-checked'], 1);
     assert.equal(calls.length, 18);
-    assert.equal(calls[1].messages[0].content, VARIANTS['now-checked']!.check);
+    assert.equal(calls[1].messages[0].content, VARIANTS['glm-checked']!.check);
     assert.ok(calls[1].messages[1].content.startsWith(calls[0].messages[1].content));
     assert.ok(calls[1].messages[1].content.endsWith('- made up point'));
     // 500 tokens in and 200 out cost 10.03 neurons, twice for each case.
-    assert.match(cleared, /\| now-checked \| 0 of 6 \| 0 of 4 \| 0 \| 20 \|/);
+    assert.match(cleared, /\| glm-checked \| 0 of 6 \| 0 of 4 \| 0 \| 20 \|/);
     assert.match(cleared, /Looks good\n\nBefore the check:\nNeeds changes\n- made up point/);
 
     calls.length = 0;
-    const passed = await compare(fake(() => 'Looks good'), ['now-checked'], 1);
-    assert.match(passed, /\| now-checked \| 0 of 6 \| 0 of 4 \| 0 \| 10 \|/);
-    const lost = await compare(replies('I am not sure'), ['now-checked'], 1);
-    assert.match(lost, /\| now-checked \| 0 of 6 \| 0 of 4 \| 9 \|/);
+    const passed = await compare(fake(() => 'Looks good'), ['glm-checked'], 1);
+    assert.match(passed, /\| glm-checked \| 0 of 6 \| 0 of 4 \| 0 \| 10 \|/);
+    const lost = await compare(replies('I am not sure'), ['glm-checked'], 1);
+    assert.match(lost, /\| glm-checked \| 0 of 6 \| 0 of 4 \| 9 \|/);
   });
 
   it('stops before it could pass the budget, counting a failed call at the most it could cost', async () => {
     const ai = fake(ideal);
-    const report = await compare(ai, ['now'], 5, 300);
+    const report = await compare(ai, ['glm'], 5, 300);
     assert.match(report, /Stopped in run/);
     assert.ok(ai.calls.length > 0 && ai.calls.length < 40);
     let failing = 0;
     const broken = { run: async () => { failing++; throw new Error('Cloudflare answered 500'); } };
-    const down = await compare(broken, ['now'], 5, 400);
+    const down = await compare(broken, ['glm'], 5, 400);
     assert.equal(failing, 2);
     assert.match(down, /Cloudflare answered 500/);
   });
@@ -136,6 +136,6 @@ describe('comparing review prompts', () => {
   it('refuses an unknown variant or too many runs', async () => {
     await assert.rejects(compare(fake(ideal), ['nope'], 1), /Pick from/);
     await assert.rejects(compare(fake(ideal), [], 1), /Pick from/);
-    for (const runs of [0, 6, 1.5, NaN]) await assert.rejects(compare(fake(ideal), ['now'], runs), /Runs must be/);
+    for (const runs of [0, 6, 1.5, NaN]) await assert.rejects(compare(fake(ideal), ['glm'], runs), /Runs must be/);
   });
 });

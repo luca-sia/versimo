@@ -5,6 +5,7 @@ import { describe, it, mock } from 'node:test';
 import {
   FREE_MAX_GUIDE_BYTES,
   FREE_MAX_INPUT_BYTES,
+  FREE_SYSTEM,
   MAX_DIFF_CHARS,
   MAX_GUIDE_BYTES,
   nextPatch,
@@ -18,7 +19,7 @@ import {
 } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
 import { githubApp } from '../src/github.js';
-import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
+import { FREE_NEURONS_PER_DAY, openRouter, PATCH_MODEL, workersAi } from '../src/free-ai.js';
 import { check, MAX_RUN_NEURONS, namesFinding, restBinding, REVIEW_CASES, verdictOf } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
 import type { PlanLimitsOf } from '../src/plan-limits.js';
@@ -302,6 +303,7 @@ describe('AI review on pull requests', () => {
     assert.equal(fake.messages.length, 1);
     const sent = fake.messages[0];
     assert.equal(sent.body.model, 'claude-sonnet-5-5');
+    assert.equal(sent.body.system, SYSTEM);
     assert.deepEqual(sent.body.output_config, { effort: 'medium' });
     assert.equal(sent.body.fallbacks, 'default');
     assert.match(sent.beta, /server-side-fallback-2026-07-01/);
@@ -761,7 +763,7 @@ function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang'
       };
     },
   };
-  return { calls, state, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
+  return { calls, state, binding, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
 }
 
 describe('free AI credits', () => {
@@ -837,13 +839,14 @@ describe('free AI credits', () => {
     const { optIn, review, fake, ai, used, spent } = await ready();
     assert.deepEqual((await optIn.json()).ai, { quality: 'fast', keyHint: null, ownKey: false });
     assert.deepEqual(await review(), { review: 'queued' });
-    assert.equal(ai.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
-    assert.equal(ai.calls[0]!.input.max_completion_tokens, 8000);
+    assert.equal(ai.calls[0]!.model, '@cf/openai/gpt-oss-120b');
+    assert.equal(ai.calls[0]!.input.max_completion_tokens, 3000);
+    assert.equal(ai.calls[0]!.input.messages[0].content, FREE_SYSTEM);
     assert.equal(fake.messages.length, 0);
     assert.match(fake.reviews[0]!.body.body, /basic quality, on a free credit/);
     assert.equal(await used(), 1);
     // 10,000 input and 1,000 output tokens, rounded up.
-    assert.equal(await spent(), 92);
+    assert.equal(await spent(), 387);
   });
 
   it('sends the review instructions and the whole diff to the free model, and fits inside the daily cap', async () => {
@@ -863,15 +866,15 @@ describe('free AI credits', () => {
     assert.equal(system.role, 'system');
     assert.equal(user.role, 'user');
     for (const expected of [
-      /only what matters/i,
-      /missing tests/i,
+      /test each problem before you report it/i,
+      /data loss/i,
       /rollback to last unsafe/i,
-      /skip style nits/i,
+      /drop style/i,
       /"Looks good" or "Needs changes"/,
     ]) {
       assert.match(system.content, expected);
     }
-    assert.ok(Buffer.byteLength(system.content) <= 1200);
+    assert.ok(Buffer.byteLength(system.content) <= 2200);
     assert.ok(user.content.includes(diff));
 
     const model = workersAi({ run: async () => ({}) });
@@ -960,7 +963,7 @@ describe('free AI credits', () => {
     assert.equal(ai.calls.length, 1);
     assert.equal(fake.reviews.length, 0);
     assert.equal(await used(), 0);
-    assert.ok((await spent()) >= 292);
+    assert.ok((await spent()) >= 250);
   });
 
   it('stops a slow call, keeps the credit used and says so', async () => {
@@ -1009,6 +1012,36 @@ describe('free AI credits', () => {
       assert.equal(ai.calls.length, 1);
       assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, pulls);
     }
+  });
+
+  it('drafts patches on their own free model when there is one', async () => {
+    const free = freeAi({ reply: '{}' });
+    const patch = freeAi({ reply: JSON.stringify({ summary: 'Guard', files: [{ path: 'src/billing.ts', content: 'x\n' }] }) });
+    const config = { aiCredits: { ...free.aiCredits().aiCredits, patchModel: workersAi(patch.binding, undefined, PATCH_MODEL) } };
+    const { call, project, fake, settle, review } = await ready(config, {}, free);
+    await call('POST', `/api/projects/${project.id}/modules`, { module: 'billing', last: '2.4.0', current: '2.5.0' });
+    await call('POST', `/api/projects/${project.id}/modules/billing/rollback`, {});
+    await settle();
+    assert.equal(free.calls.length, 0);
+    assert.equal(patch.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
+    assert.equal(patch.calls[0]!.input.max_completion_tokens, 8000);
+    assert.deepEqual(patch.calls[0]!.input.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, 1);
+    await review();
+    assert.equal(patch.calls.length, 1);
+    assert.equal(free.calls[0]!.model, '@cf/openai/gpt-oss-120b');
+  });
+
+  it('reads an answer in the responses shape, without the thinking', async () => {
+    const output = [
+      { type: 'reasoning', content: [{ text: 'hm' }] },
+      { type: 'message', content: [{ text: 'Looks good' }] },
+    ];
+    const ask = (status: string, out: unknown[] = output) =>
+      workersAi({ run: async () => ({ output: out, status, usage: { input_tokens: 5, output_tokens: 2 } }) }).run({ system: 's', prompt: 'p', maxTokens: 9 });
+    assert.deepEqual(await ask('completed'), { text: 'Looks good', cutOff: false, inputTokens: 5, outputTokens: 2 });
+    assert.deepEqual(await ask('incomplete', output.slice(0, 1)), { text: '', cutOff: true, inputTokens: 5, outputTokens: 2 });
+    await assert.rejects(ask('completed', output.slice(0, 1)), /no answer/);
   });
 
   it('stops a backup call whose answer starts and then stalls', async () => {
@@ -1071,7 +1104,7 @@ describe('free AI credits', () => {
     assert.equal(sent.length, 1);
     assert.match(fake.reviews[0]!.body.body, /From the backup/);
     assert.equal(await used(), 1);
-    assert.ok((await spent()) >= 292);
+    assert.ok((await spent()) >= 250);
   });
 
   it('gives the credit back and says to try later when the backup fails too', async () => {
@@ -1096,7 +1129,7 @@ describe('free AI credits', () => {
   });
 
   it('takes no credit for an empty or unknown answer, and tries the backup', async () => {
-    for (const raw of [null, { response: 'text' }, { choices: [{ message: { content: ' ' }, finish_reason: 'stop' }] }]) {
+    for (const raw of [null, { other: 'text' }, { choices: [{ message: { content: ' ' }, finish_reason: 'stop' }] }]) {
       const alone = freeAi({ raw });
       const one = await ready(undefined, {}, alone);
       await quietly(one.review);
@@ -1153,7 +1186,7 @@ describe('free AI credits', () => {
         ['repository guide', 'Needs changes', 1],
       ],
     );
-    assert.equal(MAX_RUN_NEURONS, 1216);
+    assert.equal(MAX_RUN_NEURONS, 1186);
     const urls: string[] = [];
     const bodies: any[] = [];
     const replies = [
@@ -1171,8 +1204,8 @@ describe('free AI credits', () => {
     const report = await check(restBinding('acct', 'token', doFetch));
     assert.equal(urls.length, 4);
     assert.match(bodies[3].messages[1].content, /=== AGENTS\.md ===[\s\S]*clock\.now/);
-    for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
-    for (const body of bodies) assert.equal(body.messages[0].content, SYSTEM);
+    for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/openai/gpt-oss-120b');
+    for (const body of bodies) assert.equal(body.messages[0].content, FREE_SYSTEM);
     assert.match(report, /\[ok\] empty list/);
     assert.match(report, /\[ok\] two bugs/);
     assert.match(report, /\[ok\] clean file/);
