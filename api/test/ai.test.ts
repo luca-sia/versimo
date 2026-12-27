@@ -49,6 +49,8 @@ interface Fake {
   reviews: { path: string; body: any }[];
   /** GitHub answers 422 to a review with comments on lines. */
   refuseLines?: boolean;
+  /** The comments on lines already on the pull request, or 'down' when GitHub cannot list them. */
+  comments?: object[] | 'down';
   calls: string[];
   /** What each person may do in acme/shop. Anyone else can read, as in a public repo. */
   access: Record<string, string>;
@@ -192,6 +194,9 @@ function fakes(over: Partial<Fake> = {}) {
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
         return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
+      }
+      if (url.pathname === '/repos/acme/shop/pulls/7/comments' && method === 'GET') {
+        return s.comments === 'down' ? Response.json({}, { status: 502 }) : Response.json(s.comments ?? []);
       }
       if (url.pathname === '/repos/acme/shop/pulls/7/reviews' && method === 'POST') {
         const body = JSON.parse(String(init?.body));
@@ -367,6 +372,28 @@ describe('AI review on pull requests', () => {
         assert.match(body, /^Needs changes\n\n1 point is on the line it is about\./);
       }
     }
+  });
+
+  it('does not make a point again that its own earlier review made on the line', async () => {
+    const diff = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n';
+    const mine = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: null, diff_hunk: '@@ -0,0 +1 @@\n+const a = 1;', body: 'No test' };
+    const run = async (comments: Fake['comments']) => {
+      const { hook, settle, fake } = await ready('balanced', { diff, comments });
+      await hook('pull_request', pr());
+      await settle();
+      assert.equal(fake.reviews.length, 1);
+      return fake.reviews[0]!.body;
+    };
+    const again = await run([mine]);
+    assert.equal(again.comments, undefined);
+    assert.match(again.body, /^Needs changes\n\n1 point is left out, because an earlier review commented on the same code\./);
+    // A person's comment, a reply and a person who took the name do not count.
+    const others = [{ ...mine, user: { login: 'dana', type: 'User' } }, { ...mine, in_reply_to_id: 1 }, { ...mine, user: { login: 'versimo[bot]', type: 'User' } }];
+    assert.equal((await run(others)).comments.length, 1);
+    // When GitHub cannot list them, it all goes in one comment.
+    const down = await run('down');
+    assert.equal(down.comments, undefined);
+    assert.match(down.body, /^Needs changes\n- x\.ts:1 add a test/);
   });
 
   it('reviews a pull request when the author can push, whatever their association', async () => {

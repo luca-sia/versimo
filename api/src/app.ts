@@ -55,7 +55,7 @@ import {
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
-import { splitReview } from './review-points.js';
+import { MAX_FREE_LINE_COMMENTS, MAX_LINE_COMMENTS, splitReview } from './review-points.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
@@ -1458,9 +1458,18 @@ export function createApp(deps: Deps) {
     if ('result' in call) {
       const { result } = call;
       if (result.kind === 'review') {
-        const { body, comments } = splitReview(result.text, diff);
-        const text = reviewComment({ ...result, text: body }, link, input.guide);
-        if (comments.length && (await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text, comments))) return;
+        if (splitReview(result.text, diff).comments.length) {
+          // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
+          const earlier = await app.earlierComments(installationId, repo, number).catch((error: unknown) => {
+            logFailure('ai_review_earlier', error);
+            return null;
+          });
+          if (earlier) {
+            const { body, comments } = splitReview(result.text, diff, { limit: link.free ? MAX_FREE_LINE_COMMENTS : MAX_LINE_COMMENTS, earlier });
+            const text = reviewComment({ ...result, text: body }, link, input.guide);
+            if (await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text, comments)) return;
+          }
+        }
       }
       return post(reviewComment(result, link, input.guide));
     }

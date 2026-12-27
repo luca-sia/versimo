@@ -1,6 +1,6 @@
 import { createAppJwt, createGitHub, getInstallationToken, type FileChange } from '../../src/github/index.js';
 
-import type { LineComment } from './review-points.js';
+import type { EarlierComment, LineComment } from './review-points.js';
 
 export interface GithubConfig {
   /** The GitHub App id. */
@@ -245,6 +245,28 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
         autoMerge: false,
       });
       return { number: pr.number, url: pr.url };
+    },
+
+    /** The comments on lines that this app's earlier reviews left on the pull request, resolved ones too. */
+    async earlierComments(installationId: number, repo: string, number: number): Promise<EarlierComment[]> {
+      const token = await installationToken(installationId);
+      const all = await pages(
+        token,
+        `/repos/${repo}/pulls/${number}/comments`,
+        (b) =>
+          (b ?? []) as {
+            user?: { login?: string; type?: string } | null;
+            in_reply_to_id?: number;
+            path: string;
+            line?: number | null;
+            diff_hunk?: string;
+            body?: string;
+          }[],
+      );
+      return all
+        .filter((c) => c.user?.type === 'Bot' && c.user.login === `${config.slug}[bot]` && !c.in_reply_to_id)
+        // The hunk ends with the line the comment is on, after its "+" or space.
+        .map((c) => ({ path: c.path, line: c.line ?? null, code: (c.diff_hunk ?? '').split('\n').at(-1)!.slice(1), body: c.body ?? '' }));
     },
 
     /**

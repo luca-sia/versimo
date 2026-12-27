@@ -8,8 +8,20 @@ export interface LineComment {
   body: string;
 }
 
-/** The most comments on one pull request. The points after that stay in the review itself. */
+/** A comment on a line that an earlier review of the same pull request left. */
+export interface EarlierComment {
+  path: string;
+  /** Where the line is now, or null when the code has changed since. */
+  line: number | null;
+  /** The text of the line it was left on. */
+  code: string;
+  body: string;
+}
+
+/** The most comments on one pull request, over all its reviews. The points after that stay in the review itself. */
 export const MAX_LINE_COMMENTS = 20;
+/** Free reviews raise more false alarms, so they get fewer. */
+export const MAX_FREE_LINE_COMMENTS = 5;
 
 /** The lines of the new version that a diff shows, by file. GitHub takes comments only on these. */
 export function linesInDiff(diff: string): Map<string, Map<number, string>> {
@@ -50,15 +62,20 @@ function placeFinder(paths: string[]): RegExp | null {
   return new RegExp(`(?<![\\w./-])(${names})[\\s*_\`"'\\])]*(?::\\s*(?:lines?\\s+)?L?|[\\s,(–-]+(?:(?:at|on|around)\\s+)?lines?\\s+)(\\d+)`, 'i');
 }
 
+/** The code a point quotes, first to last, leaving out code blocks and bare names such as `total`. */
+function quotes(point: string): string[] {
+  return [...point.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
+    .map((m) => m[1]!.trim())
+    .filter((code) => code.length >= 6 && !/^\w+$/.test(code));
+}
+
 /**
  * The line a point is about. Models often miscount lines, so the code a point quotes decides when the line
  * it names holds none of it: the first quote found in the file wins, at the place nearest to the named line.
- * A bare name such as `total` is not enough, because it also matches where the function starts.
+ * A bare name is not enough, because it also matches where the function starts.
  */
 function settle(point: string, named: number, lines: Map<number, string>): number | null {
-  const quoted = [...point.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
-    .map((m) => m[1]!.trim())
-    .filter((code) => code.length >= 6 && !/^\w+$/.test(code));
+  const quoted = quotes(point);
   if (quoted.some((code) => lines.get(named)?.includes(code))) return named;
   for (const code of quoted) {
     const holding = [...lines].filter(([, text]) => text.includes(code)).map(([line]) => line);
@@ -75,7 +92,29 @@ function unlist(rows: string[]): string {
   return [first!.slice(marker), ...rest.map((r) => r.replace(hang, ''))].join('\n').trim();
 }
 
-export function splitReview(text: string, diff: string): { body: string; comments: LineComment[] } {
+/**
+ * True when an earlier review already commented on this line, or quoted the same code in this file. The
+ * words differ from one review to the next, so they are not compared. Text that stands on several lines,
+ * such as a closing bracket, only counts on the same line.
+ */
+function repeats(point: LineComment, lines: Map<number, string>, paths: ReadonlySet<string>, earlier: readonly EarlierComment[]): boolean {
+  const code = lines.get(point.line)!.trim();
+  const alone = [...lines.values()].filter((l) => l.trim() === code).length === 1;
+  // A file name in backticks is not code, and most points have one.
+  const quoted = quotes(point.body).filter((q) => ![...paths].some((p) => q.startsWith(p)));
+  return earlier.some(
+    (e) =>
+      e.path === point.path &&
+      ((e.code.trim() === code && (alone || e.line === point.line)) || quotes(e.body).some((q) => quoted.includes(q))),
+  );
+}
+
+/** `limit` is for the whole pull request, so the comments that earlier reviews left count towards it. */
+export function splitReview(
+  text: string,
+  diff: string,
+  { limit = MAX_LINE_COMMENTS, earlier = [] }: { limit?: number; earlier?: readonly EarlierComment[] } = {},
+): { body: string; comments: LineComment[] } {
   const whole = { body: text, comments: [] };
   const files = linesInDiff(diff);
   const place = placeFinder([...files.keys()]);
@@ -108,15 +147,28 @@ export function splitReview(text: string, diff: string): { body: string; comment
 
   const comments: LineComment[] = [];
   const kept: string[] = [];
+  const room = limit - earlier.length;
+  let repeated = 0;
   for (const { point, rows } of blocks) {
-    const found = point && comments.length < MAX_LINE_COMMENTS ? place.exec(rows.join('\n')) : null;
+    const found = point ? place.exec(rows.join('\n')) : null;
     const path = found && [...files.keys()].find((p) => p.toLowerCase() === found[1]!.toLowerCase());
     const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
-    if (path && line !== null) comments.push({ path, line, body: unlist(rows) });
+    const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
+    if (comment && repeats(comment, files.get(comment.path)!, new Set(files.keys()), earlier)) repeated++;
+    else if (comment && comments.length < room) comments.push(comment);
     else kept.push(rows.join('\n').trimEnd());
   }
-  if (comments.length === 0) return whole;
-  const count = comments.length === 1 ? '1 point is on the line it is about.' : `${comments.length} points are on the lines they are about.`;
+  if (comments.length === 0 && repeated === 0) return whole;
+  const count = [
+    comments.length === 1 ? '1 point is on the line it is about.' : comments.length ? `${comments.length} points are on the lines they are about.` : '',
+    repeated === 1
+      ? '1 point is left out, because an earlier review commented on the same code.'
+      : repeated
+        ? `${repeated} points are left out, because earlier reviews commented on the same code.`
+        : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const [verdict = '', ...others] = kept.join('\n').split('\n');
   return { body: [verdict, count, others.join('\n').trim()].filter(Boolean).join('\n\n'), comments };
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { linesInDiff, MAX_LINE_COMMENTS, splitReview } from '../src/review-points.js';
+import { type EarlierComment, linesInDiff, MAX_LINE_COMMENTS, splitReview } from '../src/review-points.js';
 
 const added = (path: string, lines: string[]) =>
   [`diff --git a/${path} b/${path}`, 'new file mode 100644', '--- /dev/null', `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
@@ -99,5 +99,47 @@ describe('points on their lines', () => {
     const { body, comments } = splitReview(['Needs changes', ...many].join('\n'), diff);
     assert.equal(comments.length, MAX_LINE_COMMENTS);
     assert.match(body, /point 21\.\n- src\/reports\.ts:2 point 22\.$/);
+  });
+});
+
+describe('points an earlier review made', () => {
+  const split = (text: string, earlier: EarlierComment[], limit?: number) => splitReview(`Needs changes\n${text}`, diff, { earlier, limit });
+  const before = (over: Partial<EarlierComment>): EarlierComment => ({ path: 'src/files.ts', line: 6, code: '  store.write(to, data);', body: 'Wrong', ...over });
+
+  it('leaves out a point on the same line, also when the line has moved', () => {
+    for (const line of [6, 40, null]) {
+      const { body, comments } = split('- src/files.ts:6 is not awaited\n- src/files.ts:5 is wrong', [before({ line })]);
+      assert.deepEqual(comments.map((c) => c.line), [5]);
+      assert.equal(body, 'Needs changes\n\n1 point is on the line it is about. 1 point is left out, because an earlier review commented on the same code.');
+    }
+  });
+
+  it('leaves out a point that quotes the same code on another line', () => {
+    const earlier = [before({ line: 7, code: '  await store.remove(from);', body: '`src/files.ts:7` runs before `store.write(to, data)` is done' })];
+    assert.equal(split('- `src/files.ts:6`: await `store.write(to, data)`', earlier).comments.length, 0);
+    // The file name itself is no quote.
+    assert.equal(split('- `src/files.ts:5` is wrong', earlier).comments.length, 1);
+  });
+
+  it('keeps a point when the code on the line has changed, or it is in another file', () => {
+    assert.equal(split('- src/files.ts:6 is wrong', [before({ code: '  store.write(to);' })]).comments.length, 1);
+    assert.equal(split('- src/files.ts:6 is wrong', [before({ path: 'src/reports.ts' })]).comments.length, 1);
+  });
+
+  it('matches text that stands on several lines only on the same line', () => {
+    const twice = added('src/two.ts', ['return null;', 'x();', 'return null;']);
+    const at = (line: number) => splitReview('Needs changes\n- src/two.ts:3 is wrong', twice, { earlier: [before({ path: 'src/two.ts', code: 'return null;', line })] }).comments.length;
+    assert.equal(at(3), 0);
+    assert.equal(at(1), 1);
+  });
+
+  it('counts earlier comments towards the limit, and keeps the points past it in the review', () => {
+    const points = [1, 2, 3].map((n) => `- src/reports.ts:${n} is wrong`).join('\n');
+    const { body, comments } = split(points, [before({}), before({})], 4);
+    assert.deepEqual(comments.map((c) => c.line), [1, 2]);
+    assert.match(body, /- src\/reports\.ts:3 is wrong/);
+    const full = split(points, [before({}), before({})], 2);
+    assert.equal(full.comments.length, 0);
+    assert.equal(full.body, `Needs changes\n${points}`);
   });
 });
