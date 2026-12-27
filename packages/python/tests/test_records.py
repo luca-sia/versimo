@@ -28,6 +28,8 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(versimo.bucket_for("billing", "\udc00"), versimo.bucket_for("billing", "\ufffd"))
         self.assertEqual(versimo.bucket_for("\ud800", "user-1"), versimo.bucket_for("\ufffd", "user-1"))
         self.assertEqual(versimo.bucket_for("billing", "\ud800😀"), versimo.bucket_for("billing", "\ufffd😀"))
+        self.assertEqual(versimo.bucket_for("billing", "\ud83d\ude00"), versimo.bucket_for("billing", "😀"))
+        self.assertEqual(versimo.bucket_for("billing", "\ude00\ud83d"), versimo.bucket_for("billing", "\ufffd\ufffd"))
         rec = make_record(rollout=50)
         self.assertEqual(versimo.resolve(rec, "\ud800"), versimo.resolve(rec, "\ufffd"))
 

@@ -81,6 +81,31 @@ func TestRuntimeValidationVectors(t *testing.T) {
 	}
 }
 
+func TestParseRuntimeFileAcceptsWholeNumbersAsFloats(t *testing.T) {
+	cases := []struct {
+		name   string
+		format string
+		rev    string
+		roll   string
+	}{
+		{"format", "1.0", "1000", "10"},
+		{"revision decimal", "1", "1000.0", "10"},
+		{"revision exponent", "1", "1e3", "10"},
+		{"rollout", "1", "1000", "10.0"},
+	}
+	for _, c := range cases {
+		body := fmt.Sprintf(`{"format":%s,"app":"shop","revision":%s,"updatedAt":"2026-03-12T09:30:00Z","modules":[{"module":"billing","last":null,"current":"1.0.0","next":"2.0.0","rollout":%s,"healthy":true,"updatedAt":"2026-03-12T09:30:00Z"}],"signature":null}`, c.format, c.rev, c.roll)
+		file, err := ParseRuntimeFile([]byte(body))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if file.Format != 1 || file.Revision != 1000 || len(file.Modules) != 1 || file.Modules[0].Rollout != 10 {
+			t.Errorf("%s: got %+v", c.name, file)
+		}
+	}
+}
+
 func TestRuntimeBuildVectors(t *testing.T) {
 	for _, c := range loadRuntimeVectors(t).RuntimeBuild {
 		got, err := json.Marshal(BuildRuntimeFile(c.App, c.Modules))

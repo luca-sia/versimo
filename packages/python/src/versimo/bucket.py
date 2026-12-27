@@ -5,7 +5,23 @@ def _utf8_bytes(text: str) -> bytes:
     try:
         return text.encode("utf-8")
     except UnicodeEncodeError:
-        return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text).encode("utf-8")
+        out = []
+        i = 0
+        while i < len(text):
+            code = ord(text[i])
+            if 0xD800 <= code <= 0xDBFF:
+                if i + 1 < len(text) and 0xDC00 <= ord(text[i + 1]) <= 0xDFFF:
+                    low = ord(text[i + 1])
+                    out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                    i += 2
+                    continue
+                out.append("\ufffd")
+            elif 0xDC00 <= code <= 0xDFFF:
+                out.append("\ufffd")
+            else:
+                out.append(text[i])
+            i += 1
+        return "".join(out).encode("utf-8")
 
 
 def bucket_for(module: str, user_id: str) -> int:
