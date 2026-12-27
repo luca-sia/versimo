@@ -120,6 +120,35 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(rt.version("billing"))
         self.assertIsNone(rt.state().revision)
 
+    def test_runtime_handles_lone_surrogate_user_id(self):
+        file = build_runtime_file("shop", [module("2.4.0", next="2.5.0", rollout=50)])
+        rt = create_runtime(lambda e: ("changed", file, None), storage=False, background=False)
+        self.assertEqual(rt.version("billing", "\ud800"), rt.version("billing", "\ufffd"))
+        self.assertEqual(rt.version("billing", "\udc00"), rt.version("billing", "\ufffd"))
+
+    def test_validate_runtime_file_accepts_whole_floats(self):
+        with_floats = json.loads(
+            '{"format": 1.0, "app": "shop", "revision": 1000.0, '
+            '"updatedAt": "2026-03-12T09:30:00.000Z", "signature": null, "modules": []}'
+        )
+        self.assertIsInstance(with_floats["format"], float)
+        self.assertIsInstance(with_floats["revision"], float)
+        self.assertTrue(versimo.validate_runtime_file(with_floats).ok)
+        with_exp = json.loads(
+            '{"format": 1, "app": "shop", "revision": 1e3, '
+            '"updatedAt": "2026-03-12T09:30:00.000Z", "signature": null, "modules": []}'
+        )
+        self.assertIsInstance(with_exp["revision"], float)
+        self.assertTrue(versimo.validate_runtime_file(with_exp).ok)
+        for bad in (
+            {**with_floats, "format": 1.5},
+            {**with_floats, "revision": 1.5},
+            {**with_floats, "revision": float("inf")},
+            {**with_floats, "revision": float("nan")},
+            {**with_floats, "revision": float(2**53)},
+        ):
+            self.assertFalse(versimo.validate_runtime_file(bad).ok)
+
     def test_rollout_adapter_sets_share_on_next(self):
         file = build_runtime_file("shop", [module("1.0.0", next="1.1.0", rollout=0)])
         rt = create_runtime(lambda e: ("changed", file, None), storage=False, rollout=lambda m: 100, background=False)

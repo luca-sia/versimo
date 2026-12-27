@@ -21,7 +21,7 @@ internal fun isDateTime(v: Any?): Boolean {
     val second = g[6].toInt()
     if (month !in 1..12 || day !in 1..31 || minute > 59 || second > 59) return false
     // The reference implementation accepts 24:00:00 and any day up to 31.
-    if (hour > 24 || (hour == 24 && (minute != 0 || second != 0))) return false
+    if (hour > 24 || (hour == 24 && (minute != 0 || second != 0 || g[7].any { it != '.' && it != '0' }))) return false
     if (g[8].isNotEmpty() && (g[8].toInt() > 23 || g[9].toInt() > 59)) return false
     return true
 }

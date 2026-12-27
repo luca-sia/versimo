@@ -30,26 +30,36 @@ export function parseSemver(value: string): ParsedSemver {
 
 const isNumeric = (s: string) => /^\d+$/.test(s);
 
+function cmpNumeric(a: string, b: string): -1 | 0 | 1 {
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** Returns -1, 0 or 1. Build metadata is ignored, as the semver spec says. */
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const x = parseSemver(a);
-  const y = parseSemver(b);
-  for (const key of ['major', 'minor', 'patch'] as const) {
-    if (x[key] !== y[key]) return x[key] < y[key] ? -1 : 1;
+  const ma = SEMVER.exec(a);
+  if (!ma) throw new TypeError(`Invalid semver: ${JSON.stringify(a)}`);
+  const mb = SEMVER.exec(b);
+  if (!mb) throw new TypeError(`Invalid semver: ${JSON.stringify(b)}`);
+  for (const i of [1, 2, 3] as const) {
+    const c = cmpNumeric(ma[i]!, mb[i]!);
+    if (c !== 0) return c;
   }
-  if (x.prerelease.length === 0 && y.prerelease.length === 0) return 0;
-  if (x.prerelease.length === 0) return 1;
-  if (y.prerelease.length === 0) return -1;
-  const len = Math.max(x.prerelease.length, y.prerelease.length);
+  const xp = ma[4] ? ma[4].split('.') : [];
+  const yp = mb[4] ? mb[4].split('.') : [];
+  if (xp.length === 0 && yp.length === 0) return 0;
+  if (xp.length === 0) return 1;
+  if (yp.length === 0) return -1;
+  const len = Math.max(xp.length, yp.length);
   for (let i = 0; i < len; i++) {
-    const p = x.prerelease[i];
-    const q = y.prerelease[i];
+    const p = xp[i];
+    const q = yp[i];
     if (p === undefined) return -1;
     if (q === undefined) return 1;
     if (p === q) continue;
     const pn = isNumeric(p);
     const qn = isNumeric(q);
-    if (pn && qn) return Number(p) < Number(q) ? -1 : 1;
+    if (pn && qn) return cmpNumeric(p, q);
     if (pn) return -1;
     if (qn) return 1;
     return p < q ? -1 : 1;

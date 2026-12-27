@@ -91,3 +91,12 @@ test('rejects malformed slugs and malformed history entries', () => {
   assert.match(text, /history\[1\] must be an object/);
   assert.match(text, /history\[2\] must be an object/);
 });
+
+test('24:00:00 rejects positive fractional seconds', () => {
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.0Z' })).ok, true);
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.000Z' })).ok, true);
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.0000Z' })).ok, true);
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.0001Z' })).ok, false);
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.001Z' })).ok, false);
+  assert.equal(validateRecord(makeRecord({ updatedAt: '2026-03-12T24:00:00.5Z' })).ok, false);
+});
