@@ -5,7 +5,7 @@ import type { RegistryRecord } from '../../src/index.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
-import { ACCOUNT_DATA_EVENT, fakeIdp, ISSUER, LOGOUT_EVENT, newKey, type FakeIdp, type Tamper } from './idp.js';
+import { ACCOUNT_DATA_EVENT, fakeIdp, goodCode, ISSUER, LOGOUT_EVENT, newKey, type FakeIdp, type Tamper } from './idp.js';
 import { MemoryBucket } from './updates-helpers.js';
 
 const config: Config = {
@@ -32,6 +32,27 @@ const post = (app: ReturnType<typeof createApp>, token: string | string[], heade
   for (const t of [token].flat()) body.append('account_data_token', t);
   return app(new Request(ADDRESS, { method: 'POST', headers: { 'content-type': FORM, ...headers }, body: body.toString() }));
 };
+
+function cookiesOf(res: Response): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of res.headers.getSetCookie()) {
+    const pair = line.split(';')[0]!;
+    const i = pair.indexOf('=');
+    out[pair.slice(0, i)] = pair.slice(i + 1);
+  }
+  return out;
+}
+
+async function signIn(app: ReturnType<typeof createApp>) {
+  const start = await app(new Request(`${config.appOrigin}/api/auth/login`));
+  const target = new URL(start.headers.get('location')!);
+  const res = await app(
+    new Request(`${config.appOrigin}/app/callback?code=${goodCode(target)}&state=${target.searchParams.get('state')}`, {
+      headers: { cookie: `versimo_signin=${cookiesOf(start).versimo_signin}` },
+    }),
+  );
+  return `versimo_session=${cookiesOf(res).versimo_session}`;
+}
 
 /** A person with one project, one module and its history, as sign-in and the app would leave them. */
 async function person(store: MemoryStore, subject: string, name: string) {
@@ -182,6 +203,60 @@ describe('the account-data address', () => {
     // Asking again, as accounts does to finish a half done delete, finds nothing.
     assert.deepEqual(await (await post(app, await idp.accountDataToken('erase'))).json(), { status: 'none' });
     assert.deepEqual(await (await post(app, await idp.accountDataToken('export'))).json(), { status: 'none' });
+  });
+
+  it('signs out the person once their account is erased and leaves other people signed in', async () => {
+    const idp = fakeIdp('test-user', 'Test User');
+    const otherIdp = fakeIdp('someone-else', 'Someone Else');
+    const store = new MemoryStore();
+    const app = createApp({ store, config, fetch: idp.fetch });
+    const otherApp = createApp({ store, config, fetch: otherIdp.fetch });
+    const session = await signIn(app);
+    const otherSession = await signIn(otherApp);
+
+    const me = async (a: ReturnType<typeof createApp>, cookie: string) =>
+      ((await (await a(new Request(`${config.appOrigin}/api/me`, { headers: { cookie } }))).json()) as { user: unknown }).user;
+    let activeChecks = 0;
+    let endedChecks = 0;
+    const checkActive = store.sessionActive.bind(store);
+    const checkEnded = store.sessionEnded.bind(store);
+    store.sessionActive = async (userId, sid) => (activeChecks++, checkActive(userId, sid));
+    store.sessionEnded = async (sid) => (endedChecks++, checkEnded(sid));
+    assert.ok(await me(app, session));
+    assert.equal(activeChecks, 1);
+    assert.equal(endedChecks, 0);
+
+    assert.deepEqual(await (await post(app, await idp.accountDataToken('erase'))).json(), { status: 'erased' });
+
+    assert.equal(await me(app, session), null);
+    assert.equal((await app(new Request(`${config.appOrigin}/api/projects`, { headers: { cookie: session } }))).status, 401);
+    const createRes = await app(
+      new Request(`${config.appOrigin}/api/projects`, {
+        method: 'POST',
+        headers: { cookie: session, origin: config.appOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Ghost' }),
+      }),
+    );
+    assert.equal(createRes.status, 401);
+    assert.ok(await me(otherApp, otherSession));
+
+    // Signing in again creates a new person id, so the old cookie stays signed out.
+    const freshSession = await signIn(app);
+    assert.equal(await me(app, session), null);
+    assert.ok(await me(app, freshSession));
+  });
+
+  it('signs out an erased account whose session had no sid', async () => {
+    const idp = fakeIdp('test-user', 'Test User', { claims: { sid: undefined } });
+    const store = new MemoryStore();
+    const app = createApp({ store, config, fetch: idp.fetch });
+    const session = await signIn(app);
+
+    assert.deepEqual(await (await post(app, await idp.accountDataToken('erase'))).json(), { status: 'erased' });
+
+    const me = await app(new Request(`${config.appOrigin}/api/me`, { headers: { cookie: session } }));
+    assert.deepEqual(await me.json(), { user: null });
+    assert.equal((await app(new Request(`${config.appOrigin}/api/projects`, { headers: { cookie: session } }))).status, 401);
   });
 
   it('erases the update bundles and assets in the bucket, and only theirs', async () => {

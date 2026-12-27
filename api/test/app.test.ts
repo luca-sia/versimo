@@ -5,7 +5,7 @@ import { createClient, createRuntime, validateRecord, validateRuntimeFile } from
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
-import { sign } from '../src/session.js';
+import { sign, verify } from '../src/session.js';
 import { fakeIdp, goodCode, ISSUER, newKey, type Tamper } from './idp.js';
 
 const config: Config = {
@@ -229,14 +229,73 @@ describe('sign in', () => {
     const { session } = await signIn(app);
     const tampered = session.slice(0, -3) + 'abc';
     const meWith = async (cookie: string) =>
-      (await (await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie } }))).json()) as { user: unknown };
+      (await (await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie } }))).json()) as { user: { id: string } | null };
+    const signedIn = (await meWith(session)).user!;
     assert.equal((await meWith(tampered)).user, null);
-    const old = await sign({ uid: 'x', name: null, email: null }, config.sessionSecret, 60, Date.now() - 3600e3);
+    const old = await sign({ uid: signedIn.id, name: null, email: null }, config.sessionSecret, 60, Date.now() - 3600e3);
     assert.equal((await meWith(`versimo_session=${old}`)).user, null);
     const res = await app(
       new Request(`${ORIGIN}/api/projects`, { headers: { cookie: `versimo_session=${old}` } }),
     );
     assert.equal(res.status, 401);
+  });
+
+  it('keeps an existing session cookie working and refuses a sign in cookie as a session', async () => {
+    const store = new MemoryStore();
+    const app = createApp({ store, config, fetch: fakeIdp().fetch });
+    const user = await store.upsertUser({ issuer: ISSUER, subject: 'user-catalin', email: 'c@example.com', name: 'Catalin' });
+    const existing = await sign({ uid: user.id, name: user.name, email: user.email }, config.sessionSecret, 3600);
+    const me = await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: `versimo_session=${existing}` } }));
+    assert.deepEqual(await me.json(), { user: { id: user.id, name: 'Catalin', email: 'c@example.com' } });
+
+    const start = await app(new Request(`${ORIGIN}/api/auth/login`));
+    const signInCookie = cookiesOf(start).versimo_signin!;
+    const asSession = await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: `versimo_session=${signInCookie}` } }));
+    assert.deepEqual(await asSession.json(), { user: null });
+    const projects = await app(new Request(`${ORIGIN}/api/projects`, { headers: { cookie: `versimo_session=${signInCookie}` } }));
+    assert.equal(projects.status, 401);
+  });
+
+  it('refuses a session cookie or a token without a purpose at the sign in callback', async () => {
+    const app = createApp({ store: new MemoryStore(), config, fetch: fakeIdp().fetch });
+    const { session } = await signIn(app);
+    const sessionValue = session.slice('versimo_session='.length);
+    const noPurpose = await sign({ state: 's1', nonce: 'n1', verifier: 'v1', back: '/app' }, config.sessionSecret, 600);
+    for (const cookieValue of [sessionValue, noPurpose]) {
+      const res = await app(
+        new Request(`${ORIGIN}/app/callback?code=good-code&state=s1`, {
+          headers: { cookie: `versimo_signin=${cookieValue}` },
+        }),
+      );
+      assert.equal(res.headers.get('location'), '/app?signin=expired');
+      assert.equal(cookiesOf(res).versimo_session, undefined);
+    }
+  });
+
+  it('keeps signed tokens separate by purpose while plain tokens stay valid as plain tokens', async () => {
+    const plain = await sign({ uid: '11111111-1111-4111-8111-111111111111' }, config.sessionSecret, 60);
+    const tagged = await sign({ uid: '11111111-1111-4111-8111-111111111111' }, config.sessionSecret, 60, { purpose: 'signin' });
+    assert.equal((await verify<{ uid: string }>(plain, config.sessionSecret))?.uid, '11111111-1111-4111-8111-111111111111');
+    assert.equal(await verify(plain, config.sessionSecret, { purpose: 'signin' }), null);
+    assert.equal(await verify(tagged, config.sessionSecret), null);
+    assert.equal(await verify(tagged, config.sessionSecret, { purpose: 'github-state' }), null);
+    assert.equal((await verify<{ uid: string }>(tagged, config.sessionSecret, { purpose: 'signin' }))?.uid, '11111111-1111-4111-8111-111111111111');
+  });
+
+  it('refuses a session whose uid is not a UUID', async () => {
+    const store = new MemoryStore();
+    let reads = 0;
+    const active = store.sessionActive.bind(store);
+    store.sessionActive = async (uid, sid) => (reads++, active(uid, sid));
+    const app = createApp({ store, config, fetch: fakeIdp().fetch });
+    for (const uid of ['not-a-uuid', '', undefined]) {
+      const token = await sign(uid === undefined ? { name: 'X', email: null } : { uid, name: 'X', email: null }, config.sessionSecret, 3600);
+      const me = await app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: `versimo_session=${token}` } }));
+      assert.deepEqual(await me.json(), { user: null });
+      const projects = await app(new Request(`${ORIGIN}/api/projects`, { headers: { cookie: `versimo_session=${token}` } }));
+      assert.equal(projects.status, 401);
+    }
+    assert.equal(reads, 0);
   });
 
   it('signs out by clearing the session cookie', async () => {

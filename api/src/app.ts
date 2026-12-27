@@ -162,6 +162,7 @@ interface SignIn {
 
 const SESSION = 'versimo_session';
 const SIGN_IN = 'versimo_signin';
+const SIGN_IN_PURPOSE = 'signin';
 const ID_TOKEN = 'versimo_id_token';
 const LOGOUT = '/api/auth/logout';
 const LOGOUT_BODY_MAX = 16 * 1024;
@@ -171,6 +172,7 @@ const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
 const GITHUB_CALLBACK = '/app/github/callback';
 const GITHUB_STATE_TTL = 15 * 60;
+const GITHUB_STATE_PURPOSE = 'github-state';
 const GITHUB_PERSON = 'versimo_github';
 const GITHUB_PERSON_TTL = 15 * 60;
 const GITHUB_PERSON_PURPOSE = 'github-person';
@@ -395,7 +397,9 @@ export function createApp(deps: Deps) {
 
   async function session(request: Request): Promise<Session | null> {
     const s = await verify<Session>(readCookie(request, SESSION), config.sessionSecret);
-    if (s?.sid && (await store.sessionEnded(s.sid))) return null;
+    if (!s || typeof s.uid !== 'string' || !UUID.test(s.uid)) return null;
+    if (s.sid !== undefined && typeof s.sid !== 'string') return null;
+    if (!(await store.sessionActive(s.uid, s.sid))) return null;
     return s;
   }
 
@@ -430,7 +434,9 @@ export function createApp(deps: Deps) {
       code_challenge: await pkceChallenge(verifier),
       code_challenge_method: 'S256',
     }).toString();
-    const signIn = await sign({ state, nonce, verifier, back } satisfies SignIn, config.sessionSecret, SIGN_IN_TTL);
+    const signIn = await sign({ state, nonce, verifier, back } satisfies SignIn, config.sessionSecret, SIGN_IN_TTL, {
+      purpose: SIGN_IN_PURPOSE,
+    });
     return redirect(target.toString(), [cookie(SIGN_IN, signIn, CALLBACK, SIGN_IN_TTL)]);
   }
 
@@ -485,9 +491,20 @@ export function createApp(deps: Deps) {
   async function callback(request: Request, url: URL): Promise<Response> {
     const clear = cookie(SIGN_IN, '', CALLBACK, 0);
     if (url.searchParams.get('error')) return redirect('/app?signin=cancelled', [clear]);
-    const signIn = await verify<SignIn>(readCookie(request, SIGN_IN), config.sessionSecret);
+    const signIn = await verify<SignIn>(readCookie(request, SIGN_IN), config.sessionSecret, { purpose: SIGN_IN_PURPOSE });
     const code = url.searchParams.get('code');
-    if (!signIn?.nonce || !code || url.searchParams.get('state') !== signIn.state) {
+    if (
+      !signIn ||
+      typeof signIn.state !== 'string' ||
+      !signIn.state ||
+      typeof signIn.nonce !== 'string' ||
+      !signIn.nonce ||
+      typeof signIn.verifier !== 'string' ||
+      !signIn.verifier ||
+      typeof signIn.back !== 'string' ||
+      !code ||
+      url.searchParams.get('state') !== signIn.state
+    ) {
       return redirect('/app?signin=expired', [clear]);
     }
 
@@ -1521,7 +1538,9 @@ export function createApp(deps: Deps) {
 
   async function githubInstall(s: Session, projectId: string): Promise<Response> {
     const app = github();
-    const state = await sign({ uid: s.uid, project: projectId } satisfies GithubState, config.sessionSecret, GITHUB_STATE_TTL);
+    const state = await sign({ uid: s.uid, project: projectId } satisfies GithubState, config.sessionSecret, GITHUB_STATE_TTL, {
+      purpose: GITHUB_STATE_PURPOSE,
+    });
     return redirect(app.installUrl(state));
   }
 
@@ -1535,7 +1554,7 @@ export function createApp(deps: Deps) {
     const picked = Number(url.searchParams.get('installation'));
     const state: GithubState = { uid: s.uid, project: projectId };
     if (Number.isSafeInteger(picked) && picked > 0) state.installation = picked;
-    return redirect(app.authorizeUrl(await sign(state, config.sessionSecret, GITHUB_STATE_TTL)));
+    return redirect(app.authorizeUrl(await sign(state, config.sessionSecret, GITHUB_STATE_TTL, { purpose: GITHUB_STATE_PURPOSE })));
   }
 
   const githubPersonPath = (projectId: string) => `/api/projects/${projectId}/github`;
@@ -1558,7 +1577,17 @@ export function createApp(deps: Deps) {
   async function githubCallback(request: Request, url: URL): Promise<Response> {
     const app = github();
     const s = await session(request);
-    const state = await verify<GithubState>(url.searchParams.get('state') ?? undefined, config.sessionSecret);
+    const rawState = await verify<GithubState>(url.searchParams.get('state') ?? undefined, config.sessionSecret, {
+      purpose: GITHUB_STATE_PURPOSE,
+    });
+    const state =
+      rawState &&
+      typeof rawState.uid === 'string' &&
+      UUID.test(rawState.uid) &&
+      typeof rawState.project === 'string' &&
+      UUID.test(rawState.project)
+        ? rawState
+        : null;
     if (url.searchParams.get('setup_action') === 'request') {
       // They may only ask for the app. Nothing is connected until an owner approves it, whatever else they can see.
       const project = s && state?.uid === s.uid ? `project=${encodeURIComponent(state.project)}&` : '';

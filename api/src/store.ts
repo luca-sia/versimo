@@ -294,6 +294,8 @@ export interface Store {
    */
   endSession(sid: string, jti: string, keepSeconds: number): Promise<boolean>;
   sessionEnded(sid: string): Promise<boolean>;
+  /** True when the person still exists and the account session, if named, has not ended. */
+  sessionActive(userId: string, sid?: string): Promise<boolean>;
   /** The person this issuer knows by this subject, or null when they never signed in or were erased. */
   findUser(issuer: string, subject: string): Promise<User | null>;
   /** Removes the person with their projects, modules, history and requests. False when there was no such person. */

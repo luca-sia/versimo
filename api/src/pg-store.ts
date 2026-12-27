@@ -590,6 +590,15 @@ export class PgStore implements Store {
     return rows.length === 1;
   }
 
+  async sessionActive(userId: string, sid?: string): Promise<boolean> {
+    const rows = sid
+      ? await this.sql`
+          select 1 from users where id = ${userId}
+            and not exists (select 1 from ended_sessions where sid = ${sid})`
+      : await this.sql`select 1 from users where id = ${userId}`;
+    return rows.length === 1;
+  }
+
   async findUser(issuer: string, subject: string): Promise<User | null> {
     const [row] = await this.sql`select id, email, name from users where issuer = ${issuer} and subject = ${subject}`;
     return row ? { id: row.id, email: row.email, name: row.name } : null;

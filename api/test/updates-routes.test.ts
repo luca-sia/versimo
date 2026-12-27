@@ -313,9 +313,9 @@ describe('deleting project updates', () => {
 
   it('deletes the project and its update bundles and assets in the bucket', async () => {
     const u = await published();
-    const other = await u.store.createProject('owner-1', 'Other');
+    const other = await u.store.createProject(u.ownerId, 'Other');
     await u.bucket!.put(`updates/${other.id}/assets/${'c'.repeat(43)}`, 'x');
-    const token = await sign({ uid: 'owner-1', name: 'Owner', email: null }, 's'.repeat(40), 3600);
+    const token = await sign({ uid: u.ownerId, name: 'Owner', email: null }, 's'.repeat(40), 3600);
     const res = await u.app(
       new Request(`${ORIGIN}/api/projects/${u.project.id}`, {
         method: 'DELETE',
