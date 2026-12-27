@@ -13,6 +13,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 - `npm run ai-check` now runs three short live review cases (an empty list bug, a file with two bugs in two functions, and a clean file) through the real review prompt and checks that every planted bug is named. See [api/README.md](api/README.md#checking-the-model)
 - The GitHub app is named Versimo App (`github.com/apps/versimo-app`). It is registered with one press: a script saves its keys in the password vault, and the Deploy API workflow's `github-app` action gives them to the API in a new version. See [docs/github-app.md](docs/github-app.md#registering-the-app)
 - Guarded `modulesFromTags` against prototype property names like `constructor`, `recordFromTags` against invalid module slugs and dates, `parseArgs` against extra positional arguments overwriting flags, and MCP `tools/call` against non-object `arguments`.
+- `parseArgs` refuses a flag that repeats a positional or an earlier flag, so `rollout app 25 --share 50` is refused instead of using 50 silently.
 - `PUT /api/projects/:id/github` answers 409 when GitHub refuses a revoked or expired token, and 502 when GitHub fails to list repositories or read module versions, instead of 500. Module versions are read before saving the new link, so a failed import leaves the earlier link in place. See [api/README.md](api/README.md#endpoints)
 
 ## 0.6.0
