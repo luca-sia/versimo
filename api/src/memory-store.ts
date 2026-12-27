@@ -586,7 +586,11 @@ export class MemoryStore implements Store {
 
   private lessonsOf(projectId: string, status?: Lesson['status']) {
     const cutoff = Date.now() - LESSON_KEEP_DAYS * 86_400_000;
-    this.lessons = this.lessons.filter((l) => l.endedAt === null || Date.parse(l.endedAt) > cutoff);
+    const old = new Set(this.lessons.filter((l) => l.endedAt !== null && Date.parse(l.endedAt) <= cutoff).map((l) => l.id));
+    if (old.size) {
+      this.lessons = this.lessons.filter((l) => !old.has(l.id));
+      for (const l of this.lessons) if (l.replaces && old.has(l.replaces)) l.replaces = null;
+    }
     return this.lessons.filter((l) => l.projectId === projectId && (!status || l.status === status));
   }
 
@@ -646,7 +650,7 @@ export class MemoryStore implements Store {
       replaces = this.lessonsOf(projectId).find((l) => l.replaces === replaces && (l.status === 'live' || l.status === 'replaced'))?.id ?? null;
     }
     const room = live.length - (replaces ? 1 : 0) < MAX_LIVE_LESSONS;
-    const auto = room && (await this.memorySettings(projectId)).auto.includes(taught.kind);
+    const auto = room && this.settingsOf(projectId).auto.includes(taught.kind);
     if (!auto && this.lessonsOf(projectId, 'held').length >= MAX_HELD_LESSONS) return 'full';
     const { id, ...source } = taught.source;
     const lesson = this.newLesson(projectId, taught, { status: auto ? 'live' : 'held', replaces, source, repo: taught.repo, approvedBy: auto ? 'auto' : null }, id);
@@ -663,7 +667,7 @@ export class MemoryStore implements Store {
     this.replaceLesson(projectId, row.replaces, id);
     Object.assign(row, { status: 'live', approvedBy: by }, answer.answer === 'amend' ? { ...pickWords(answer.words), repo: repoAfterEdit(row.repo, repo) } : {});
     if (answer.answer === 'auto') {
-      const settings = await this.memorySettings(projectId);
+      const settings = this.settingsOf(projectId);
       this.memory.set(projectId, { ...settings, auto: [...new Set([...settings.auto, row.kind])] });
     }
     return bare(row);
@@ -678,14 +682,20 @@ export class MemoryStore implements Store {
   }
 
   async deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean> {
-    if (!this.owns(ownerId, projectId) || !this.lessonsOf(projectId).some((l) => l.id === id)) return false;
+    const gone = this.owns(ownerId, projectId) ? this.lessonsOf(projectId).find((l) => l.id === id) : undefined;
+    if (!gone) return false;
     this.lessons = this.lessons.filter((l) => l.id !== id);
-    for (const l of this.lessons) if (l.replaces === id) l.replaces = null;
+    // The history closes up around it, so an older lesson still leads to the one in force.
+    for (const l of this.lessons) if (l.replaces === id) l.replaces = l.status === 'held' ? null : gone.replaces;
     return true;
   }
 
-  async memorySettings(projectId: string): Promise<MemorySettings> {
+  private settingsOf(projectId: string): MemorySettings {
     return structuredClone(this.memory.get(projectId) ?? DEFAULT_MEMORY_SETTINGS);
+  }
+
+  async memorySettings(projectId: string): Promise<MemorySettings> {
+    return this.settingsOf(projectId);
   }
 
   async setMemorySettings(ownerId: string, projectId: string, settings: MemorySettings): Promise<boolean> {

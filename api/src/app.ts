@@ -1452,17 +1452,20 @@ export function createApp(deps: Deps) {
   /**
    * Makes one model call. A free call first takes a credit and reserves the most it can cost from today's
    * cap, then settles to what it did cost. A failed call gives the credit back and keeps the reservation.
-   * With none left, or on a timeout, it returns why instead of a result.
+   * With none left, or on a timeout, it returns why instead of a result. `mayUseBackup` false keeps the call
+   * from the backup provider.
    */
   async function onCredit<T>(
     link: AiLink,
     started: number,
     units: (model: FreeModel) => number,
     call: (link: AiLink, spent?: Spent) => Promise<T>,
+    mayUseBackup = true,
   ): Promise<{ result: T } | { used: boolean } | { slow: true } | { unavailable: true }> {
     if (!link.free || !config.aiCredits) return { result: await call(link) };
     const { ownerId, model } = link.free;
-    const { backup, dailyCap } = config.aiCredits;
+    const { dailyCap } = config.aiCredits;
+    const backup = mayUseBackup ? config.aiCredits.backup : undefined;
     const month = thisMonth();
     const day = today();
     const timeLeft = () => started + FREE_TIMEOUT_MS - Date.now();
@@ -1601,8 +1604,11 @@ export function createApp(deps: Deps) {
       repo: about,
     });
     const input = { path: point.path, comment: point.body, reply, known };
-    const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent));
+    // The comment can quote a private lesson, so a private thread never goes to the backup provider.
+    const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent), !about.private);
     if (!('result' in call) || !call.result) return;
+    // The model took a while, and the owner may have changed who teaches since.
+    if (!(await mayTeach(installationId, repo, link.projectId, login))) return;
     const lesson = await store.teachLesson(link.projectId, {
       ...call.result,
       source: { id: comment.id, url: String(comment.html_url), login },
@@ -1835,8 +1841,8 @@ export function createApp(deps: Deps) {
       const linked = await store.getGithub(s.uid, state.project);
       const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
       const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
-      await store.setGithub(s.uid, state.project, { installationId, repo });
       if (repo) await tieLessons(s.uid, state.project, installationId, repo);
+      await store.setGithub(s.uid, state.project, { installationId, repo });
       const person = [await githubPersonCookie({ uid: s.uid, project: state.project, installation: installationId, token })];
       if (!repo) return back('choose', person);
       await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
@@ -1847,15 +1853,14 @@ export function createApp(deps: Deps) {
     }
   }
 
-  /** Lessons typed in before a repository was linked belong to the first one. Linking goes on when this fails. */
+  /**
+   * Lessons typed in before a repository was linked belong to the first one. This runs before the link is
+   * saved and stops it when GitHub does not say which repository it is, or they would follow to the next one.
+   */
   async function tieLessons(ownerId: string, projectId: string, installationId: number, repo: string): Promise<void> {
-    try {
-      const lessons = await store.listLessons(ownerId, projectId);
-      if (lessons.every((l) => l.repo)) return;
-      await store.tieLessons(ownerId, projectId, (await github().repository(installationId, repo)).id);
-    } catch (error) {
-      logFailure('ai_review_memory_repo', error);
-    }
+    const lessons = await store.listLessons(ownerId, projectId);
+    if (lessons.every((l) => l.repo)) return;
+    await store.tieLessons(ownerId, projectId, (await github().repository(installationId, repo)).id);
   }
 
   async function githubProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1904,8 +1909,13 @@ export function createApp(deps: Deps) {
         throw new HttpError(502, 'Could not read the repository tags from GitHub. Try again later.');
       }
       const next = { installationId: link.installationId, repo };
+      try {
+        await tieLessons(s.uid, projectId, link.installationId, repo);
+      } catch (error) {
+        logFailure('ai_review_memory_repo', error);
+        throw new HttpError(502, 'Could not read the repository from GitHub. Try again later.');
+      }
       await store.setGithub(s.uid, projectId, next);
-      await tieLessons(s.uid, projectId, link.installationId, repo);
       const imported = await importModules(projectId, versions, s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }

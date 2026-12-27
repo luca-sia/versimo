@@ -463,8 +463,13 @@ export class PgStore implements Store {
   }
 
   async deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean> {
-    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
-      delete from review.lessons where project_id = ${projectId} and id = ${id} returning id`);
+    const rows = await this.inMemory(projectId, ownerId, async (tx) => {
+      // The history closes up around it, so an older lesson still leads to the one in force.
+      await tx`
+        update review.lessons l set replaces = gone.replaces from review.lessons gone
+        where gone.project_id = ${projectId} and gone.id = ${id} and l.project_id = ${projectId} and l.replaces = gone.id and l.status <> 'held'`;
+      return tx`delete from review.lessons where project_id = ${projectId} and id = ${id} returning id`;
+    });
     return (rows?.length ?? 0) > 0;
   }
 

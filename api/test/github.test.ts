@@ -284,20 +284,34 @@ describe('connect a repo', () => {
     assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
   });
 
-  it('ties lessons typed in earlier to the first repository, and links it even when GitHub does not say which it is', async () => {
+  it('ties lessons typed in earlier to the first repository, and links none while GitHub does not say which it is', async () => {
     const gh = fakeGitHub();
     const { app, session, project, store, user } = await setup(config, gh);
     await store.addLesson(user.id, project.id, { kind: 'fact', text: 'Money is in pence.', path: null }, null, null);
-    const link = async () => {
+    const link = async (result = 'connected') => {
       const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
-      assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=connected`);
+      assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=${result}`);
       return (await store.listLessons(user.id, project.id))[0]!.repo;
     };
-    assert.equal(await link(), null);
+    assert.equal(await link('failed'), null);
+    assert.equal(await store.getGithub(user.id, project.id), null);
     gh.state.ids['acme/shop'] = 77;
     assert.deepEqual(await link(), { id: 77, private: true });
     gh.state.ids['acme/shop'] = 88;
     assert.deepEqual(await link(), { id: 77, private: true });
+  });
+
+  it('keeps the earlier link when GitHub does not say which repository the lessons go to', async () => {
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, user, call } = await setup(config, gh);
+    await store.addLesson(user.id, project.id, { kind: 'fact', text: 'Money is in pence.', path: null }, null, null);
+    const person = personCookie(await callback(app, session, { code: 'good-code', installation_id: '42', state: await installState(app, session, project.id) }));
+    const pick = (repo: string) => call('PUT', `/api/projects/${project.id}/github`, { repo }, person);
+    assert.equal((await pick('acme/shop')).status, 502);
+    assert.equal((await store.getGithub(user.id, project.id))!.repo, null);
+    gh.state.ids['acme/shop'] = 77;
+    assert.equal((await pick('acme/shop')).status, 200);
+    assert.deepEqual((await store.listLessons(user.id, project.id))[0]!.repo, { id: 77, private: true });
   });
 
   it('connects again when the app is already installed', async () => {

@@ -930,6 +930,42 @@ describe('learning from answers to review comments', () => {
     }
   });
 
+  async function onCredits(primary: () => Promise<string>, asked: string[] = []) {
+    const model = (name: string, run: () => Promise<string>) => ({ units: () => 0, run: async () => (asked.push(name), { text: await run(), cutOff: false }) });
+    const ctx = await setup({}, { aiCredits: { model: model('main', primary), backup: model('backup', async () => LESSON), dailyCap: 8000 } });
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'fast' });
+    const send = async (payload: unknown) => {
+      await ctx.hook('pull_request_review_comment', payload);
+      await ctx.settle();
+      return ctx.store.listLessons(ctx.user.id, ctx.project.id);
+    };
+    return { ...ctx, send, asked };
+  }
+
+  it('never sends the thread of a private repository to the backup provider', async () => {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      for (const [priv, models] of [[true, ['main']], [false, ['main', 'backup']]] as const) {
+        const { send, asked } = await onCredits(() => Promise.reject(new Error('upstream')));
+        const lessons = await send(answer({}, { repository: { id: 77, full_name: 'acme/shop', private: priv } }));
+        assert.deepEqual(asked, models);
+        assert.equal(lessons.length, priv ? 0 : 1);
+      }
+    } finally {
+      errors.mock.restore();
+    }
+  });
+
+  it('learns nothing when the owner took the right to teach away while the model was reading', async () => {
+    const ctx = await onCredits(async () => {
+      await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, { teach: 'admin', teachers: [], auto: ['false-alarm'] });
+      return LESSON;
+    });
+    assert.deepEqual(await ctx.send(answer()), []);
+    assert.deepEqual(ctx.asked, ['main']);
+  });
+
   it('remembers the linked repository of a lesson the owner types in, and saves nothing when GitHub is down', async () => {
     const { call, project, fake } = await ready();
     const add = () => call('POST', `/api/projects/${project.id}/memory`, { text: 'Prices are in cents.', kind: 'fact' });
@@ -1019,6 +1055,20 @@ describe('free AI credits', () => {
     assert.deepEqual(await review(), { ignored: true });
     assert.deepEqual(fake.calls, []);
     assert.equal(ai.calls.length, 0);
+  });
+
+  it('puts at most 5 points of a free review on lines, counting those of earlier reviews', async () => {
+    const lines = Array.from({ length: 8 }, (_, i) => `const row${i + 1} = ${i + 1};`);
+    const diff = `diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1,8 @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+    const reply = `Needs changes\n${lines.map((_, i) => `- x.ts:${i + 1} point ${i + 1}.`).join('\n')}`;
+    const earlier = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: 1, diff_hunk: `@@ -0,0 +1,8 @@\n+${lines[0]}`, body: 'Wrong' };
+    for (const [comments, on] of [[[], [1, 2, 3, 4, 5]], [[earlier], [2, 3, 4, 5]]] as const) {
+      const { review, fake } = await ready(undefined, { diff, comments: [...comments] }, freeAi({ reply }));
+      await review();
+      const { body, comments: posted } = fake.reviews[0]!.body;
+      assert.deepEqual(posted.map((c: { line: number }) => c.line), on);
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) assert.equal(body.includes(`point ${n}.`), !(on as readonly number[]).includes(n), `point ${n}`);
+    }
   });
 
   it('stops using a saved opt in once switched off', async () => {

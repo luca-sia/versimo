@@ -213,14 +213,27 @@ export function taughtIn(answer: string, known: readonly Lesson[]): (LessonWords
 /** The most of an answer that is read at all. GitHub allows 65,536 characters. */
 const REPLY_CHARS = 20_000;
 
+/** Leaves out code blocks made by indenting: lines moved in by four or more, after a blank line or at the start. */
+function withoutIndented(text: string): string {
+  let open = true;
+  return text
+    .split('\n')
+    .filter((row) => {
+      if (!row.trim()) return (open = true);
+      return !(open &&= /^(?: {4}| {0,3}\t)/.test(row));
+    })
+    .join('\n');
+}
+
 /** What the person wrote themselves: no quoted lines, code blocks, suggestions or hidden comments. */
 export const ownWords = (reply: string): string =>
-  reply
-    .slice(0, REPLY_CHARS)
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gm, '')
-    .replace(/^[ \t]*>.*$/gm, '')
-    .trim();
+  withoutIndented(
+    reply
+      .slice(0, REPLY_CHARS)
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+      .replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gm, '')
+      .replace(/^[ \t]*>.*$/gm, ''),
+  ).trim();
 
 /** Answers too short to hold a lesson, such as "Fixed, thanks", which are not worth a model call. */
 export const tooShortToTeach = (reply: string): boolean => (reply.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;

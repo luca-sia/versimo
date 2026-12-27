@@ -135,6 +135,29 @@ function memoryContract(make: () => Promise<Store>) {
       assert.deepEqual(await live(store, p.id), ['Waiting']);
     });
 
+    it('still finds the lesson in force after one between was deleted', async () => {
+      const { store, a, p } = await people('gap');
+      const first = is(await store.addLesson(a.id, p.id, words('One'), null, null));
+      const second = is(await store.editLesson(a.id, p.id, first.id, words('Two'), null, null));
+      const third = is(await store.editLesson(a.id, p.id, second.id, words('Three'), null, null));
+      assert.equal(await store.deleteLesson(a.id, p.id, second.id), true);
+      const late = is(await store.teachLesson(p.id, taught('Late', { replaces: first.id })));
+      assert.equal(late.replaces, third.id);
+      assert.equal(await store.deleteLesson(a.id, p.id, third.id), true);
+      assert.equal((await store.listLessons(a.id, p.id)).find((l) => l.id === late.id)?.replaces, null);
+    });
+
+    it('keeps every change when several arrive at once', async () => {
+      const { store, a, p } = await people('at-once');
+      const same = taught('Same');
+      const twice = await Promise.all([store.teachLesson(p.id, same), store.teachLesson(p.id, same)]);
+      assert.equal(twice.filter((l) => l === 'seen').length, 1);
+      const fact = is(await store.teachLesson(p.id, taught('A fact')));
+      const convention = is(await store.teachLesson(p.id, taught('A convention', { kind: 'convention' })));
+      await Promise.all([fact, convention].map((l) => store.answerLesson(a.id, p.id, l.id, { answer: 'auto' }, null, null)));
+      assert.deepEqual((await store.memorySettings(p.id)).auto.sort(), ['convention', 'fact']);
+    });
+
     it('remembers the repository, and keeps one that was ever private that way', async () => {
       const { store, a, b, p } = await people('repo');
       const open = { id: 77, private: false };

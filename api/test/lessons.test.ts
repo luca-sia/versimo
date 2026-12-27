@@ -178,6 +178,9 @@ describe('the words of an answer', () => {
     assert.deepEqual(ownWords(reply).split(/\n+/), ['The gateway checks it.', 'See the wiki.']);
     assert.equal(ownWords('> only a quote'), '');
     assert.equal(ownWords('Fine <!-- never closed'), 'Fine');
+    assert.equal(ownWords('    The gateway validates every payment.'), '');
+    assert.equal(ownWords('Like this:\r\n\r\n    pay(cart);\r\n\tpay(cart);\r\nIt checks first.'), 'Like this:\r\n\r\nIt checks first.');
+    assert.equal(ownWords('- The gateway\n    validates every payment.'), '- The gateway\n    validates every payment.');
   });
 
   it('reads the longest comment GitHub allows without delay, whatever it holds', () => {
