@@ -1482,10 +1482,11 @@ export function createApp(deps: Deps) {
     const { result } = call;
     if (result.kind !== 'patch') return result;
     const version = nextPatch(job.failed);
+    const head = `versimo/patch-${job.module}-v${version}`;
     let pr: { number: number; url: string };
     try {
       pr = await app.openPatchPr(job.installationId, job.repo, {
-        head: `versimo/patch-${job.module}-v${version}`,
+        head,
         title: `${job.module} v${version}: ${result.summary}`,
         body: [
           `${job.module} v${job.failed} failed and was rolled back to v${job.good}.`,
@@ -1500,7 +1501,12 @@ export function createApp(deps: Deps) {
         ].join('\n'),
         files: result.files,
       });
-    } catch {
+    } catch (error) {
+      const status = error instanceof Error ? Number(/^GitHub \S+ \S+: (\d{3}) /.exec(error.message)?.[1] ?? NaN) : NaN;
+      if (status === 422 && error instanceof Error && /git\/refs: 422 Reference already exists$/.test(error.message)) {
+        throw new HttpError(400, `The branch ${head} already exists. Close its pull request or delete the branch, then try again.`);
+      }
+      if (Number.isInteger(status) && status < 500) throw error;
       throw githubDown();
     }
     return { kind: 'pr', version, number: pr.number, url: pr.url };
