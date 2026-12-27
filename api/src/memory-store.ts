@@ -535,6 +535,11 @@ export class MemoryStore implements Store {
     return [...this.ended.values()].some((row) => row.sid === sid);
   }
 
+  async sessionActive(userId: string, sid?: string): Promise<boolean> {
+    if (![...this.users.values()].some((u) => u.id === userId)) return false;
+    return !sid || ![...this.ended.values()].some((row) => row.sid === sid);
+  }
+
   async getSlack(ownerId: string, projectId: string): Promise<string | null> {
     const row = this.projects.get(projectId);
     return row && row.ownerId === ownerId ? (row.slack ?? null) : null;
