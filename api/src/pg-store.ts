@@ -114,11 +114,25 @@ export class PgStore implements Store {
     return rows.map(toProject);
   }
 
-  async createProject(ownerId: string, name: string): Promise<Project> {
-    const [row] = await this.sql`
-      insert into projects (owner_id, name) values (${ownerId}, ${name})
-      returning id, name, created_at, updated_at`;
-    return toProject(row!);
+  async createProject(ownerId: string, name: string): Promise<Project>;
+  async createProject(ownerId: string, name: string, limit: number): Promise<Project | null>;
+  async createProject(ownerId: string, name: string, limit?: number): Promise<Project | null> {
+    if (limit === undefined) {
+      const [row] = await this.sql`
+        insert into projects (owner_id, name) values (${ownerId}, ${name})
+        returning id, name, created_at, updated_at`;
+      return toProject(row!);
+    }
+    return this.sql.begin(async (tx): Promise<Project | null> => {
+      // Lock the owner's row so parallel creates line up and count accurately.
+      await tx`select id from users where id = ${ownerId} for update`;
+      const [count] = await tx`select count(*)::int as n from projects where owner_id = ${ownerId}`;
+      if (count!.n >= limit) return null;
+      const [row] = await tx`
+        insert into projects (owner_id, name) values (${ownerId}, ${name})
+        returning id, name, created_at, updated_at`;
+      return toProject(row!);
+    });
   }
 
   async listProjectIds(): Promise<string[]> {

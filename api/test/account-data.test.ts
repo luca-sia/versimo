@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -6,7 +7,7 @@ import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
 import { ACCOUNT_DATA_EVENT, fakeIdp, goodCode, ISSUER, LOGOUT_EVENT, newKey, type FakeIdp, type Tamper } from './idp.js';
-import { MemoryBucket } from './updates-helpers.js';
+import { DEPLOY_KEY, MemoryBucket, READ_KEY } from './updates-helpers.js';
 
 const config: Config = {
   issuer: ISSUER,
@@ -272,6 +273,49 @@ describe('the account-data address', () => {
     assert.deepEqual(await res.json(), { status: 'erased' });
     for (const key of mineKeys) assert.equal(bucket.objects.has(key), false, key);
     assert.equal(bucket.objects.has(otherKey), true);
+  });
+
+  it('revokes project keys before deleting update files and lets a retry finish after a bucket failure', async () => {
+    const hex = (v: string) => createHash('sha256').update(v).digest('hex');
+    const idp = fakeIdp('test-user', 'Test User');
+    const store = new MemoryStore();
+    const bucket = new MemoryBucket();
+    const app = createApp({ store, config, fetch: idp.fetch, updates: { bucket } });
+    const mine = await person(store, 'test-user', 'Test User');
+    await store.setKey(mine.user.id, mine.project.id, 'read', hex(READ_KEY));
+    await store.setKey(mine.user.id, mine.project.id, 'deploy', hex(DEPLOY_KEY));
+    const assetKey = `updates/${mine.project.id}/assets/${'a'.repeat(43)}`;
+    await bucket.put(assetKey, 'x');
+
+    let seenRead: number | null = null;
+    let seenDeploy: number | null = null;
+    let failOnce = true;
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.delete = async (key: string) => {
+      if (seenRead === null) {
+        seenRead = (await app(new Request(`${config.appOrigin}/api/records/${READ_KEY}/checkout.json`))).status;
+        seenDeploy = (
+          await app(new Request(`${config.appOrigin}/api/deploy/modules`, { headers: { authorization: `Bearer ${DEPLOY_KEY}` } }))
+        ).status;
+      }
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('r2 down');
+      }
+      return realDelete(key);
+    };
+
+    const first = await post(app, await idp.accountDataToken('erase'));
+    assert.equal(first.status, 500);
+    assert.equal(seenRead, 404);
+    assert.equal(seenDeploy, 401);
+    assert.equal(bucket.objects.has(assetKey), true);
+
+    const retry = await post(app, await idp.accountDataToken('erase'));
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { status: 'erased' });
+    assert.equal(bucket.objects.has(assetKey), false);
+    assert.equal(await store.findUser(ISSUER, 'test-user'), null);
   });
 
   it('acts on a token once', async () => {

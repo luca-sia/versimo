@@ -167,6 +167,8 @@ export interface Store {
   upsertUser(identity: Identity): Promise<User>;
   listProjects(ownerId: string): Promise<Project[]>;
   createProject(ownerId: string, name: string): Promise<Project>;
+  /** Creates a project only when the owner has fewer than `limit` projects, in one step. Null at the limit. */
+  createProject(ownerId: string, name: string, limit: number): Promise<Project | null>;
   /** Null when the project does not exist or belongs to someone else. */
   getProject(ownerId: string, projectId: string): Promise<Project | null>;
   renameProject(ownerId: string, projectId: string, name: string): Promise<Project | null>;
