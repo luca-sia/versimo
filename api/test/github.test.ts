@@ -45,6 +45,8 @@ interface GitHubState {
   /** Status code or error for listing tags on a repository. */
   tagFailure: Record<string, number | Error>;
   calls: string[];
+  /** GitHub ids of the repositories it answers for. */
+  ids: Record<string, number>;
 }
 
 function fakeGitHub(state: Partial<GitHubState> = {}) {
@@ -58,6 +60,7 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
     repoFailure: {},
     tagFailure: {},
     calls: [],
+    ids: {},
     ...state,
   };
   const f = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -91,6 +94,8 @@ function fakeGitHub(state: Partial<GitHubState> = {}) {
       const seen = s.userRepos[id] ?? Object.fromEntries((s.repos[id] ?? []).map((name) => [name, true]));
       return Response.json({ repositories: Object.entries(seen).map(([full_name, push]) => ({ full_name, permissions: { pull: true, push } })) });
     }
+    const id = s.ids[url.pathname.replace('/repos/', '')];
+    if (id) return Response.json({ id, private: false });
     const tagMatch = /^\/repos\/([^/]+)\/([^/]+)\/tags$/.exec(url.pathname);
     if (tagMatch) {
       const repo = `${tagMatch[1]}/${tagMatch[2]}`;
@@ -277,6 +282,36 @@ describe('connect a repo', () => {
     const put = await call('PUT', `/api/projects/${project.id}/github`, { repo: 'ACME/shop' }, person);
     assert.equal(put.status, 200);
     assert.deepEqual(await put.json(), { github: { installationId: 42, repo: 'acme/shop' }, imported: ['billing'] });
+  });
+
+  it('ties lessons typed in earlier to the first repository, and links none while GitHub does not say which it is', async () => {
+    const gh = fakeGitHub();
+    const { app, session, project, store, user } = await setup(config, gh);
+    await store.addLesson(user.id, project.id, { kind: 'fact', text: 'Money is in pence.', path: null }, null, null);
+    const link = async (result = 'connected') => {
+      const res = await callback(app, session, { code: 'good-code', state: await connectState(app, session, project.id) });
+      assert.equal(res.headers.get('location'), `/app?project=${project.id}&github=${result}`);
+      return (await store.listLessons(user.id, project.id))[0]!.repo;
+    };
+    assert.equal(await link('failed'), null);
+    assert.equal(await store.getGithub(user.id, project.id), null);
+    gh.state.ids['acme/shop'] = 77;
+    assert.deepEqual(await link(), { id: 77, private: true });
+    gh.state.ids['acme/shop'] = 88;
+    assert.deepEqual(await link(), { id: 77, private: true });
+  });
+
+  it('keeps the earlier link when GitHub does not say which repository the lessons go to', async () => {
+    const gh = fakeGitHub({ repos: { 42: ['acme/blog', 'acme/shop'] } });
+    const { app, session, project, store, user, call } = await setup(config, gh);
+    await store.addLesson(user.id, project.id, { kind: 'fact', text: 'Money is in pence.', path: null }, null, null);
+    const person = personCookie(await callback(app, session, { code: 'good-code', installation_id: '42', state: await installState(app, session, project.id) }));
+    const pick = (repo: string) => call('PUT', `/api/projects/${project.id}/github`, { repo }, person);
+    assert.equal((await pick('acme/shop')).status, 502);
+    assert.equal((await store.getGithub(user.id, project.id))!.repo, null);
+    gh.state.ids['acme/shop'] = 77;
+    assert.equal((await pick('acme/shop')).status, 200);
+    assert.deepEqual((await store.listLessons(user.id, project.id))[0]!.repo, { id: 77, private: true });
   });
 
   it('connects again when the app is already installed', async () => {

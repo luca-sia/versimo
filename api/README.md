@@ -159,9 +159,30 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
 - Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, stops its keys, deletes them, and then deletes the rows, so a delete that fails part way can be asked for again. Without the bucket the update routes answer 503.
 
+## The memory of AI reviews
+
+Short lessons that a team taught, private to one project. Every review reads up to 10 that fit the change: first those about a changed file or folder, then those that share words with the change. They come after the instructions and the repository's own files, and those win when they disagree.
+
+- A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
+- What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project.
+- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, the next time any project's memory is read, deleted ones at once.
+- A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. One typed in before a repository was linked belongs to the first one, as private, and that link is refused until GitHub says which repository it is. A public repository gets only lessons known to be from a public one, and unknown counts as private. Lessons go to the backup AI provider only when all of them were taught in public, and an answer in a private repository never does.
+- A project holds up to 200 lessons in force and 100 waiting.
+
+An answer to one of Versimo's own comments on a line can teach it. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, and bots never do. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/projects/:id/memory` | `{ lessons, settings }`, newest first, with history |
+| `POST /api/projects/:id/memory` `{ text, kind, path? }` | Adds a lesson, in force at once |
+| `PUT /api/projects/:id/memory/:lesson` `{ text, kind, path? }` | Puts new words in force in its place |
+| `DELETE /api/projects/:id/memory/:lesson` | Deletes it at once |
+| `POST /api/projects/:id/memory/:lesson/answer` `{ answer }` | `yes`, `no`, `auto`, or `amend` with the new words |
+| `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin` or `named`, and `auto` holds the kinds that need no answer |
+
 ## AI review on your own key
 
-With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
+With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review reports bugs, security problems, data loss, broken backwards compatibility, missing tests and anything that makes a rollback unsafe. It skips style, and starts with "Looks good" or "Needs changes".
@@ -184,7 +205,7 @@ Every AI review, on an own key or on free credits, looks for these files and use
 
 - They are read from the root of the default branch, never from the pull request, so an author cannot change the rules for their own review. A change to a guide counts once it is merged.
 - The guide is background. The prompt tells the model that it cannot approve a change or hide a finding.
-- At most 32,000 bytes in all are sent on an own key and 8,000 on free credits, in the order above. A longer guide is cut at a whole line. On free credits it is cut further, or left out, before it could make a change too big to review. A full 8,000 bytes adds about 11 neurons to a review (an estimate).
+- At most 32,000 bytes in all are sent on an own key and 8,000 on free credits, in the order above. A longer guide is cut at a whole line. On free credits it is cut further, or left out, before it could make a change too big to review. A full 8,000 bytes adds about 65 neurons to a review (an estimate).
 - The comment ends with the files that were read, and says when only the start of one was.
 - When GitHub does not answer within four seconds, including while getting the installation token, the review goes ahead without the guide.
 - Nothing from the guide is stored. It goes to the same model as the change.
@@ -204,10 +225,10 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 
 On when the Worker has both the Workers AI binding `AI` and the var `AI_CREDITS_DAILY_NEURONS` (see `wrangler.jsonc`). Migration `0013_ai_credits.sql` must run first. No key is needed.
 
-- Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on a basic model (GLM 4.7 Flash on Cloudflare Workers AI), not on Claude. Cloudflare does not train on the prompts or keep them.
+- Each person gets 100 credits a calendar month (UTC). One review or one patch draft is one credit, on a basic model on Cloudflare Workers AI, not on Claude: gpt-oss-120b for reviews and GLM 4.7 Flash for patch drafts. Cloudflare does not train on the prompts or keep them.
 - A project asks for them with `PUT /api/projects/:id/ai` `{ "quality": "fast" }` and no key. No code is sent to the free model for a project that has not asked. A saved own key always wins.
-- Everyone on the free plan shares a daily cap in neurons, never above the 10,000 a day that Cloudflare gives free. A call first reserves the most it could cost, then settles to what it did cost. About 80 ordinary reviews fit in 8,000 neurons (an estimate), and about 10 at the size limit.
-- A free call sends at most 90,000 bytes of prompt and asks for at most 8,000 tokens. A change too big to send takes no credit.
+- Everyone on the free plan shares a daily cap in neurons, never above the 10,000 a day that Cloudflare gives free. A call first reserves the most it could cost, then settles to what it did cost. About 30 ordinary reviews fit in 8,000 neurons, for everyone together (an estimate from the size of 54 pull requests in our own repositories, about 250 neurons each). A review at the size limit reserves about 3,100, so only two or three of those fit.
+- A free call sends at most 90,000 bytes of prompt and asks for at most 3,000 tokens for a review, the model's thinking included, and 8,000 for a patch draft. A change too big to send takes no credit.
 - A call that fails, or answers with nothing readable, gives the person's credit back. Its neurons stay counted, because Cloudflare may have used them.
 - A free job has 22 seconds, reading from GitHub included, inside the 30 seconds a Worker has after its answer. A call still running then is stopped. The credit stays used and the pull request gets a note.
 - When a person's 100 are used up, or the day's cap is reached, a new pull request gets a note that says which.
@@ -224,9 +245,9 @@ Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two sett
 
 ### Checking the model
 
-The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends four short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), a clean file that must get `Looks good`, and a change that is only wrong by a rule in the repository's guide. Each bug case also checks that one point of the answer names the bug and its place, not just `Needs changes`. A run can cost at most 1,216 neurons in total (under 13% of the 10,000 free neurons a day), worked out from the input size, `FREE_MAX_TOKENS` (8,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
+The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends four short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), a clean file that must get `Looks good`, and a change that is only wrong by a rule in the repository's guide. Each bug case also checks that one point of the answer names the bug and its place, not just `Needs changes`. A run can cost at most 1,186 neurons in total (under 12% of the 10,000 free neurons a day), worked out from the input size, `FREE_REVIEW_MAX_TOKENS` (3,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
 
-To choose a prompt or a model, fill in `compare` on the same workflow, or run `npm run ai-compare -- now,now-checked 3`. It sends eight made up changes, four broken and four clean, to each variant in `scripts/ai-compare.ts`, several times. It reports the bugs found, the false alarms on clean code, the neurons and the time, and prints every answer. It counts a bug when one point names both the bug and its place, as `ai-check` does. That can still be wrong, so read the answers before you choose. `now` is the prompt in use, and `now-checked` asks the model a second time to take out the points it cannot prove. It stops before it could pass 2,000 neurons, which with the app's cap of 8,000 is what Cloudflare gives free in a day.
+To choose a prompt or a model, fill in `compare` on the same workflow, or run `npm run ai-compare -- now,now-low 3`. It sends nine changes, five broken and four clean, to each variant in `scripts/ai-compare.ts`, several times. It reports the bugs found, the false alarms on clean code, the neurons and the time, and prints every answer. The first change is two real files of this repository with one bug put in, so it shows the time and cost of a review of ordinary size. It counts a bug when one point names both the bug and its place, as `ai-check` does. That can still be wrong, so read the answers before you choose. `now` is the model and prompt in use, and `now-low` is the same with less thinking. `glm` is what ran before. It stops before it could pass 2,000 neurons, which with the app's cap of 8,000 is what Cloudflare gives free in a day.
 
 ## Keys in the KMS
 
@@ -255,6 +276,8 @@ select created_at, app, client, page, message from issue_reports order by create
 `migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
 
 `migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
+
+`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). Both go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
 ## Issue reports
 
@@ -392,6 +415,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0018_issue_report_forwarding.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0021_review_memory.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

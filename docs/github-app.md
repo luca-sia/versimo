@@ -28,7 +28,7 @@ For a module with no record yet, Versimo starts one from its tags: current is th
 | Contents | Write | Read code, tags and the [guide files](../api/README.md#the-repository-guide) the AI review uses, and create the branch a pull request comes from |
 | Pull requests | Write | Open pull requests, turn on auto merge and post the AI review |
 
-Events: `create` (a new tag adds its module) and `pull_request` (AI review on opened, reopened, pushed to or ready pull requests when the project has an AI key or free credits). GitHub also sends `installation` events, so uninstalling the app disconnects its projects.
+Events: `create` (a new tag adds its module) and `pull_request` (AI review on opened, reopened, pushed to or ready pull requests when the project has an AI key or free credits), and `pull_request_review_comment` (an answer to one of Versimo's review comments can teach the project's review memory). An app registered before December 2026 has to be given the last one by hand, under Permissions and events. GitHub also sends `installation` events, so uninstalling the app disconnects its projects.
 
 GitHub has no permission for "create branches but not push to main". Contents write is the narrowest level that lets an app open a pull request from its own branch. Versimo keeps the promise in two ways:
 

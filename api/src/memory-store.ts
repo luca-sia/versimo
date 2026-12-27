@@ -23,6 +23,7 @@ import type {
   User,
 } from './store.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
+import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -61,6 +62,8 @@ export class MemoryStore implements Store {
     tries: number;
     refused?: boolean;
   })[] = [];
+  private lessons: (Lesson & { projectId: string; sourceId: number | null })[] = [];
+  private memory = new Map<string, MemorySettings>();
   private credits = new Map<string, Map<string, number>>();
   private creditDays = new Map<string, number>();
   private ids = 0;
@@ -480,6 +483,8 @@ export class MemoryStore implements Store {
     this.archive = this.archive.filter((a) => a.projectId !== projectId);
     this.archived.delete(projectId);
     for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
+    this.lessons = this.lessons.filter((l) => l.projectId !== projectId);
+    this.memory.delete(projectId);
     this.erased.add(projectId);
   }
 
@@ -575,6 +580,130 @@ export class MemoryStore implements Store {
     return this.projects.get(projectId)?.aiInstructions ?? null;
   }
 
+  private owns(ownerId: string, projectId: string): boolean {
+    return this.projects.get(projectId)?.ownerId === ownerId;
+  }
+
+  private lessonsOf(projectId: string, status?: Lesson['status']) {
+    const cutoff = Date.now() - LESSON_KEEP_DAYS * 86_400_000;
+    const old = new Set(this.lessons.filter((l) => l.endedAt !== null && Date.parse(l.endedAt) <= cutoff).map((l) => l.id));
+    if (old.size) {
+      this.lessons = this.lessons.filter((l) => !old.has(l.id));
+      for (const l of this.lessons) if (l.replaces && old.has(l.replaces)) l.replaces = null;
+    }
+    return this.lessons.filter((l) => l.projectId === projectId && (!status || l.status === status));
+  }
+
+  private newLesson(projectId: string, words: LessonWords, over: Partial<Lesson> & Pick<Lesson, 'status'>, sourceId: number | null = null): Lesson {
+    const lesson = {
+      id: this.id(),
+      ...pickWords(words),
+      replaces: null,
+      source: null,
+      repo: null,
+      approvedBy: null,
+      createdAt: new Date().toISOString(),
+      endedAt: null,
+      ...over,
+      projectId,
+      sourceId,
+    };
+    this.lessons.unshift(lesson);
+    return bare(lesson);
+  }
+
+  /** Ends the live lesson that another one takes the place of. */
+  private replaceLesson(projectId: string, id: string | null, by: string): void {
+    const old = this.lessonsOf(projectId, 'live').find((l) => l.id === id);
+    if (!old) return;
+    // Held lessons that were to replace the old one now replace the new one, so a later yes leaves one in force.
+    for (const l of this.lessonsOf(projectId, 'held')) if (l.replaces === id && l.id !== by) l.replaces = by;
+    Object.assign(old, { status: 'replaced', endedAt: new Date().toISOString() });
+  }
+
+  async listLessons(ownerId: string, projectId: string): Promise<Lesson[]> {
+    return this.owns(ownerId, projectId) ? this.lessonsOf(projectId).map(bare) : [];
+  }
+
+  async liveLessons(projectId: string): Promise<Lesson[]> {
+    return this.lessonsOf(projectId, 'live').map(bare);
+  }
+
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
+    if (!this.owns(ownerId, projectId)) return null;
+    if (this.lessonsOf(projectId, 'live').length >= MAX_LIVE_LESSONS) return 'full';
+    return this.newLesson(projectId, words, { status: 'live', repo, approvedBy: by });
+  }
+
+  async tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void> {
+    if (!this.owns(ownerId, projectId)) return;
+    for (const lesson of this.lessonsOf(projectId)) lesson.repo ??= { id: repoId, private: true };
+  }
+
+  async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
+    if (!this.projects.has(projectId)) return null;
+    if (this.lessonsOf(projectId).some((l) => l.sourceId === taught.source.id)) return 'seen';
+    const live = this.lessonsOf(projectId, 'live');
+    // It may have been replaced while the model was reading, so this follows it to the one in force now.
+    let replaces = taught.replaces;
+    while (replaces && !live.some((l) => l.id === replaces)) {
+      replaces = this.lessonsOf(projectId).find((l) => l.replaces === replaces && (l.status === 'live' || l.status === 'replaced'))?.id ?? null;
+    }
+    const room = live.length - (replaces ? 1 : 0) < MAX_LIVE_LESSONS;
+    const auto = room && this.settingsOf(projectId).auto.includes(taught.kind);
+    if (!auto && this.lessonsOf(projectId, 'held').length >= MAX_HELD_LESSONS) return 'full';
+    const { id, ...source } = taught.source;
+    const lesson = this.newLesson(projectId, taught, { status: auto ? 'live' : 'held', replaces, source, repo: taught.repo, approvedBy: auto ? 'auto' : null }, id);
+    if (auto) this.replaceLesson(projectId, replaces, lesson.id);
+    return lesson;
+  }
+
+  async answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
+    const row = this.owns(ownerId, projectId) ? this.lessonsOf(projectId, 'held').find((l) => l.id === id) : undefined;
+    if (!row) return null;
+    if (answer.answer === 'no') return bare(Object.assign(row, { status: 'refused', endedAt: new Date().toISOString() }));
+    const live = this.lessonsOf(projectId, 'live');
+    if (live.length - (live.some((l) => l.id === row.replaces) ? 1 : 0) >= MAX_LIVE_LESSONS) return 'full';
+    this.replaceLesson(projectId, row.replaces, id);
+    Object.assign(row, { status: 'live', approvedBy: by }, answer.answer === 'amend' ? { ...pickWords(answer.words), repo: repoAfterEdit(row.repo, repo) } : {});
+    if (answer.answer === 'auto') {
+      const settings = this.settingsOf(projectId);
+      this.memory.set(projectId, { ...settings, auto: [...new Set([...settings.auto, row.kind])] });
+    }
+    return bare(row);
+  }
+
+  async editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null> {
+    const old = this.owns(ownerId, projectId) ? this.lessonsOf(projectId, 'live').find((l) => l.id === id) : undefined;
+    if (!old) return null;
+    const lesson = this.newLesson(projectId, words, { status: 'live', replaces: id, source: old.source, repo: repoAfterEdit(old.repo, repo), approvedBy: by });
+    this.replaceLesson(projectId, id, lesson.id);
+    return lesson;
+  }
+
+  async deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean> {
+    const gone = this.owns(ownerId, projectId) ? this.lessonsOf(projectId).find((l) => l.id === id) : undefined;
+    if (!gone) return false;
+    this.lessons = this.lessons.filter((l) => l.id !== id);
+    // The history closes up around it, so an older lesson still leads to the one in force.
+    for (const l of this.lessons) if (l.replaces === id) l.replaces = l.status === 'held' ? null : gone.replaces;
+    return true;
+  }
+
+  private settingsOf(projectId: string): MemorySettings {
+    return structuredClone(this.memory.get(projectId) ?? DEFAULT_MEMORY_SETTINGS);
+  }
+
+  async memorySettings(projectId: string): Promise<MemorySettings> {
+    return this.settingsOf(projectId);
+  }
+
+  async setMemorySettings(ownerId: string, projectId: string, settings: MemorySettings): Promise<boolean> {
+    if (!this.owns(ownerId, projectId)) return false;
+    this.memory.set(projectId, structuredClone(settings));
+    return true;
+  }
+
   async findUser(issuer: string, subject: string): Promise<User | null> {
     return this.users.get(`${issuer} ${subject}`) ?? null;
   }
@@ -598,6 +727,12 @@ export class MemoryStore implements Store {
     this.usedTokens.set(jti, Date.now());
     return true;
   }
+}
+
+const pickWords = ({ kind, text, path }: LessonWords): LessonWords => ({ kind, text, path });
+
+function bare({ projectId: _, sourceId: __, ...lesson }: Lesson & { projectId: string; sourceId: number | null }): Lesson {
+  return structuredClone(lesson);
 }
 
 function strip({ ownerId: _, github: __, posthog: ___, keys: ____, ai: _____, slack: ______, aiInstructions: _______, ...project }: ProjectRow): Project {

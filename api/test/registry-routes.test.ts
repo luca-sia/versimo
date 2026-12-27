@@ -326,13 +326,16 @@ registrySuite('memory store');
 // Runs when DATABASE_URL points at an empty Postgres. CI starts Postgres 18 for it.
 const url = process.env.DATABASE_URL;
 if (url) {
-  const schema = 'versimo_registry_routes_test';
+  // Its own database, because store.test.ts runs at the same time and the migrations make a schema of their own.
+  const database = 'versimo_registry_routes_test';
+  const own = new URL(url);
+  own.pathname = `/${database}`;
   const admin = postgres(url, { max: 1, onnotice: () => {} });
-  const sql = postgres(url, { connection: { search_path: schema }, onnotice: () => {} });
+  const sql = postgres(own.href, { onnotice: () => {} });
   before(async () => {
-    await admin.unsafe(`drop schema if exists ${schema} cascade`);
-    await admin.unsafe(`create schema ${schema}`);
-    const one = postgres(url, { max: 1, connection: { search_path: schema }, onnotice: () => {} });
+    await admin.unsafe(`drop database if exists ${database}`);
+    await admin.unsafe(`create database ${database}`);
+    const one = postgres(own.href, { max: 1, onnotice: () => {} });
     for (const m of loadMigrations(fileURLToPath(new URL('../migrations/', import.meta.url)))) {
       await one.unsafe(m.sql).simple();
     }
@@ -340,7 +343,7 @@ if (url) {
   });
   after(async () => {
     await sql.end();
-    await admin.unsafe(`drop schema if exists ${schema} cascade`);
+    await admin.unsafe(`drop database if exists ${database}`);
     await admin.end();
   });
   registrySuite('postgres store', () => new PgStore(sql));
