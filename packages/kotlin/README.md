@@ -20,7 +20,7 @@ repositories {
     }
 }
 
-dependencies { implementation("dev.versimo:versimo:0.6.0") }
+dependencies { implementation("dev.versimo:versimo:0.6.1") }
 ```
 
 To use a checkout instead, run `gradle publishToMavenLocal` in `packages/kotlin` and add `mavenLocal()` to your repositories.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "versimo"
-version = "0.6.0"
+version = "0.6.1"
 description = "Release model with no staging. Resolve last, current and next versions of a module for each user."
 readme = "README.md"
 license = "MIT"
