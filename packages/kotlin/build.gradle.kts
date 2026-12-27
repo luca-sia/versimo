@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.versimo"
-version = "0.6.0"
+version = "0.6.1"
 
 repositories {
     mavenCentral()
