@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { draftNext, promote as promoteRecord, rollback as rollbackRecord, setRollout, type ModuleRecord } from '../../src/index.js';
 import type { DeployClient, DeployModule } from '../../src/index.js';
-import { answersHealthy, builtFrom, CommandError, next, nextPatch, promote, rollback, rollout, runCommand, status, type ReleaseDeps } from '../scripts/release.js';
+import { builtFrom, CommandError, next, nextPatch, probeHealth, promote, rollback, rollout, runCommand, status, waitHealthy, type HealthAnswer, type ReleaseDeps } from '../scripts/release.js';
 
 /** A fake Cloudflare (versions with tags and a traffic split) and a fake versimo.dev record. */
 function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promoteFails?: 'before' | 'after'; deployFailsOnce?: string; rolloutFails?: boolean; secretChangedFor?: string[]; rollbackCancels?: boolean; networkFailures?: number; networkFailsOn?: string } = {}) {
@@ -97,11 +97,13 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
   const lines: string[] = [];
   const waits: number[] = [];
   const checked: Array<string | undefined> = [];
+  const replaced: Array<string | undefined> = [];
   const deps: ReleaseDeps = {
     versimo,
     run,
-    healthy: async (versionId) => {
+    healthy: async (versionId, oldId) => {
       checked.push(versionId);
+      replaced.push(oldId);
       return opts.healthy ?? true;
     },
     log: (l) => lines.push(l),
@@ -112,7 +114,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     versions.push({ id: 'cf-secret' });
     split = [{ version_id: 'cf-secret', percentage: 100 }];
   };
-  return { deps, calls, uploads, waits, deploys, forced, lines, checked, secretPut, rec: () => rec, split: () => split };
+  return { deps, calls, uploads, waits, deploys, forced, lines, checked, replaced, secretPut, rec: () => rec, split: () => split };
 }
 
 describe('API release through Versimo', () => {
@@ -130,6 +132,7 @@ describe('API release through Versimo', () => {
     assert.deepEqual(t.deploys.at(-1), ['cf-v1.1.0@100%']);
     assert.deepEqual([t.rec().last, t.rec().current, t.rec().next], ['1.0.0', '1.1.0', null]);
     assert.deepEqual(t.checked, ['cf-v1.1.0'], 'the health check asks for the promoted version');
+    assert.deepEqual(t.replaced, ['cf-untagged'], 'and knows which version it replaces');
   });
 
   it('puts all traffic back on current when next fails its health check after promote', async () => {
@@ -628,25 +631,132 @@ describe('runCommand', () => {
   });
 });
 
-describe('answersHealthy', () => {
-  const reply = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
-  it('needs 200, status ok, db ok and the real read path ok', async () => {
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'ok' }), 'https://v.test'), true);
-    assert.equal(await answersHealthy(reply(503, { status: 'error', db: 'error', read: 'error' }), 'https://v.test'), false);
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'error', read: 'ok' }), 'https://v.test'), false);
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok' }), 'https://v.test'), false, 'a bare db ok without proof of the read path is not healthy');
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'error' }), 'https://v.test'), false);
+describe('probeHealth', () => {
+  const reply = (status: number, body: string) => (async () => new Response(body, { status })) as unknown as typeof fetch;
+
+  it('reads the status, db, read and version of an answer', async () => {
+    const body = JSON.stringify({ status: 'ok', db: 'ok', read: 'ok', version: 'cf-v1.1.0' });
+    assert.deepEqual(await probeHealth(reply(200, body), 'https://v.test'), { status: 200, ok: true, db: 'ok', read: 'ok', version: 'cf-v1.1.0' });
   });
-  it('with a version id, needs that version to be the one answering', async () => {
-    const live = reply(200, { status: 'ok', db: 'ok', read: 'ok', version: 'cf-v1.1.0' });
-    assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.1.0'), true);
-    assert.equal(await answersHealthy(live, 'https://v.test', 'cf-v1.2.0'), false);
-    assert.equal(await answersHealthy(reply(200, { status: 'ok', db: 'ok', read: 'ok' }), 'https://v.test', 'cf-v1.1.0'), false);
+
+  it('is healthy only with 200, status ok, db ok and the real read path ok', async () => {
+    const ok = async (status: number, body: object) => (await probeHealth(reply(status, JSON.stringify(body)), 'https://v.test')).ok;
+    assert.equal(await ok(200, { status: 'ok', db: 'ok', read: 'ok' }), true);
+    assert.equal(await ok(503, { status: 'ok', db: 'ok', read: 'ok' }), false);
+    assert.equal(await ok(503, { status: 'error', db: 'error', read: 'error' }), false);
+    assert.equal(await ok(200, { status: 'ok', db: 'error', read: 'ok' }), false);
+    assert.equal(await ok(200, { status: 'ok', db: 'ok' }), false, 'a bare db ok without proof of the read path is not healthy');
+    assert.equal(await ok(200, { status: 'ok', db: 'ok', read: 'error' }), false);
   });
-  it('a network error is unhealthy, not a crash', async () => {
+
+  it('a network error or a page that is not JSON is unhealthy, not a crash', async () => {
     const broken = (async () => {
       throw new Error('offline');
     }) as unknown as typeof fetch;
-    assert.equal(await answersHealthy(broken, 'https://v.test'), false);
+    assert.deepEqual(await probeHealth(broken, 'https://v.test'), { status: null, ok: false, db: null, read: null, version: null });
+    for (const body of ['<html>error</html>', 'null', '']) {
+      assert.deepEqual(await probeHealth(reply(502, body), 'https://v.test'), { status: 502, ok: false, db: null, read: null, version: null });
+    }
+  });
+
+  it('keeps only expected values, because the lines go to a public log', async () => {
+    const body = JSON.stringify({ status: 'ok', db: 'postgres://db.internal', read: { host: 'x' }, version: 'https://db.internal/a b' });
+    assert.deepEqual(await probeHealth(reply(200, body), 'https://v.test'), { status: 200, ok: false, db: null, read: null, version: null });
+  });
+});
+
+describe('waitHealthy', () => {
+  const answer = (version: string | null, ok = true): HealthAnswer => ({ status: ok ? 200 : 503, ok, db: ok ? 'ok' : 'error', read: ok ? 'ok' : 'error', version });
+  const silence: HealthAnswer = { status: null, ok: false, db: null, read: null, version: null };
+  const OLD = answer('cf-old');
+  const NEW = answer('cf-new');
+
+  /** Runs on a fake clock. The answers come in order and the last one repeats. */
+  function waiting(...answers: HealthAnswer[]) {
+    let ms = 0;
+    let tries = 0;
+    const lines: string[] = [];
+    const run = (versionId?: string, oldId?: string) =>
+      waitHealthy(
+        {
+          probe: async () => answers[Math.min(tries++, answers.length - 1)]!,
+          sleep: async (wait) => void (ms += wait),
+          now: () => ms,
+          log: (line) => lines.push(line),
+        },
+        versionId,
+        oldId,
+      );
+    return { run, lines, tries: () => tries, seconds: () => ms / 1000 };
+  }
+
+  it('passes at once when the new version answers healthy', async () => {
+    const w = waiting(NEW);
+    assert.equal(await w.run('cf-new', 'cf-old'), true);
+    assert.deepEqual([w.tries(), w.seconds()], [1, 0]);
+  });
+
+  it('keeps waiting past 5 tries while the old version still answers healthy', async () => {
+    const w = waiting(...Array<HealthAnswer>(10).fill(OLD), NEW);
+    assert.equal(await w.run('cf-new', 'cf-old'), true);
+    assert.deepEqual([w.tries(), w.seconds()], [11, 30]);
+  });
+
+  it('gives up after 60 seconds when the switch never comes', async () => {
+    const w = waiting(OLD);
+    assert.equal(await w.run('cf-new', 'cf-old'), false);
+    assert.equal(w.seconds(), 60);
+  });
+
+  for (const [name, bad] of [
+    ['the new version answers unhealthy', answer('cf-new', false)],
+    ['the old version answers unhealthy', answer('cf-old', false)],
+    ['nothing answers', silence],
+    ['a third version answers', answer('cf-other')],
+    ['no version is named', answer(null)],
+  ] as const) {
+    it(`gives up after 5 tries when ${name}`, async () => {
+      const w = waiting(bad);
+      assert.equal(await w.run('cf-new', 'cf-old'), false);
+      assert.deepEqual([w.tries(), w.seconds()], [5, 12]);
+    });
+  }
+
+  it('counts 5 bad tries in all, also after or between answers from the old version', async () => {
+    const bad = answer('cf-new', false);
+    const w = waiting(OLD, OLD, bad, OLD, bad, bad, bad, bad, NEW);
+    assert.equal(await w.run('cf-new', 'cf-old'), false);
+    assert.equal(w.tries(), 8);
+  });
+
+  it('without the old version, another version answering gets 5 tries', async () => {
+    const w = waiting(OLD);
+    assert.equal(await w.run('cf-new'), false);
+    assert.equal(w.tries(), 5);
+  });
+
+  it('without a version, any healthy answer passes', async () => {
+    assert.equal(await waiting(OLD).run(), true);
+  });
+
+  it('logs every try with its fields and the seconds since the switch, and nothing else', async () => {
+    const w = waiting(OLD, silence, NEW);
+    assert.equal(await w.run('cf-new', 'cf-old'), true);
+    assert.deepEqual(w.lines, [
+      'health try 1, 0s after the switch: status 200, db ok, read ok, version cf-old',
+      'health try 2, 3s after the switch: status none, db none, read none, version none',
+      'health try 3, 6s after the switch: status 200, db ok, read ok, version cf-new',
+    ]);
+  });
+
+  it('a promote whose switch never comes still goes back to current', async () => {
+    const t = setup();
+    await next(t.deps, '1.1.0');
+    const w = waiting(answer('cf-untagged'));
+    t.deps.healthy = w.run;
+    await assert.rejects(promote(t.deps), /failed its health check[\s\S]*back on v1\.0\.0/);
+    assert.equal(w.seconds(), 60);
+    assert.deepEqual(t.split(), [{ version_id: 'cf-untagged', percentage: 100 }]);
+    assert.deepEqual([t.rec().current, t.rec().rollout], ['1.0.0', 0]);
   });
 });

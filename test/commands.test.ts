@@ -227,3 +227,24 @@ test('parseArgs refuses an extra positional after a flag instead of overwriting 
   assert.deepEqual(parseArgs(findCommand('rollout')!, ['--share', '25', 'app']), { module: 'app', share: 25 });
   assert.deepEqual(parseArgs(findCommand('rollout')!, ['--module', 'app', '25']), { module: 'app', share: 25 });
 });
+
+test('parseArgs refuses a flag that replaces a positional or another flag', () => {
+  assert.throws(
+    () => parseArgs(findCommand('rollout')!, ['app', '25', '--share', '50']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === '--share is given more than once',
+  );
+  assert.throws(
+    () => parseArgs(findCommand('rollout')!, ['app', '25', '--module', 'web']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === '--module is given more than once',
+  );
+  assert.throws(
+    () => parseArgs(findCommand('history')!, ['--limit', '3', '--limit', '5']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === '--limit is given more than once',
+  );
+  assert.throws(
+    () => parseArgs(findCommand('promote')!, ['app', '--reason', 'A', '--reason', 'B']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === '--reason is given more than once',
+  );
+  assert.deepEqual(parseArgs(findCommand('rollout')!, ['app', '25', '--reason', 'Canary']), { module: 'app', share: 25, reason: 'Canary' });
+  assert.deepEqual(parseArgs(findCommand('promote')!, ['--module', 'app', '--reason', 'Healthy']), { module: 'app', reason: 'Healthy' });
+});
