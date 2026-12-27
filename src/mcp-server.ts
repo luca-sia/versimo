@@ -24,6 +24,12 @@ export interface McpServer {
   handle(message: unknown): Promise<object | null>;
 }
 
+const isPlainObject = (v: unknown): v is CommandInput => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
 const reply = (id: Request['id'], result: object) => ({ jsonrpc: '2.0', id: id ?? null, result });
 export const rpcError = (id: Request['id'], code: number, message: string) => ({
   jsonrpc: '2.0',
@@ -80,6 +86,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           });
         case 'tools/call':
           if (!findCommand(String(params.name ?? ''))) return rpcError(req.id, -32602, `Unknown tool ${String(params.name)}`);
+          if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+            return rpcError(req.id, -32602, 'arguments must be an object');
+          }
           return reply(req.id, await call(params));
         default:
           return rpcError(req.id, -32601, `Unknown method ${req.method}`);

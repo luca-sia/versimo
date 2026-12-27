@@ -1,7 +1,8 @@
 import { compareSemver, isSemver } from '../semver.js';
-import type { ModuleRecord } from '../types.js';
+import { VersimoError, type ModuleRecord } from '../types.js';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export interface ModuleTag {
   module: string;
@@ -26,7 +27,7 @@ export function parseModuleTag(tag: string): ModuleTag | null {
 
 /** Groups tags by module. Each list is sorted from newest to oldest, without duplicates. */
 export function modulesFromTags(tags: Iterable<string>): Record<string, string[]> {
-  const found: Record<string, Set<string>> = {};
+  const found: Record<string, Set<string>> = Object.create(null);
   for (const tag of tags) {
     const parsed = parseModuleTag(tag);
     if (!parsed) continue;
@@ -52,6 +53,14 @@ export function recordFromTags(
   versions: readonly string[],
   now: Date | string | number = new Date(),
 ): ModuleRecord | null {
+  if (typeof module !== 'string' || !SLUG.test(module)) {
+    throw new VersimoError('INVALID_INPUT', `Invalid module slug: ${JSON.stringify(module)}`);
+  }
+  const at = now instanceof Date || typeof now === 'string' || typeof now === 'number' ? new Date(now) : new Date(Number.NaN);
+  const updatedAt = Number.isNaN(at.getTime()) ? '' : at.toISOString();
+  if (!DATE_TIME.test(updatedAt)) {
+    throw new VersimoError('INVALID_INPUT', 'Invalid `now` option');
+  }
   const stable = versions.filter((v) => isSemver(v) && isStable(v)).sort((a, b) => compareSemver(b, a));
   const unique = stable.filter((v, i) => i === 0 || compareSemver(v, stable[i - 1]!) !== 0);
   if (unique.length === 0) return null;
@@ -62,6 +71,6 @@ export function recordFromTags(
     next: null,
     rollout: 0,
     healthy: true,
-    updatedAt: new Date(now).toISOString(),
+    updatedAt,
   };
 }
