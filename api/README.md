@@ -165,7 +165,7 @@ Short lessons that a team taught, private to one project. Every review reads up 
 
 - A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
 - What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project.
-- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, the next time any project's memory is read, deleted ones at once.
+- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, by the first API request of a day or any read of a memory, whichever project it is for, deleted ones at once.
 - A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. One typed in before a repository was linked belongs to the first one, as private, and that link is refused until GitHub says which repository it is. A public repository gets only lessons known to be from a public one, and unknown counts as private. Lessons go to the backup AI provider only when all of them were taught in public, and an answer in a private repository never does.
 - A project holds up to 200 lessons in force and 100 waiting.
 

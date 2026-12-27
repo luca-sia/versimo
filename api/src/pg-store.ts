@@ -350,7 +350,7 @@ export class PgStore implements Store {
   }
 
   /** For every project, so a quiet one does not keep its history longer than it says. */
-  private async dropOldLessons(): Promise<void> {
+  async dropOldLessons(): Promise<void> {
     await this.sql.begin(async (tx) => {
       await tx`select set_config('review.clean_up', 'on', true)`;
       await tx`delete from review.lessons where ended_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;

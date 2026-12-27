@@ -8,6 +8,7 @@ import { createOidc, type Oidc } from './oidc.js';
 import {
   captureBody,
   exceptionBody,
+  logFailure,
   logLine,
   POSTHOG_HOST,
   posthogKey,
@@ -156,6 +157,7 @@ export function closeAfter(sql: postgres.Sql | undefined, after: Promise<unknown
 }
 
 export function createWorker(connect: Connect = postgres) {
+  let cleaned = '';
   return {
     async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
       const started = Date.now();
@@ -167,6 +169,14 @@ export function createWorker(connect: Connect = postgres) {
       const events: Array<{ name: ProductEventName; action?: string }> = [];
       try {
         sql = connect(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
+        // The first request of each day, whoever makes it, also clears old lessons, so a quiet project keeps none past 90 days.
+        const today = new Date().toISOString().slice(0, 10);
+        if (cleaned !== today) {
+          cleaned = today;
+          const work = new PgStore(sql).dropOldLessons().catch((error: unknown) => logFailure('review_memory_clean_up', error));
+          after.push(work);
+          ctx.waitUntil(work);
+        }
         const url = new URL(request.url);
         let res: Response;
         if (request.method === 'GET' && url.pathname === '/api/health') {
