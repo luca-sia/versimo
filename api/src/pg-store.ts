@@ -585,11 +585,6 @@ export class PgStore implements Store {
     return rows.length === 1;
   }
 
-  async sessionEnded(sid: string): Promise<boolean> {
-    const rows = await this.sql`select 1 from ended_sessions where sid = ${sid} limit 1`;
-    return rows.length === 1;
-  }
-
   async sessionActive(userId: string, sid?: string): Promise<boolean> {
     const rows = sid
       ? await this.sql`

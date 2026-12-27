@@ -82,9 +82,19 @@ Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x
 
 Every project write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, and issue-reports intake checks only `Origin`. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
 
+## Sign-in and sessions
+
+`GET /api/auth/login` puts the state, nonce, PKCE verifier and return path in a signed `versimo_signin` cookie for 10 minutes, with the purpose `signin`. `GET /app/callback` accepts only a cookie with that purpose, checks every field and the state, and sets a `versimo_session` cookie for 7 days.
+
+Signed tokens carry an optional purpose. A token is accepted only with the purpose it was made for, so a sign-in cookie, a GitHub connect state (purpose `github-state`, 15 minutes) and a session cookie cannot be used as one another. Tokens with missing or malformed fields are refused.
+
+Each signed in request checks the session cookie. The person must still exist and the account session `sid`, when present, must not have ended at the issuer. The store reads the person and the ended sessions in one query. Erasing the account removes the person, so the old session stops working.
+
+A session cookie has no purpose, so sessions made before the release keep working. Sign-in and GitHub connect tokens made without a purpose before the release are refused, so a sign in or connect in progress asks to start again.
+
 ## GitHub app
 
-Connecting a repo goes through the Versimo GitHub app, with "Request user authorization (OAuth) during installation" on. GitHub sends the person back to `/app/github/callback` with a code and an installation id. The id in that URL could be forged, so the Worker swaps the code for the person's own token and checks that they can see that installation before it saves anything. The app can see more repos than the person, so the list, the pick and an automatic connection all come from the person's own token and need push access. That token is not saved. It stays 15 minutes in an HttpOnly cookie, sealed with a key derived from `SESSION_SECRET` (purpose `github-person`) and bound to the person, project and installation.
+Connecting a repo goes through the Versimo GitHub app, with "Request user authorization (OAuth) during installation" on. The connect and install state is signed with `SESSION_SECRET` (purpose `github-state`), lasts 15 minutes and names the person and project. GitHub sends the person back to `/app/github/callback` with a code and an installation id. The id in that URL could be forged, so the Worker swaps the code for the person's own token and checks that they can see that installation before it saves anything. The app can see more repos than the person, so the list, the pick and an automatic connection all come from the person's own token and need push access. That token is not saved. It stays 15 minutes in an HttpOnly cookie, sealed with a key derived from `SESSION_SECRET` (purpose `github-person`) and bound to the person, project and installation.
 
 Modules come from tags. When a repo is connected, every module with a stable `module/vX.Y.Z` tag that the project does not have yet is added, with current as the newest stable version and last the one before. After that a new module's first stable tag adds it. Tags never change a module that exists: drafting next stays a choice. The GitHub routes answer 503 until the six `GITHUB_*` settings are set. See [docs/github-app.md](../docs/github-app.md).
 
