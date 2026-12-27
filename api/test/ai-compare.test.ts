@@ -21,7 +21,7 @@ function fake(reply: (prompt: string, model: string) => string) {
 const byPrompt = new Map(COMPARE_CASES.map((c) => [reviewPrompt(c.input), c]));
 const ideal = (prompt: string): string => {
   const item = byPrompt.get(prompt)!;
-  return item.expect === 'Looks good' ? 'Looks good' : 'Needs changes\n- slicePage offset, doneRatio divides by zero on an empty list, clock.now(), await the write';
+  return item.expect === 'Looks good' ? 'Looks good' : 'Needs changes\n- slicePage offset, doneRatio divides by zero on an empty list, clock.now(), the write is not awaited';
 };
 
 describe('comparing review prompts', () => {
@@ -45,12 +45,43 @@ describe('comparing review prompts', () => {
 
   it('sends every variant the same change, each with its own prompt and model', async () => {
     const ai = fake(ideal);
-    await compare(ai, ['before', 'strict', 'gpt-oss-20b'], 1);
+    await compare(ai, ['every-function', 'strict', 'gpt-oss-20b'], 1);
     assert.equal(ai.calls.length, 24);
     const first = ai.calls.slice(0, 3);
     assert.equal(new Set(first.map((c) => c.input.messages[1].content)).size, 1);
-    assert.deepEqual(first.map((c) => c.input.messages[0].content), ['before', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.system));
-    assert.deepEqual(first.map((c) => c.model), ['before', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.model));
+    assert.deepEqual(first.map((c) => c.input.messages[0].content), ['every-function', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.system));
+    assert.deepEqual(first.map((c) => c.model), ['every-function', 'strict', 'gpt-oss-20b'].map((n) => VARIANTS[n]!.model));
+  });
+
+  it('needs the answer to say that the await is missing', () => {
+    const [finding] = COMPARE_CASES.find((c) => c.name === 'missing await')!.findings;
+    for (const text of ['does not await the `store.write` call', "isn't awaited", 'without awaiting `store.write`', 'Add `await store.write(to, data)`']) assert.match(text, finding!.pattern);
+    for (const text of ['a crash before `await store.remove(from)` runs', 'assert.equal(await store.read(b), one)', 'now `await store.remove(from)` fails']) assert.doesNotMatch(text, finding!.pattern);
+  });
+
+  it('checks a review that asks for changes in a second call, and counts both', async () => {
+    const calls: any[] = [];
+    const replies = (second: string) => ({
+      run: async (_model: string, input: any) => {
+        calls.push(input);
+        const checking = input.messages[1].content.includes("The first reader's review:");
+        return { choices: [{ message: { content: checking ? second : 'Needs changes\n- made up point' } }], usage };
+      },
+    });
+    const cleared = await compare(replies('Looks good'), ['now-checked'], 1);
+    assert.equal(calls.length, 16);
+    assert.equal(calls[1].messages[0].content, VARIANTS['now-checked']!.check);
+    assert.ok(calls[1].messages[1].content.startsWith(calls[0].messages[1].content));
+    assert.ok(calls[1].messages[1].content.endsWith('- made up point'));
+    // 500 tokens in and 200 out cost 10.03 neurons, twice for each case.
+    assert.match(cleared, /\| now-checked \| 0 of 5 \| 0 of 4 \| 0 \| 20 \|/);
+    assert.match(cleared, /Looks good\n\nBefore the check:\nNeeds changes\n- made up point/);
+
+    calls.length = 0;
+    const passed = await compare(fake(() => 'Looks good'), ['now-checked'], 1);
+    assert.match(passed, /\| now-checked \| 0 of 5 \| 0 of 4 \| 0 \| 10 \|/);
+    const lost = await compare(replies('I am not sure'), ['now-checked'], 1);
+    assert.match(lost, /\| now-checked \| 0 of 5 \| 0 of 4 \| 8 \|/);
   });
 
   it('stops before it could pass the budget, counting a failed call at the most it could cost', async () => {

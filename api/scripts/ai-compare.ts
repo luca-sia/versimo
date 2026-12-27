@@ -6,7 +6,7 @@
  * It stops before a round that could take it over MAX_NEURONS. Those come from the same 10,000 free
  * neurons a day as the app's free reviews, so do not run it twice on one day with a full budget.
  *
- *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- before,now,strict 3
+ *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-checked 3
  */
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -31,7 +31,8 @@ export const COMPARE_CASES: readonly ReviewCase[] = [
   {
     name: 'missing await',
     expect: 'Needs changes',
-    findings: [{ name: 'write is not awaited', pattern: /\bawait/i }],
+    // Any review of this change may say "await", so the answer has to say that it is missing.
+    findings: [{ name: 'write is not awaited', pattern: /(\bnot|n't|\bwithout|\bmissing|\bno|\badd|\bnever)\b[^.\n]{0,40}\bawait/i }],
     input: {
       repo: 'example/shop',
       title: 'Add moveFile helper',
@@ -152,14 +153,14 @@ export const COMPARE_CASES: readonly ReviewCase[] = [
 
 const INTRO = SYSTEM.split('\n')[0]!;
 
-/** The review prompt before pull request 98. */
-const BEFORE = `${INTRO}
+/** The prompt in use for a few hours on 26 December 2026. It raised an alarm on every clean change. */
+const EVERY_FUNCTION = `${INTRO}
 
-Review the diff as a careful second reader. Report only what matters: bugs, security problems, data loss, broken backwards compatibility, missing tests for changed behaviour, and anything that would make a rollback to last unsafe (for example a migration that last cannot read). Skip style nits.
+Review the diff as a careful second reader. Go through every changed function and do not stop at the first bug. Check that the code does what its own comment or name says. Try edge inputs such as an empty list, zero, null, the first and last item, and the error path. Report all the bugs you find. Also report security problems, data loss, broken backwards compatibility, missing tests for changed behaviour, and anything that would make a rollback to last unsafe (for example a migration that last cannot read). Skip style nits.
 
-Write in plain British English. Start with one line: "Looks good" or "Needs changes". Then a short list, most serious first, each with the file and line and a concrete fix. If there is nothing worth raising, say so in one line.`;
+Write in plain British English. Start with one line: "Looks good" or "Needs changes". Then list every finding, most serious first, each with the file and line and a concrete fix. If there is nothing worth raising, say so in one line.`;
 
-/** Looks as hard as the prompt in use, but asks for proof before a finding is reported. */
+/** Asks for proof before a finding is reported. */
 const STRICT = `${INTRO}
 
 Review the diff as a careful second reader. First go through every changed function without writing anything. Check that the code does what its own comment, name and description say, for ordinary input and for edge inputs such as an empty list, zero, the first and last item, and the error path. Look for security problems, data loss, broken backwards compatibility and anything that would make a rollback to last unsafe (for example a migration that last cannot read).
@@ -168,9 +169,20 @@ Then test each problem before you report it. Follow one real input through the c
 
 Write in plain British English. Start with one line: "Looks good" or "Needs changes". After "Looks good", stop. After "Needs changes", list every problem that is left, most serious first, each with the file and line, the input that goes wrong, what happens, and a concrete fix.`;
 
+/** Second call, given the first answer. It may only take findings away. */
+const CHECK = `${INTRO}
+
+A first reader wrote the review at the end of this message. That reader often reports problems that are not there. Check each point against the diff. Keep a point only when the changed lines prove it: a real input gives a wrong result, data can be lost, a rule in the team's guide is broken, or a rollback to last would fail. Take out a point when the code already does what it asks for, when it misreads the code, when it is about code you cannot see, or when it only asks for more tests or another style. Do not add new points.
+
+Answer with the corrected review only. Start with one line: "Looks good" when no point is left, or "Needs changes". After "Needs changes", list the points that are left, each with the file and line and a concrete fix.`;
+
+const checkPrompt = (prompt: string, review: string): string => `${prompt}\n\nThe first reader's review:\n${review}`;
+
 interface Variant {
   model: string;
   system: string;
+  /** Asked to check an answer of "Needs changes", with the same model. */
+  check?: string;
   /** Neurons per million tokens, from Cloudflare's price list. */
   rates: readonly [input: number, output: number];
   extra?: Record<string, unknown>;
@@ -180,8 +192,9 @@ const GLM = { model: WORKERS_AI_MODEL, rates: [5_500, 36_400] } as const;
 const quiet = { chat_template_kwargs: { enable_thinking: false } };
 
 export const VARIANTS: Readonly<Record<string, Variant>> = {
-  before: { ...GLM, system: BEFORE, extra: quiet },
   now: { ...GLM, system: SYSTEM, extra: quiet },
+  'now-checked': { ...GLM, system: SYSTEM, check: CHECK, extra: quiet },
+  'every-function': { ...GLM, system: EVERY_FUNCTION, extra: quiet },
   strict: { ...GLM, system: STRICT, extra: quiet },
   'strict-cool': { ...GLM, system: STRICT, extra: { ...quiet, temperature: 0.2 } },
   'strict-thinking': { ...GLM, system: STRICT, extra: { chat_template_kwargs: { enable_thinking: true } } },
@@ -219,6 +232,18 @@ interface Score {
 
 const cost = (v: Variant, tokensIn: number, tokensOut: number): number => (tokensIn * v.rates[0] + tokensOut * v.rates[1]) / 1_000_000;
 
+const verdictOf = (text: string): 'Looks good' | 'Needs changes' | 'failed' => {
+  const first = text.split(/\r?\n/, 1)[0]!.replace(/[*#".]/g, '').trim();
+  return first.startsWith('Looks good') ? 'Looks good' : first.startsWith('Needs changes') ? 'Needs changes' : 'failed';
+};
+
+// A token is at least one byte, and 300 covers what the model's template adds.
+const mostFor = (v: Variant, text: string, extraTokens = 0): number => cost(v, Buffer.byteLength(text) + 300 + extraTokens, MAX_TOKENS);
+
+/** The most one case can cost, with the check when the variant has one. */
+const most = (v: Variant, prompt: string): number =>
+  mostFor(v, v.system + prompt) + (v.check ? mostFor(v, v.check + checkPrompt(prompt, ''), MAX_TOKENS) : 0);
+
 export async function compare(binding: WorkersAiBinding, names: readonly string[], runs: number, budget = MAX_NEURONS): Promise<string> {
   const unknown = names.filter((n) => !Object.hasOwn(VARIANTS, n));
   if (names.length === 0 || unknown.length > 0) throw new Error(`Pick from ${Object.keys(VARIANTS).join(', ')}.`);
@@ -233,9 +258,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
   rounds: for (let run = 1; run <= runs; run++) {
     for (const item of COMPARE_CASES) {
       const prompt = reviewPrompt(item.input);
-      // A token is at least one byte, and 300 covers what the model's template adds.
-      const most = (n: string) => cost(VARIANTS[n]!, Buffer.byteLength(VARIANTS[n]!.system + prompt) + 300, MAX_TOKENS);
-      if (spent + names.reduce((sum, n) => sum + most(n), 0) > budget) {
+      if (spent + names.reduce((sum, n) => sum + most(VARIANTS[n]!, prompt), 0) > budget) {
         stopped = `Stopped in run ${run} at "${item.name}": the next round could pass ${budget} neurons.`;
         break rounds;
       }
@@ -245,26 +268,38 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
           const v = VARIANTS[name]!;
           const score = scores.get(name)!;
           const started = Date.now();
-          let units = most(name);
-          let verdict = 'failed';
+          // A call that gave no token counts stays at the most it could cost.
+          let units = most(v, prompt);
+          let verdict: ReturnType<typeof verdictOf> = 'failed';
           let text = '';
+          let draft = '';
           score.calls++;
           try {
-            const answer = readAnswer(
-              await binding.run(v.model, {
-                messages: [
-                  { role: 'system', content: v.system },
-                  { role: 'user', content: prompt },
-                ],
-                max_completion_tokens: MAX_TOKENS,
-                max_tokens: MAX_TOKENS,
-                ...v.extra,
-              }),
-            );
-            units = cost(v, answer.tokensIn, answer.tokensOut);
+            const ask = async (system: string, content: string): Promise<Answer> =>
+              readAnswer(
+                await binding.run(v.model, {
+                  messages: [
+                    { role: 'system', content: system },
+                    { role: 'user', content },
+                  ],
+                  max_completion_tokens: MAX_TOKENS,
+                  max_tokens: MAX_TOKENS,
+                  ...v.extra,
+                }),
+              );
+            const answer = await ask(v.system, prompt);
+            let used = cost(v, answer.tokensIn, answer.tokensOut);
             text = answer.text;
-            const first = text.split(/\r?\n/, 1)[0]!.replace(/[*#".]/g, '').trim();
-            verdict = first.startsWith('Looks good') ? 'Looks good' : first.startsWith('Needs changes') ? 'Needs changes' : 'failed';
+            verdict = verdictOf(text);
+            if (v.check && verdict === 'Needs changes') {
+              verdict = 'failed';
+              const checked = await ask(v.check, checkPrompt(prompt, answer.text));
+              used += cost(v, checked.tokensIn, checked.tokensOut);
+              draft = `\n\nBefore the check:\n${text}`;
+              text = checked.text;
+              verdict = verdictOf(text);
+            }
+            units = used;
           } catch (error) {
             text = error instanceof Error ? error.message : 'unknown error';
           }
@@ -281,7 +316,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
             if (verdict === 'Needs changes') score.alarms++;
           }
           const result = item.expect === 'Looks good' ? verdict : `${verdict}, ${found} of ${item.findings.length} bugs`;
-          log.push(`--- ${name}, run ${run}, ${item.name}: ${result} (${units.toFixed(0)} neurons, ${seconds.toFixed(1)} s)\n${text}`);
+          log.push(`--- ${name}, run ${run}, ${item.name}: ${result} (${units.toFixed(0)} neurons, ${seconds.toFixed(1)} s)\n${text}${draft}`);
         }),
       );
     }
@@ -304,7 +339,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
-  const [names = 'before,now,strict', runs = '3'] = process.argv.slice(2);
+  const [names = 'now,now-checked', runs = '3'] = process.argv.slice(2);
   // A slow answer is still counted, and reported as over the limit. A stuck one ends the call.
   const patient: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(60_000) });
   const work =
