@@ -340,6 +340,8 @@ Secrets are read at run time from the 1Password item named by the environment va
     npm run migrate                                        # each new file once, recorded in versimo_migrations
     npm run migrate -- --baseline 0006_history_actor.sql   # record a hand-migrated database, run nothing
 
+Every run, a dry run too, first prints the role it acts as, whether that can create a schema, and how many open sessions use the same role.
+
 A migration file is never edited once applied: the run stops if a recorded file has changed. Add a new one instead.
 
 ## Registering the GitHub app
