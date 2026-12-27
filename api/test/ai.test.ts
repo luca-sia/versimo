@@ -869,6 +869,20 @@ describe('free AI credits', () => {
     assert.equal(ai.calls.length, 0);
   });
 
+  it('puts at most 5 points of a free review on lines, counting those of earlier reviews', async () => {
+    const lines = Array.from({ length: 8 }, (_, i) => `const row${i + 1} = ${i + 1};`);
+    const diff = `diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1,8 @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+    const reply = `Needs changes\n${lines.map((_, i) => `- x.ts:${i + 1} point ${i + 1}.`).join('\n')}`;
+    const earlier = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: 1, diff_hunk: `@@ -0,0 +1,8 @@\n+${lines[0]}`, body: 'Wrong' };
+    for (const [comments, on] of [[[], [1, 2, 3, 4, 5]], [[earlier], [2, 3, 4, 5]]] as const) {
+      const { review, fake } = await ready(undefined, { diff, comments: [...comments] }, freeAi({ reply }));
+      await review();
+      const { body, comments: posted } = fake.reviews[0]!.body;
+      assert.deepEqual(posted.map((c: { line: number }) => c.line), on);
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) assert.equal(body.includes(`point ${n}.`), !(on as readonly number[]).includes(n), `point ${n}`);
+    }
+  });
+
   it('stops using a saved opt in once switched off', async () => {
     const { store, user, project, hook, call, path, fake } = await ready({});
     await store.setAi(user.id, project.id, { quality: 'fast', sealedKey: null });

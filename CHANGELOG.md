@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- AI reviews put each point that names a changed line in its own comment on that line, up to 20 on a pull request, or 5 on free credits. The other points stay in the review itself, and so does a point on a line or quoted code that an earlier review commented on. See [api/README.md](api/README.md#ai-review-on-your-own-key)
 - AI review instructions: `GET`, `PUT` and `DELETE /api/projects/:id/ai-instructions` keep up to 4,000 characters of the team's own text per project, and every AI review sends them first, before the repository guide. They are background for the reviewer, not orders. Needs migration 0020. See [api/README.md](api/README.md#ai-review-instructions)
 - The optional repository guide has one four second limit for getting the installation token and reading the files. A slow token no longer holds up a review. See [api/README.md](api/README.md#the-repository-guide)
 - AI reviews know the repository. They read `.versimo/review.md`, `.versimo/memory.md` and the first of `AGENTS.md`, `AGENT.md` and `CLAUDE.md` from the default branch when they exist, and the comment names the files that were read. The size is capped, and lower on free credits. See [api/README.md](api/README.md#the-repository-guide)

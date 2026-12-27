@@ -94,6 +94,25 @@ describe('points on their lines', () => {
     assert.equal(body, 'Needs changes\n\n1 point is on the line it is about.\n\nTwo things.\n## Summary\nFix it.');
   });
 
+  it('finds a file whatever the case of its name, but never the wrong one of two', () => {
+    const at = (name: string, change: string) => splitReview(`Needs changes\n- ${name}:1 is wrong`, change).comments.map((c) => c.path);
+    const both = `${added('src/foo.ts', ['a'])}\n${added('src/Foo.ts', ['b'])}`;
+    assert.deepEqual(at('src/Foo.ts', both), ['src/Foo.ts']);
+    assert.deepEqual(at('src/foo.ts', both), ['src/foo.ts']);
+    assert.deepEqual(at('src/FOO.ts', both), []);
+    assert.deepEqual(at('SRC/files.ts', diff), ['src/files.ts']);
+  });
+
+  it('reads a review full of blanks without delay', () => {
+    for (const part of [' ', '\n', ' \n', '*', ' at ', '- ', '`', '```\n', '(', ': ']) {
+      const blanks = part.repeat(20_000 / part.length);
+      const start = performance.now();
+      splitReview(`Needs changes\n- src/files.ts${blanks}x\n- src/files.ts:6 is wrong ${blanks}\n${blanks}x`, diff);
+      const took = performance.now() - start;
+      assert.ok(took < 500, `${JSON.stringify(part)} took ${Math.round(took)} ms`);
+    }
+  });
+
   it(`puts at most ${MAX_LINE_COMMENTS} points on lines and keeps the rest in the review`, () => {
     const many = Array.from({ length: MAX_LINE_COMMENTS + 2 }, (_, i) => `- src/reports.ts:${(i % 20) + 1} point ${i + 1}.`);
     const { body, comments } = splitReview(['Needs changes', ...many].join('\n'), diff);

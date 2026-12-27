@@ -59,12 +59,20 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 function placeFinder(paths: string[]): RegExp | null {
   if (paths.length === 0) return null;
   const names = [...paths].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  return new RegExp(`(?<![\\w./-])(${names})[\\s*_\`"'\\])]*(?::\\s*(?:lines?\\s+)?L?|[\\s,(–-]+(?:(?:at|on|around)\\s+)?lines?\\s+)(\\d+)`, 'i');
+  // Every gap has a limit, or a long run of spaces after a name takes seconds to read.
+  return new RegExp(`(?<![\\w./-])(${names})[\\s*_\`"'\\])]{0,20}(?::\\s{0,20}(?:lines?\\s{1,20})?L?|[\\s,(–-]{1,20}(?:(?:at|on|around)\\s{1,20})?lines?\\s{1,20})(\\d+)`, 'i');
+}
+
+/** The file of the change with this name. Models change the case of a name, so that only counts when one file fits. */
+function fileNamed(name: string, files: Map<string, unknown>): string | undefined {
+  if (files.has(name)) return name;
+  const fits = [...files.keys()].filter((p) => p.toLowerCase() === name.toLowerCase());
+  return fits.length === 1 ? fits[0] : undefined;
 }
 
 /** The code a point quotes, first to last, leaving out code blocks and bare names such as `total`. */
 function quotes(point: string): string[] {
-  return [...point.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
+  return [...point.replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
     .map((m) => m[1]!.trim())
     .filter((code) => code.length >= 6 && !/^\w+$/.test(code));
 }
@@ -154,7 +162,7 @@ export function splitReview(
   const room = limit - earlier.length;
   for (const { point, rows } of blocks) {
     const found = point ? place.exec(rows.join('\n')) : null;
-    const path = found && [...files.keys()].find((p) => p.toLowerCase() === found[1]!.toLowerCase());
+    const path = found && fileNamed(found[1]!, files);
     const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
     const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
     if (comment && comments.length < room && !commentedOn(comment, files, earlier)) comments.push(comment);
