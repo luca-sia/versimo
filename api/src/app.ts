@@ -170,6 +170,8 @@ const SIGN_IN_TTL = 10 * 60;
 const CALLBACK = '/app/callback';
 const GITHUB_CALLBACK = '/app/github/callback';
 const GITHUB_STATE_TTL = 15 * 60;
+/** GitHub does not send a webhook payload over 25 MB. */
+const GITHUB_WEBHOOK_BODY_MAX = 25 * 1024 * 1024;
 const GITHUB_STATE_PURPOSE = 'github-state';
 const GITHUB_PERSON = 'versimo_github';
 const GITHUB_PERSON_TTL = 15 * 60;
@@ -191,8 +193,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 const MAX_PATCH_SOURCE_FILES = 20;
 
 /** Reads a request body up to `max` bytes, cancelling the stream as soon as it goes over. */
-async function cappedText(request: Request, max: number): Promise<string | null> {
-  if (!request.body) return '';
+async function cappedBytes(request: Request, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -217,7 +219,12 @@ async function cappedText(request: Request, max: number): Promise<string | null>
     bytes.set(chunk, at);
     at += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  const bytes = await cappedBytes(request, max);
+  return bytes && new TextDecoder().decode(bytes);
 }
 
 interface PatchJob {
@@ -1624,8 +1631,13 @@ export function createApp(deps: Deps) {
 
   async function githubWebhook(request: Request): Promise<Response> {
     if (!config.github) throw new HttpError(503, 'The GitHub app is not set up yet');
-    const raw = new Uint8Array(await request.arrayBuffer());
-    const ok = await verifyWebhookSignature(config.github.webhookSecret, raw, request.headers.get('x-hub-signature-256'));
+    const signature = request.headers.get('x-hub-signature-256');
+    if (!signature) throw new HttpError(401, 'Bad signature');
+    const tooLarge = () => new HttpError(413, 'Too large');
+    if (Number(request.headers.get('content-length') ?? 0) > GITHUB_WEBHOOK_BODY_MAX) throw tooLarge();
+    const raw = await cappedBytes(request, GITHUB_WEBHOOK_BODY_MAX);
+    if (!raw) throw tooLarge();
+    const ok = await verifyWebhookSignature(config.github.webhookSecret, raw, signature);
     if (!ok) throw new HttpError(401, 'Bad signature');
     let payload: any;
     try {

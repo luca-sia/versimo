@@ -15,6 +15,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 - The GitHub app is named Versimo App (`github.com/apps/versimo-app`). It is registered with one press: a script saves its keys in the password vault, and the Deploy API workflow's `github-app` action gives them to the API in a new version. See [docs/github-app.md](docs/github-app.md#registering-the-app)
 - Guarded `modulesFromTags` against prototype property names like `constructor`, `recordFromTags` against invalid module slugs and dates, `parseArgs` against extra positional arguments overwriting flags, and MCP `tools/call` against non-object `arguments`.
 - `parseArgs` refuses a flag that repeats a positional or an earlier flag, so `rollout app 25 --share 50` is refused instead of using 50 silently.
+- The GitHub webhook reads at most 25 MB, the largest payload GitHub sends, and answers 413 to a larger body.
 - `PUT /api/projects/:id/github` answers 409 when GitHub refuses a revoked or expired token, and 502 when GitHub fails to list repositories or read module versions, instead of 500. Module versions are read before saving the new link, so a failed import leaves the earlier link in place. See [api/README.md](api/README.md#endpoints)
 - An API release waits up to about 60 seconds for Cloudflare to switch while the old version still answers and is healthy, and logs every health try. An unhealthy new version, or no answer, still goes back after 5 tries. See [api/README.md](api/README.md#releasing)
 

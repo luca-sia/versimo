@@ -527,6 +527,53 @@ describe('github webhook', () => {
     assert.equal((await hook(app, 'ping', { zen: 'hi' })).status, 202);
   });
 
+  /** A webhook call whose body arrives in 1 MB parts with no length given, and what was read of it. */
+  function streamed(megabytes: number, headers: Record<string, string>) {
+    const seen = { parts: 0, cancelled: false };
+    const part = new Uint8Array(1024 * 1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (seen.parts === megabytes) return controller.close();
+          seen.parts += 1;
+          controller.enqueue(part);
+        },
+        cancel() {
+          seen.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const init = { method: 'POST', headers: { 'x-github-event': 'ping', ...headers }, body, duplex: 'half' };
+    return { seen, request: new Request(`${ORIGIN}/api/github/webhook`, init as RequestInit) };
+  }
+  const SIGNATURE = `sha256=${'0'.repeat(64)}`;
+
+  it('stops reading a body once it is larger than any GitHub sends', async () => {
+    const { app } = await connected();
+    const { seen, request } = streamed(60, { 'x-hub-signature-256': SIGNATURE });
+    assert.equal((await app(request)).status, 413);
+    assert.equal(seen.parts, 26);
+    assert.equal(seen.cancelled, true);
+  });
+
+  it('refuses a body that says it is too large, or has no signature, without reading it', async () => {
+    const { app } = await connected();
+    const large = streamed(60, { 'x-hub-signature-256': SIGNATURE, 'content-length': String(60 * 1024 * 1024) });
+    assert.equal((await app(large.request)).status, 413);
+    assert.equal(large.seen.parts, 0);
+    const unsigned = streamed(60, {});
+    assert.equal((await app(unsigned.request)).status, 401);
+    assert.equal(unsigned.seen.parts, 0);
+  });
+
+  it('still takes the largest payload GitHub sends', async () => {
+    const { app } = await connected();
+    const empty = JSON.stringify({ zen: '' }).length;
+    const res = await hook(app, 'ping', { zen: 'z'.repeat(25 * 1024 * 1024 - empty) });
+    assert.equal(res.status, 202);
+  });
+
   it('disconnects projects when the app is uninstalled', async () => {
     const { app, store, user, project } = await connected();
     const res = await hook(app, 'installation', { action: 'deleted', installation: { id: 42 } });
