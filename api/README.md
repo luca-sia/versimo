@@ -76,7 +76,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/bundles/:module` | CI: a bundle `{ version, platform, runtimeVersion, launchAsset, assets }` with the change fields. 400 without a runtime version or with assets not uploaded, 409 when other files are already published for that version, platform and runtime |
 | `GET /api/updates/:readKey/:module` | The expo-updates protocol manifest for the app's platform and runtime version |
 | `GET /api/update-assets/:readKey/:hash` | One bundle asset, immutable, cached at the edge |
-| `POST /api/github/webhook` | GitHub events, checked by signature. A new stable `module/vX.Y.Z` tag adds that module to every project connected to the repo. Uninstalling the app disconnects its projects |
+| `POST /api/github/webhook` | GitHub events of at most 25 MB, checked by signature. A new stable `module/vX.Y.Z` tag adds that module to every project connected to the repo. Uninstalling the app disconnects its projects |
 
 Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
