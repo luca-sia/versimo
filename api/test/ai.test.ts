@@ -55,7 +55,7 @@ interface Fake {
   /** Makes the patch draft branch already exist on GitHub. */
   branchExists?: boolean;
   /** Which GitHub call should fail with 502, or 'network' on compare. */
-  githubFail?: 'token' | 'compare' | 'file' | 'pr' | 'prNetwork' | 'network';
+  githubFail?: 'token' | 'compare' | 'file' | 'pr' | 'prNetwork' | 'pr-refused' | 'pr-missing' | 'network';
 }
 
 function fakes(over: Partial<Fake> = {}) {
@@ -91,10 +91,14 @@ function fakes(over: Partial<Fake> = {}) {
               ? 'authentication_error'
               : s.anthropicFail === 403
                 ? 'permission_error'
-                : 'api_error';
+                : s.anthropicFail === 429
+                  ? 'rate_limit_error'
+                  : s.anthropicFail === 400
+                    ? 'invalid_request_error'
+                    : 'api_error';
           return Response.json(
             { type: 'error', error: { type, message: 'failed' } },
-            { status: s.anthropicFail, headers: s.anthropicFail >= 500 ? { 'retry-after': '0' } : {} },
+            { status: s.anthropicFail, headers: s.anthropicFail >= 500 || s.anthropicFail === 429 ? { 'retry-after': '0' } : {} },
           );
         }
         const body = JSON.parse(String(init?.body));
@@ -157,6 +161,10 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname.startsWith('/repos/acme/shop/git/') || (url.pathname === '/repos/acme/shop/pulls' && method === 'POST')) {
         if (s.githubFail === 'pr' && url.pathname.endsWith('/pulls')) return new Response('{}', { status: 502 });
         if (s.githubFail === 'prNetwork' && url.pathname.endsWith('/pulls')) throw new TypeError('fetch failed');
+        if (s.githubFail === 'pr-refused' && url.pathname.endsWith('/pulls')) {
+          return Response.json({ message: 'Validation Failed' }, { status: 422 });
+        }
+        if (s.githubFail === 'pr-missing' && url.pathname.endsWith('/pulls')) return new Response('{}', { status: 404 });
         const body = JSON.parse(String(init?.body));
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
@@ -611,6 +619,44 @@ describe('AI patch drafts after a rollback', () => {
       assert.equal(res.status, 400, String(status));
       assert.match((await res.json()).error, /API key/);
     }
+  });
+
+  it('gives the reason, not an outage, when GitHub refuses the pull request', async () => {
+    for (const [githubFail, reason] of [
+      ['pr-refused', /422 Validation Failed/],
+      ['pr-missing', /not found/],
+    ] as const) {
+      const { call, project, settle, fake } = await rolledBack();
+      await settle();
+      fake.githubFail = githubFail;
+      const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+      assert.equal(res.status, 400, githubFail);
+      assert.match((await res.json()).error, reason);
+    }
+  });
+
+  it('says when Anthropic refuses or limits a hand patch draft', async () => {
+    for (const [status, answer, reason] of [
+      [400, 400, /refused the request/],
+      [429, 502, /limiting requests/],
+    ] as const) {
+      const { call, project, settle, fake } = await rolledBack();
+      await settle();
+      fake.anthropicFail = status;
+      const res = await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+      assert.equal(res.status, answer, String(status));
+      assert.match((await res.json()).error, reason);
+    }
+  });
+
+  it('logs the original error behind a failed hand patch draft', async (t) => {
+    const { call, project, settle, fake } = await rolledBack();
+    await settle();
+    const log = t.mock.method(console, 'error', () => {});
+    fake.githubFail = 'compare';
+    await call('POST', `/api/projects/${project.id}/modules/billing/ai-patch`, {});
+    const lines = log.mock.calls.map((c) => String(c.arguments[0]));
+    assert.ok(lines.some((l) => l.includes('ai_patch_github')), lines.join('\n'));
   });
 
   it('answers 502 on GitHub and Anthropic outages during a hand patch draft', async () => {

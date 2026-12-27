@@ -1437,7 +1437,10 @@ export function createApp(deps: Deps) {
     const started = Date.now();
     const app = github();
     const tag = (v: string) => `${job.module}/v${v}`;
-    const githubDown = () => new HttpError(502, 'Could not reach GitHub. Try again.');
+    const githubDown = (error: unknown) => {
+      logFailure('ai_patch_github', error);
+      return new HttpError(502, 'Could not reach GitHub. Try again.');
+    };
     let compared: { diff: string; files: string[] };
     try {
       compared = await app.compare(job.installationId, job.repo, tag(job.good), tag(job.failed));
@@ -1445,7 +1448,7 @@ export function createApp(deps: Deps) {
       if (error instanceof Error && /^GitHub compare .*: 404\/404$/.test(error.message)) {
         return { kind: 'none', reason: `GitHub does not have both tags ${tag(job.good)} and ${tag(job.failed)}.` };
       }
-      throw githubDown();
+      throw githubDown(error);
     }
     const { diff, files } = compared;
     if (files.length === 0) return { kind: 'none', reason: `Nothing changed between v${job.good} and v${job.failed}.` };
@@ -1455,8 +1458,8 @@ export function createApp(deps: Deps) {
       sources = await Promise.all(
         files.map(async (path) => ({ path, content: await app.fileAt(job.installationId, job.repo, tag(job.failed), path) })),
       );
-    } catch {
-      throw githubDown();
+    } catch (error) {
+      throw githubDown(error);
     }
     const input = { repo: job.repo, module: job.module, failed: job.failed, good: job.good, note: job.note, diff, files: sources };
     if (!patchFits(job.link, input)) return { kind: 'too-big' };
@@ -1469,8 +1472,15 @@ export function createApp(deps: Deps) {
           return await draftPatch(on, input, doFetch, spent);
         } catch (error) {
           if (error instanceof FreeTimeout) throw error;
+          logFailure('ai_patch_model', error);
           if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
             throw new HttpError(400, 'Anthropic did not accept your saved API key. Update it and try again.');
+          }
+          if (!on.free && error instanceof Anthropic.RateLimitError) {
+            throw new HttpError(502, 'Anthropic is limiting requests on your API key. Try again later.');
+          }
+          if (!on.free && error instanceof Anthropic.BadRequestError) {
+            throw new HttpError(400, 'Anthropic refused the request. Check the credit and limits on your Anthropic account.');
           }
           throw new HttpError(502, on.free ? 'Could not reach the AI model. Try again.' : 'Could not reach Anthropic. Try again.');
         }
@@ -1506,8 +1516,10 @@ export function createApp(deps: Deps) {
       if (status === 422 && error instanceof Error && /git\/refs: 422 Reference already exists$/.test(error.message)) {
         throw new HttpError(400, `The branch ${head} already exists. Close its pull request or delete the branch, then try again.`);
       }
-      if (Number.isInteger(status) && status < 500) throw error;
-      throw githubDown();
+      // GitHub answered and said no, so trying again would not help. Only an outage is a 502.
+      const refused = error instanceof VersimoError && (error.code !== 'SOURCE_ERROR' || status < 500);
+      if (refused) throw error;
+      throw githubDown(error);
     }
     return { kind: 'pr', version, number: pr.number, url: pr.url };
   }
