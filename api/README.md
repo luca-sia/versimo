@@ -226,7 +226,7 @@ Off until the Worker has the secret `OPENROUTER_API_KEY` as well as the two sett
 
 The `AI check` workflow (Actions, Run workflow) or `npm run ai-check` sends four short made up pull requests to the Cloudflare model through the real review prompt: an empty list bug, a file with two bugs in two functions (a wrong page offset and an empty list division), a clean file that must get `Looks good`, and a change that is only wrong by a rule in the repository's guide. Each bug case also checks that one point of the answer names the bug and its place, not just `Needs changes`. A run can cost at most 1,216 neurons in total (under 13% of the 10,000 free neurons a day), worked out from the input size, `FREE_MAX_TOKENS` (8,000) and the rates in `src/free-ai.ts`. A normal run uses far less because short answers stay well below that output limit. It fails if any case gets the wrong verdict, misses a planted finding, or returns no text or token counts. It reads no database and no customer data. The token needs the Workers AI permission.
 
-To choose a prompt or a model, fill in `compare` on the same workflow, or run `npm run ai-compare -- now,now-checked 3`. It sends eight made up changes, four broken and four clean, to each variant in `scripts/ai-compare.ts`, several times. It reports the bugs found, the false alarms on clean code, the neurons and the time, and prints every answer. It counts a bug when one point names both the bug and its place, as `ai-check` does. That can still be wrong, so read the answers before you choose. `now` is the prompt in use, and `now-checked` asks the model a second time to take out the points it cannot prove. It stops before it could pass 2,000 neurons, which with the app's cap of 8,000 is what Cloudflare gives free in a day.
+To choose a prompt or a model, fill in `compare` on the same workflow, or run `npm run ai-compare -- now,now-checked 3`. It sends nine changes, five broken and four clean, to each variant in `scripts/ai-compare.ts`, several times. It reports the bugs found, the false alarms on clean code, the neurons and the time, and prints every answer. The first change is two real files of this repository with one bug put in, so it shows the time and cost of a review of ordinary size. It counts a bug when one point names both the bug and its place, as `ai-check` does. That can still be wrong, so read the answers before you choose. `now` is the prompt in use, and `now-checked` asks the model a second time to take out the points it cannot prove. It stops before it could pass 2,000 neurons, which with the app's cap of 8,000 is what Cloudflare gives free in a day.
 
 ## Keys in the KMS
 
@@ -339,6 +339,8 @@ Secrets are read at run time from the 1Password item named by the environment va
     npm run migrate -- --dry-run                           # what would run
     npm run migrate                                        # each new file once, recorded in versimo_migrations
     npm run migrate -- --baseline 0006_history_actor.sql   # record a hand-migrated database, run nothing
+
+Every run, a dry run too, first prints the role it acts as, whether that can create a schema, and how many open sessions use the same role.
 
 A migration file is never edited once applied: the run stops if a recorded file has changed. Add a new one instead.
 

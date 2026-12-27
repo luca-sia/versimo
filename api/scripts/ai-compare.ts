@@ -8,7 +8,7 @@
  *
  *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-checked 3
  */
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 import { reviewPrompt, SYSTEM } from '../src/ai.js';
@@ -25,8 +25,29 @@ const newFile = (path: string, lines: string[]): string =>
 
 const guide = REVIEW_CASES.find((c) => c.input.guide)!.input.guide!;
 
-/** Four broken and four clean changes in all, with the ones from ai-check. */
+const source = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').trimEnd();
+/** The line in src/release.ts that the large change gets wrong, and what it says there instead. */
+export const LARGE_BUG = { right: 'keepLast: changed ? record.current : null,', wrong: 'keepLast: changed ? record.last : null,' } as const;
+
+/** Five broken and four clean changes in all, with the ones from ai-check. */
 export const COMPARE_CASES: readonly ReviewCase[] = [
+  // Two real files of this repository, about 17 kB, with one bug put in. The other cases are far smaller
+  // than most pull requests, so only this one shows the time and the cost of a real review. It comes
+  // first because it needs the most room in the budget.
+  {
+    name: 'one bug in a large change',
+    expect: 'Needs changes',
+    findings: [{ name: 'the wrong copy is kept as last', fn: 'planRelease', file: 'src/release.ts', pattern: /keepLast/i }],
+    input: {
+      repo: 'example/shop',
+      title: 'Plan native releases and resolve the module registry',
+      body: 'Adds the dry run of a native release and the registry of holders and routes. The helpers they import are already on main. Tests come in the next pull request.',
+      diff: [
+        newFile('src/release.ts', source('src/release.ts').replace(LARGE_BUG.right, LARGE_BUG.wrong).split('\n')),
+        newFile('src/registry.ts', source('src/registry.ts').split('\n')),
+      ].join('\n'),
+    },
+  },
   ...REVIEW_CASES,
   {
     name: 'missing await',
@@ -200,6 +221,7 @@ export const VARIANTS: Readonly<Record<string, Variant>> = {
   'strict-thinking': { ...GLM, system: STRICT, extra: { chat_template_kwargs: { enable_thinking: true } } },
   gemma: { model: '@cf/google/gemma-4-26b-a4b-it', rates: [9_091, 27_273], system: STRICT },
   'gpt-oss-20b': { model: '@cf/openai/gpt-oss-20b', rates: [18_182, 27_273], system: STRICT },
+  'gpt-oss-120b-low': { model: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182], system: STRICT, extra: { reasoning_effort: 'low' } },
   'gpt-oss-120b': { model: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182], system: STRICT },
 };
 

@@ -9,7 +9,7 @@ Versimo is a release model with no staging. See the [main README](../../README.m
 Add the repository with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/luca-sia/versimo", from: "0.6.0")
+.package(url: "https://github.com/luca-sia/versimo", from: "0.6.1")
 ```
 
 and the product `Versimo` to your target.

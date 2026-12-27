@@ -64,6 +64,25 @@ export function baseline(files: Migration[], applied: Applied[], through: string
   return files.slice(0, at + 1);
 }
 
+/** What the acting role may do, for the log. It only reads, names no role but its own and never stops the run. */
+async function report(sql: postgres.Sql): Promise<void> {
+  try {
+    const [row] = await sql<{ role: string; owner: boolean; create: boolean; same: number; others: number }[]>`
+      select current_user as role,
+        (select datdba = current_user::regrole from pg_database where datname = current_database()) as owner,
+        has_database_privilege(current_database(), 'CREATE') as create,
+        count(*) filter (where usename = current_user)::int as same,
+        count(*) filter (where usename <> current_user)::int as others
+      from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`;
+    const yes = (on: boolean) => (on ? 'yes' : 'no');
+    console.log(`database: acting as ${row!.role}, owns the database: ${yes(row!.owner)}, can create a schema: ${yes(row!.create)}`);
+    // The live API keeps connections open, so its role shows here.
+    console.log(`database: other sessions open now: ${row!.same} logged in as ${row!.role}, ${row!.others} as another role`);
+  } catch {
+    console.log('database: could not read what the role may do');
+  }
+}
+
 async function main(argv: string[]) {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('Set DATABASE_URL.');
@@ -77,6 +96,7 @@ async function main(argv: string[]) {
   const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {}, connect_timeout: 15 });
   try {
     if (role) await sql.unsafe(`set role ${role}`);
+    await report(sql);
     await sql`select pg_advisory_lock(${LOCK_KEY})`;
     const [row] = await sql<{ exists: boolean }[]>`select to_regclass('versimo_migrations') is not null as exists`;
     const exists = row?.exists === true;
