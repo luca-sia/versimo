@@ -161,7 +161,7 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 
 ## AI review on your own key
 
-With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks.
+With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review reports bugs, security problems, data loss, broken backwards compatibility, missing tests and anything that makes a rollback unsafe. It skips style, and starts with "Looks good" or "Needs changes".

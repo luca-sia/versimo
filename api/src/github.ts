@@ -1,5 +1,7 @@
 import { createAppJwt, createGitHub, getInstallationToken, type FileChange } from '../../src/github/index.js';
 
+import type { EarlierComment, LineComment } from './review-points.js';
+
 export interface GithubConfig {
   /** The GitHub App id. */
   appId: string;
@@ -245,15 +247,49 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return { number: pr.number, url: pr.url };
     },
 
-    /** Posts a review comment that neither approves nor blocks. */
-    async commentReview(installationId: number, repo: string, number: number, commitId: string, body: string): Promise<void> {
+    /** The comments on lines that this app's earlier reviews left on the pull request, resolved ones too. */
+    async earlierComments(installationId: number, repo: string, number: number): Promise<EarlierComment[]> {
+      const token = await installationToken(installationId);
+      const all = await pages(
+        token,
+        `/repos/${repo}/pulls/${number}/comments`,
+        (b) =>
+          (b ?? []) as {
+            user?: { login?: string; type?: string } | null;
+            in_reply_to_id?: number;
+            path: string;
+            line?: number | null;
+            diff_hunk?: string;
+            body?: string;
+          }[],
+      );
+      return all
+        .filter((c) => c.user?.type === 'Bot' && c.user.login === `${config.slug}[bot]` && !c.in_reply_to_id)
+        // The hunk ends with the line the comment is on, after its "+" or space.
+        .map((c) => ({ path: c.path, line: c.line ?? null, code: (c.diff_hunk ?? '').split('\n').at(-1)!.slice(1), body: c.body ?? '' }));
+    },
+
+    /**
+     * Posts a review that neither approves nor blocks, with its comments on their lines. False when GitHub
+     * refuses the lines, for example because the branch has moved. Then nothing was posted.
+     */
+    async commentReview(
+      installationId: number,
+      repo: string,
+      number: number,
+      commitId: string,
+      body: string,
+      comments: readonly LineComment[] = [],
+    ): Promise<boolean> {
       const token = await installationToken(installationId);
       const res = await doFetch(`${api}/repos/${repo}/pulls/${number}/reviews`, {
         method: 'POST',
         headers: { ...headers(token), 'content-type': 'application/json' },
-        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body }),
+        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body, ...(comments.length ? { comments: comments.map((c) => ({ ...c, side: 'RIGHT' })) } : {}) }),
       });
+      if (res.status === 422 && comments.length) return false;
       if (!res.ok) throw new Error(`GitHub review ${repo}#${number}: ${res.status}`);
+      return true;
     },
   };
 }
