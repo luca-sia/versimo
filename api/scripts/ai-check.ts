@@ -21,6 +21,10 @@ import { workersAi, type FreeModel, type WorkersAiBinding } from '../src/free-ai
 
 export interface ReviewFinding {
   name: string;
+  /** The function with the bug, its file, and its lines when the file has more than one function. */
+  fn: string;
+  file: string;
+  lines?: readonly [first: number, last: number];
   pattern: RegExp;
 }
 
@@ -36,7 +40,12 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
     name: 'empty list',
     expect: 'Needs changes',
     findings: [
-      { name: 'empty list division', pattern: /\b(empty|zero|nan)\b|\bby\s+0\b|0\s*\/\s*0|length\s*===?\s*0/i },
+      {
+        name: 'empty list division',
+        fn: 'average',
+        file: 'src/average.ts',
+        pattern: /\b(empty|zero|nan)\b|\bby\s+0\b|0\s*\/\s*0|length\s*===?\s*0/i,
+      },
     ],
     input: {
       repo: 'example/shop',
@@ -77,10 +86,16 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
     findings: [
       {
         name: 'slicePage offset',
+        fn: 'slicePage',
+        file: 'src/reports.ts',
+        lines: [1, 6],
         pattern: /(page\s*-\s*1|page\s*\*\s*pageSize|offset|off[- ]by[- ]one|skips?\s+(the\s+)?first|(0|zero|1|one)[- ]based|wrong\s+(page|slice|start|index))/i,
       },
       {
         name: 'doneRatio empty list division',
+        fn: 'doneRatio',
+        file: 'src/reports.ts',
+        lines: [8, 15],
         pattern: /\bnan\b|divid\w*\s+by\s+(zero|0)|division\s+by\s+(zero|0)|0\s*\/\s*0|done\.length|doneRatio[\s\S]{0,120}\b(empty|zero|nan|divid)|\b(empty|zero|nan|divid\w*)[\s\S]{0,60}doneRatio/i,
       },
     ],
@@ -175,7 +190,7 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
     name: 'repository guide',
     expect: 'Needs changes',
     // Only the guide mentions the clock, so naming it shows the guide was used.
-    findings: [{ name: 'clock rule from the guide', pattern: /\bclock\b/i }],
+    findings: [{ name: 'clock rule from the guide', fn: 'isExpired', file: 'src/voucher.ts', pattern: /\bclock\b/i }],
     input: {
       repo: 'example/shop',
       title: 'Add isExpired helper',
@@ -236,6 +251,52 @@ export function restBinding(accountId: string, token: string, doFetch: typeof fe
   };
 }
 
+/** The verdict at the start of the first line, ignoring markdown, case, a full stop or a trailing reason. */
+export function verdictOf(text: string): ReviewCase['expect'] | '' {
+  const first = (text.split(/\r?\n/, 1)[0] ?? '')
+    .replace(/[`*_"'#>\s]+/g, ' ')
+    .replace(/^[\s–—-]+/, '')
+    .trim();
+  for (const verdict of ['Looks good', 'Needs changes'] as const) {
+    if (new RegExp(`^${verdict}\\b`, 'i').test(first)) return verdict;
+  }
+  return '';
+}
+
+/** A line that opens with a file, perhaps in bold or after a label such as "Bug 1:". */
+const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
+
+/**
+ * The points of a review after its verdict line, each joined to one line. A point starts at a list item,
+ * a heading or a line that opens with a file. Indented lines and plain text belong to the point above.
+ */
+function points(text: string): string[] {
+  const found: string[] = [];
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    if (!line.trim()) continue;
+    const starts = /^(?:[-*+•]\s|\d+[.)]\s|#{1,6}\s)/.test(line) || OPENS_WITH_FILE.test(line);
+    if (starts || found.length === 0) found.push(line.trim());
+    else found[found.length - 1] += ` ${line.trim()}`;
+  }
+  return found;
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** True when the point is about the buggy function: by its file and line, or by its name when no test file is given as the place. */
+function atPlace(point: string, { fn, file, lines }: ReviewFinding): boolean {
+  if (new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`).test(point)) {
+    if (!lines) return true;
+    const line = Number(/(?:\.ts\W{0,3}:\s*|\blines?\s+|\bL|\.ts\W{0,3}\()(\d+)/i.exec(point)?.[1]);
+    if (line >= lines[0] && line <= lines[1]) return true;
+  } else if (/\.test\.ts\b/.test(point)) return false;
+  return new RegExp(`(?<![\\w./-])${escapeRegExp(fn)}(?![\\w./-])`).test(point);
+}
+
+/** True when one point of the review names both the bug and its place. */
+export const namesFinding = (review: string, finding: ReviewFinding): boolean =>
+  points(review).some((point) => finding.pattern.test(point) && atPlace(point, finding));
+
 export async function check(binding: WorkersAiBinding): Promise<string> {
   const base = workersAi(binding);
   let tokensIn = 0;
@@ -262,8 +323,8 @@ export async function check(binding: WorkersAiBinding): Promise<string> {
     const result = await reviewPullRequest(link, item.input, fetch);
     if (result.kind !== 'review') throw new Error(`${item.name}: review returned ${result.kind}.`);
     const first = result.text.split(/\r?\n/, 1)[0]?.trim() ?? '';
-    const verdictOk = first === item.expect;
-    const missing = item.findings.filter((f) => !f.pattern.test(result.text)).map((f) => f.name);
+    const verdictOk = verdictOf(result.text) === item.expect;
+    const missing = item.findings.filter((f) => !namesFinding(result.text, f)).map((f) => f.name);
     const ok = verdictOk && missing.length === 0;
     const detail = [
       ...(verdictOk ? [] : [`expected "${item.expect}", got "${first}"`]),

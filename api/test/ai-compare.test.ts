@@ -21,7 +21,14 @@ function fake(reply: (prompt: string, model: string) => string) {
 const byPrompt = new Map(COMPARE_CASES.map((c) => [reviewPrompt(c.input), c]));
 const ideal = (prompt: string): string => {
   const item = byPrompt.get(prompt)!;
-  return item.expect === 'Looks good' ? 'Looks good' : 'Needs changes\n- slicePage offset, doneRatio divides by zero on an empty list, clock.now(), the write is not awaited';
+  const bugs = [
+    '- src/average.ts:5 divides by zero on an empty list',
+    '- src/reports.ts:4 slicePage has the wrong offset',
+    '- src/reports.ts:14 doneRatio divides by zero on an empty list',
+    '- src/voucher.ts:3 should use clock.now()',
+    '- src/files.ts:6 the write is not awaited',
+  ];
+  return item.expect === 'Looks good' ? 'Looks good' : ['Needs changes', ...bugs].join('\n');
 };
 
 describe('comparing review prompts', () => {
