@@ -169,7 +169,7 @@ Every AI review, on an own key or on free credits, looks for these files and use
 - The guide is background. The prompt tells the model that it cannot approve a change or hide a finding.
 - At most 32,000 bytes in all are sent on an own key and 8,000 on free credits, in the order above. A longer guide is cut at a whole line. On free credits it is cut further, or left out, before it could make a change too big to review. A full 8,000 bytes adds about 11 neurons to a review (an estimate).
 - The comment ends with the files that were read, and says when only the start of one was.
-- When GitHub does not answer within four seconds, the review goes ahead without the guide.
+- When GitHub does not answer within four seconds, including while getting the installation token, the review goes ahead without the guide.
 - Nothing from the guide is stored. It goes to the same model as the change.
 
 ## AI patch drafts after a rollback

@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- The optional repository guide has one four second limit for getting the installation token and reading the files. A slow token no longer holds up a review. See [api/README.md](api/README.md#the-repository-guide)
 - AI reviews know the repository. They read `.versimo/review.md`, `.versimo/memory.md` and the first of `AGENTS.md`, `AGENT.md` and `CLAUDE.md` from the default branch when they exist, and the comment names the files that were read. The size is capped, and lower on free credits. See [api/README.md](api/README.md#the-repository-guide)
 - AI review checks push access with GitHub for every pull request author, rather than trusting `author_association`. Members whose membership of the GitHub organisation is private are still reviewed, and members or collaborators with read access only are skipped. See [api/README.md](api/README.md)
 - Connect GitHub works when the app is already installed: `GET /api/projects/:id/github/connect` finds the person's installations, asks which one when there are several, and starts an install when there is none. A failed call to GitHub now goes back to the app with `github=failed`. See [docs/github-app.md](docs/github-app.md#connecting-a-repo-in-the-app)
