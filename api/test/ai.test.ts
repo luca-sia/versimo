@@ -13,6 +13,7 @@ import {
   reviewFits,
   reviewUnits,
   startOf,
+  SYSTEM,
   TOO_SLOW,
 } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
@@ -674,15 +675,10 @@ describe('free AI credits', () => {
     assert.equal(system.role, 'system');
     assert.equal(user.role, 'user');
     for (const expected of [
-      /every changed function/i,
-      /not stop at the first bug/i,
-      /comment or name/i,
-      /empty list/i,
-      /zero/i,
-      /null/i,
-      /first and last/i,
-      /error path/i,
-      /all the bugs/i,
+      /only what matters/i,
+      /missing tests/i,
+      /rollback to last unsafe/i,
+      /skip style nits/i,
       /"Looks good" or "Needs changes"/,
     ]) {
       assert.match(system.content, expected);
@@ -955,7 +951,7 @@ describe('free AI credits', () => {
         ['repository guide', 'Needs changes', 1],
       ],
     );
-    assert.equal(MAX_RUN_NEURONS, 1220);
+    assert.equal(MAX_RUN_NEURONS, 1216);
     const urls: string[] = [];
     const bodies: any[] = [];
     const replies = [
@@ -974,7 +970,7 @@ describe('free AI credits', () => {
     assert.equal(urls.length, 4);
     assert.match(bodies[3].messages[1].content, /=== AGENTS\.md ===[\s\S]*clock\.now/);
     for (const url of urls) assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/zai-org/glm-4.7-flash');
-    for (const body of bodies) assert.match(body.messages[0].content, /every changed function/i);
+    for (const body of bodies) assert.equal(body.messages[0].content, SYSTEM);
     assert.match(report, /\[ok\] empty list/);
     assert.match(report, /\[ok\] two bugs/);
     assert.match(report, /\[ok\] clean file/);
