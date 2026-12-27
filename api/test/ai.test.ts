@@ -16,6 +16,7 @@ import {
   TOO_SLOW,
 } from '../src/ai.js';
 import { createApp, type Config } from '../src/app.js';
+import { githubApp } from '../src/github.js';
 import { FREE_NEURONS_PER_DAY, openRouter, workersAi } from '../src/free-ai.js';
 import { check, MAX_RUN_NEURONS, restBinding, REVIEW_CASES } from '../scripts/ai-check.js';
 import { MemoryStore } from '../src/memory-store.js';
@@ -51,6 +52,18 @@ interface Fake {
   /** Guide files on the default branch. "broken" makes GitHub fail, "hang" makes it never answer. */
   guide: Record<string, string>;
 }
+
+const stall = (init?: RequestInit) =>
+  new Promise<Response>((_, reject) => {
+    // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
+    const open = setInterval(() => {}, 1000);
+    const signal = init?.signal;
+    if (!signal) return;
+    signal.addEventListener('abort', () => {
+      clearInterval(open);
+      reject(signal.reason);
+    });
+  });
 
 function fakes(over: Partial<Fake> = {}) {
   const s: Fake = {
@@ -113,16 +126,7 @@ function fakes(over: Partial<Fake> = {}) {
       if (url.pathname.startsWith('/repos/acme/shop/contents/') && !url.search) {
         const text = s.guide[url.pathname.slice('/repos/acme/shop/contents/'.length)];
         if (text === 'broken') return new Response('{}', { status: 502 });
-        if (text === 'hang') {
-          return new Promise<Response>((_, reject) => {
-            // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
-            const open = setInterval(() => {}, 1000);
-            init!.signal!.addEventListener('abort', () => {
-              clearInterval(open);
-              reject(init!.signal!.reason);
-            });
-          });
-        }
+        if (text === 'hang') return stall(init);
         if (text !== undefined) return new Response(text);
       }
       if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
@@ -408,6 +412,32 @@ describe('the repository guide in a review', () => {
       }
     } finally {
       errors.mock.restore();
+    }
+  });
+
+  it('ends the guide timeout while getting the installation token', async () => {
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (/^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)) return stall(init);
+      return new Response('{}', { status: 404 });
+    }) as typeof globalThis.fetch;
+    const app = githubApp(config.github!, fetch);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const out = await Promise.race([
+        app.defaultBranchFiles(42, 'acme/shop', ['AGENTS.md'], MAX_GUIDE_BYTES).then(
+          () => 'read',
+          (error: unknown) => error,
+        ),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('waited'), 8000);
+        }),
+      ]);
+      assert.ok(out instanceof Error, `expected the guide timeout to end the wait, got ${String(out)}`);
+      assert.equal((out as { code?: string }).code, 'SOURCE_ERROR');
+      assert.match(out.message, /timeout|abort/i);
+    } finally {
+      clearTimeout(timer);
     }
   });
 

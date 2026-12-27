@@ -74,9 +74,10 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
   const api = (config.apiUrl ?? API).replace(/\/+$/, '');
   const web = (config.webUrl ?? WEB).replace(/\/+$/, '');
 
-  async function installationToken(installationId: number): Promise<string> {
+  async function installationToken(installationId: number, signal?: AbortSignal): Promise<string> {
     const jwt = await createAppJwt({ appId: config.appId, privateKey: config.privateKey });
-    return (await getInstallationToken({ jwt, installationId, fetch: doFetch, apiUrl: api })).token;
+    const fetchWithSignal: typeof doFetch = signal ? (input, init) => doFetch(input, { ...init, signal }) : doFetch;
+    return (await getInstallationToken({ jwt, installationId, fetch: fetchWithSignal, apiUrl: api })).token;
   }
 
   async function pages<T>(token: string, path: string, pick: (body: any) => T[]): Promise<T[]> {
@@ -207,8 +208,8 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       paths: readonly string[],
       maxBytes: number,
     ): Promise<{ path: string; text: string; cut: boolean }[]> {
-      const token = await installationToken(installationId);
       const signal = AbortSignal.timeout(GUIDE_TIMEOUT_MS);
+      const token = await installationToken(installationId, signal);
       const found = await Promise.all(
         paths.map(async (path) => {
           // With no ref, GitHub answers from the default branch.
