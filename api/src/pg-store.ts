@@ -285,6 +285,26 @@ export class PgStore implements Store {
     return rows.length > 0;
   }
 
+  async getAiInstructions(ownerId: string, projectId: string): Promise<string | null> {
+    const [row] = await this.sql`
+      select ai_instructions from projects
+      where id = ${projectId} and owner_id = ${ownerId} and ai_instructions is not null`;
+    return row ? row.ai_instructions : null;
+  }
+
+  async setAiInstructions(ownerId: string, projectId: string, text: string | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set ai_instructions = ${text}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
+  }
+
+  async aiInstructionsForProject(projectId: string): Promise<string | null> {
+    const [row] = await this.sql`select ai_instructions from projects where id = ${projectId} and ai_instructions is not null`;
+    return row ? row.ai_instructions : null;
+  }
+
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {
     const [row] = await this.sql`
       select ${this.sql(KEY_COLUMN[kind])} is not null as has_key from projects

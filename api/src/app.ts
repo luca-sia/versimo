@@ -47,6 +47,7 @@ import {
   TOO_SLOW,
   UNAVAILABLE,
   withGuide,
+  MAX_INSTRUCTIONS_CHARS,
   type AiLink,
   type Guide,
   type Spent,
@@ -637,6 +638,7 @@ export function createApp(deps: Deps) {
         posthog: posthog && { region: posthog.region, projectId: posthog.projectId },
         ai: ai && { quality: ai.quality },
         slack: (await store.getSlack(user.id, p.id)) !== null,
+        aiInstructions: await store.getAiInstructions(user.id, p.id),
         keys: {
           read: (await store.hasKey(user.id, p.id, 'read')) === true,
           deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
@@ -802,6 +804,23 @@ export function createApp(deps: Deps) {
       }
       await store.setSlack(s.uid, projectId, await seal(url, config.sessionSecret, SLACK_PURPOSE, config.kms));
       return answer(url);
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  async function aiInstructionsProject(s: Session, projectId: string, request: Request): Promise<Response> {
+    const method = request.method;
+    if (method === 'DELETE') {
+      await store.setAiInstructions(s.uid, projectId, null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET') return json({ instructions: await store.getAiInstructions(s.uid, projectId) });
+    if (method === 'PUT') {
+      const text = (await body(request)).instructions;
+      if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'instructions must be some text. To remove them, send DELETE.');
+      if ([...text.trim()].length > MAX_INSTRUCTIONS_CHARS) throw new HttpError(400, `instructions can be at most ${MAX_INSTRUCTIONS_CHARS} characters`);
+      await store.setAiInstructions(s.uid, projectId, text.trim());
+      return json({ instructions: text.trim() });
     }
     throw new HttpError(405, 'Method not allowed');
   }
@@ -1314,6 +1333,12 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /** Adds the project's saved review instructions to a link, when it has any. */
+  async function withInstructions(link: AiLink, projectId: string): Promise<AiLink> {
+    const instructions = await store.aiInstructionsForProject(projectId);
+    return instructions ? { ...link, instructions } : link;
+  }
+
   /**
    * The own key of the first connected project that has one, otherwise free credits for the first that
    * asked for them. Read before answering.
@@ -1325,9 +1350,9 @@ export function createApp(deps: Deps) {
       if (!stored) continue;
       if (stored.sealedKey) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
-        if (apiKey) return { quality: stored.quality, apiKey };
+        if (apiKey) return withInstructions({ quality: stored.quality, apiKey }, id);
       } else if (config.aiCredits) {
-        free ??= { quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } };
+        free ??= await withInstructions({ quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } }, id);
       }
     }
     return free;
@@ -1419,7 +1444,7 @@ export function createApp(deps: Deps) {
     const number = Number(pull.number);
     const [diff, files] = await Promise.all([app.pullDiff(installationId, repo, number), repoGuide(installationId, repo)]);
     const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
-    const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff }, files);
+    const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions }, files);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
@@ -1918,6 +1943,7 @@ export function createApp(deps: Deps) {
     if (sub === 'github' && !moduleName) return githubProject(s, p.id, request);
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
+    if (sub === 'ai-instructions' && !moduleName) return aiInstructionsProject(s, p.id, request);
     if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);

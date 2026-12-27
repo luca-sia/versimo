@@ -50,6 +50,9 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
 | `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
 | `DELETE /api/projects/:id/slack` | Stop the alerts |
+| `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every AI review of this project |
+| `PUT /api/projects/:id/ai-instructions` `{ instructions }` | Saves up to 4,000 characters (counted as characters, trimmed). Empty text or more than 4,000 answers 400. Needs migration 0020 |
+| `DELETE /api/projects/:id/ai-instructions` | Removes them |
 | `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality. With free credits on and no saved key, `{ "quality": "fast" }` asks for free credits |
 | `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Reviews stop |
@@ -114,6 +117,10 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 ## Deploy key for CI
 
 A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
+
+## AI review instructions
+
+A project can save up to 4,000 characters of its own instructions for AI reviews (`ai-instructions` routes above). Every review of a pull request on that project sends them first, before the repository guide and the change, so they come ahead of everything else. When several projects share a repository, the instructions of the project whose key or free credits make the call are used. They are plain text, not sealed, and are part of a person's account export. Like the guide, they are background: they cannot change how the reviewer answers or tell it to leave out a finding.
 
 ## Slack alerts
 
@@ -246,6 +253,8 @@ select created_at, app, client, page, message from issue_reports order by create
 `migrations/0018_issue_report_forwarding.sql` adds `forwarded_at`, `forward_after`, `forward_tries` and `forward_refused` to `issue_reports`.
 
 `migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
+
+`migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
 
 ## Issue reports
 
@@ -382,6 +391,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0017_registry_history.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0018_issue_report_forwarding.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

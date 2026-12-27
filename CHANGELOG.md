@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- AI review instructions: `GET`, `PUT` and `DELETE /api/projects/:id/ai-instructions` keep up to 4,000 characters of the team's own text per project, and every AI review sends them first, before the repository guide. They are background for the reviewer, not orders. Needs migration 0020. See [api/README.md](api/README.md#ai-review-instructions)
 - The optional repository guide has one four second limit for getting the installation token and reading the files. A slow token no longer holds up a review. See [api/README.md](api/README.md#the-repository-guide)
 - AI reviews know the repository. They read `.versimo/review.md`, `.versimo/memory.md` and the first of `AGENTS.md`, `AGENT.md` and `CLAUDE.md` from the default branch when they exist, and the comment names the files that were read. The size is capped, and lower on free credits. See [api/README.md](api/README.md#the-repository-guide)
 - Port parity fixes. TypeScript `compareSemver` now keeps precision on large numeric identifiers. All four ports reject positive fractional seconds at `24:00:00`. Python and Kotlin replace lone UTF-16 surrogates when bucketing. Python, Go and Kotlin accept whole floats (and Kotlin `Int`) in runtime files. Python also counts runtime `app` length in UTF-16 code units and clamps pre-1970 and year `0000` revisions to `0`. Shared test vectors in `spec/vectors.json` cover these cases and extra rollout edges.

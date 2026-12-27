@@ -414,11 +414,12 @@ describe('AI review on pull requests', () => {
 });
 
 describe('the repository guide in a review', () => {
-  async function reviewed(guide: Record<string, string>, over: { diff?: string; free?: boolean; pull?: object } = {}) {
+  async function reviewed(guide: Record<string, string>, over: { diff?: string; free?: boolean; pull?: object; instructions?: string } = {}) {
     const ai = freeAi();
     const ctx = await setup({ guide, ...(over.diff === undefined ? {} : { diff: over.diff }) }, ai.aiCredits());
     await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
     await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, over.free ? { quality: 'fast' } : { quality: 'balanced', apiKey: GOOD_KEY });
+    if (over.instructions) await ctx.store.setAiInstructions(ctx.user.id, ctx.project.id, over.instructions);
     await ctx.hook('pull_request', pr({ pull_request: { ...pr().pull_request, ...over.pull } }));
     await ctx.settle();
     const messages = over.free ? ai.calls[0]?.input.messages : ctx.fake.messages[0]?.body.messages;
@@ -434,6 +435,13 @@ describe('the repository guide in a review', () => {
       assert.match(prompt, /=== \.versimo\/review\.md ===\nMoney is in pence\.[\s\S]*memory\.md ===\nThe cart[\s\S]*=== AGENTS\.md ===\nUse pnpm\.[\s\S]*End of the guide[\s\S]*Faster checkout/);
       assert.doesNotMatch(prompt, /Repeats AGENTS/);
       assert.match(comment, /Read \.versimo\/review\.md, \.versimo\/memory\.md, AGENTS\.md\./);
+    }
+  });
+
+  it('sends the saved instructions first, ahead of the guide, on a key and on free credits', async () => {
+    for (const free of [false, true]) {
+      const { prompt } = await reviewed({ 'AGENTS.md': 'Use pnpm.' }, { free, instructions: 'Check money first.' });
+      assert.match(prompt, /^The team's own instructions[\s\S]*=== Instructions ===\nCheck money first\.\n=== End of the instructions ===[\s\S]*=== AGENTS\.md ===[\s\S]*Faster checkout/);
     }
   });
 
