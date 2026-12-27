@@ -1,0 +1,122 @@
+/**
+ * Splits a written review into comments on the lines they are about. It reads the model's plain text, so
+ * it works the same for every model. A point that names no line of the change stays in the review itself.
+ */
+export interface LineComment {
+  path: string;
+  line: number;
+  body: string;
+}
+
+/** The most comments on one pull request. The points after that stay in the review itself. */
+export const MAX_LINE_COMMENTS = 20;
+
+/** The lines of the new version that a diff shows, by file. GitHub takes comments only on these. */
+export function linesInDiff(diff: string): Map<string, Map<number, string>> {
+  const files = new Map<string, Map<number, string>>();
+  let lines: Map<number, string> | undefined;
+  let at = 0;
+  // What is left of the hunk, so a changed line that starts with "++ b/" is not taken for a file header.
+  let before = 0;
+  let after = 0;
+  for (const row of diff.split('\n')) {
+    if (before > 0 || after > 0) {
+      const mark = row[0];
+      if (mark === '\\') continue;
+      if (mark !== '+') before--;
+      if (mark !== '-') {
+        after--;
+        lines?.set(at++, row.slice(1));
+      }
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (hunk) {
+      before = Number(hunk[1] ?? 1);
+      at = Number(hunk[2]);
+      after = Number(hunk[3] ?? 1);
+    } else if (row.startsWith('diff --git ')) lines = undefined;
+    else if (row.startsWith('+++ b/')) files.set(row.slice(6).trimEnd(), (lines = new Map()));
+  }
+  return files;
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Finds "src/a.ts:12", "`src/a.ts` (line 12)" and "src/a.ts, lines 12-14", for files in the change only. */
+function placeFinder(paths: string[]): RegExp | null {
+  if (paths.length === 0) return null;
+  const names = [...paths].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
+  return new RegExp(`(?<![\\w./-])(${names})[\\s*_\`"'\\])]*(?::\\s*(?:lines?\\s+)?L?|[\\s,(–-]+(?:(?:at|on|around)\\s+)?lines?\\s+)(\\d+)`, 'i');
+}
+
+/**
+ * The line a point is about. Models often miscount lines, so the code a point quotes decides when the line
+ * it names holds none of it: the first quote found in the file wins, at the place nearest to the named line.
+ * A bare name such as `total` is not enough, because it also matches where the function starts.
+ */
+function settle(point: string, named: number, lines: Map<number, string>): number | null {
+  const quoted = [...point.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, '').matchAll(/`([^`\n]+)`/g)]
+    .map((m) => m[1]!.trim())
+    .filter((code) => code.length >= 6 && !/^\w+$/.test(code));
+  if (quoted.some((code) => lines.get(named)?.includes(code))) return named;
+  for (const code of quoted) {
+    const holding = [...lines].filter(([, text]) => text.includes(code)).map(([line]) => line);
+    if (holding.length) return holding.reduce((best, line) => (Math.abs(line - named) < Math.abs(best - named) ? line : best));
+  }
+  return lines.has(named) ? named : null;
+}
+
+/** The text of a list item without its marker, with what hung under it moved to the left. */
+function unlist(rows: string[]): string {
+  const marker = /^\s*(?:[-*+•]|\d+[.)])\s+/.exec(rows[0]!)?.[0].length ?? 0;
+  const [first, ...rest] = rows;
+  const hang = new RegExp(`^ {0,${marker}}`);
+  return [first!.slice(marker), ...rest.map((r) => r.replace(hang, ''))].join('\n').trim();
+}
+
+export function splitReview(text: string, diff: string): { body: string; comments: LineComment[] } {
+  const whole = { body: text, comments: [] };
+  const files = linesInDiff(diff);
+  const place = placeFinder([...files.keys()]);
+  if (!place) return whole;
+
+  // Blocks of the review: a point, or the text around the points.
+  const blocks: { point: boolean; rows: string[] }[] = [];
+  let fence = '';
+  let indent: number | undefined;
+  for (const row of text.split(/\r?\n/)) {
+    const mark = /^\s*(```|~~~)/.exec(row)?.[1];
+    const last = blocks.at(-1);
+    if (fence || mark) {
+      if (!fence) fence = mark!;
+      else if (mark === fence) fence = '';
+      if (last) last.rows.push(row);
+      else blocks.push({ point: false, rows: [row] });
+      continue;
+    }
+    const depth = row.length - row.trimStart().length;
+    const item = /^\s*(?:[-*+•]|\d+[.)])\s/.test(row) && depth <= (indent ?? depth);
+    const opens = place.exec(row);
+    const led = !item && depth === 0 && opens !== null && /^[\s*_`"'[(]*$/.test(row.slice(0, opens.index));
+    if (item || led) {
+      indent = depth;
+      blocks.push({ point: true, rows: [row] });
+    } else if (!last || /^#{1,6}\s/.test(row)) blocks.push({ point: false, rows: [row] });
+    else last.rows.push(row);
+  }
+
+  const comments: LineComment[] = [];
+  const kept: string[] = [];
+  for (const { point, rows } of blocks) {
+    const found = point && comments.length < MAX_LINE_COMMENTS ? place.exec(rows.join('\n')) : null;
+    const path = found && [...files.keys()].find((p) => p.toLowerCase() === found[1]!.toLowerCase());
+    const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
+    if (path && line !== null) comments.push({ path, line, body: unlist(rows) });
+    else kept.push(rows.join('\n').trimEnd());
+  }
+  if (comments.length === 0) return whole;
+  const count = comments.length === 1 ? '1 point is on the line it is about.' : `${comments.length} points are on the lines they are about.`;
+  const [verdict = '', ...others] = kept.join('\n').split('\n');
+  return { body: [verdict, count, others.join('\n').trim()].filter(Boolean).join('\n\n'), comments };
+}

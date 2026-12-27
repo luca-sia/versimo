@@ -47,6 +47,8 @@ interface Fake {
   git: { method: string; path: string; body: any }[];
   messages: any[];
   reviews: { path: string; body: any }[];
+  /** GitHub answers 422 to a review with comments on lines. */
+  refuseLines?: boolean;
   calls: string[];
   /** What each person may do in acme/shop. Anyone else can read, as in a public repo. */
   access: Record<string, string>;
@@ -192,7 +194,9 @@ function fakes(over: Partial<Fake> = {}) {
         return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
       }
       if (url.pathname === '/repos/acme/shop/pulls/7/reviews' && method === 'POST') {
-        s.reviews.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
+        const body = JSON.parse(String(init?.body));
+        if (s.refuseLines && body.comments) return Response.json({ message: 'Unprocessable Entity' }, { status: 422 });
+        s.reviews.push({ path: url.pathname, body });
         return Response.json({ id: 1 });
       }
     }
@@ -344,6 +348,27 @@ describe('AI review on pull requests', () => {
   });
 
   // Push access decides who is on the team, not author_association.
+  it('puts a point on the line it names, and posts it all as one comment when GitHub refuses the lines', async () => {
+    const diff = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n';
+    for (const refuseLines of [false, true]) {
+      const { hook, settle, fake } = await ready('balanced', { diff, refuseLines });
+      await hook('pull_request', pr());
+      await settle();
+      assert.equal(fake.reviews.length, 1);
+      const { body, comments, event, commit_id } = fake.reviews[0]!.body;
+      assert.equal(event, 'COMMENT');
+      assert.equal(commit_id, 'abc123');
+      assert.match(body, /balanced quality, on your own Anthropic key/);
+      if (refuseLines) {
+        assert.equal(comments, undefined);
+        assert.match(body, /^Needs changes\n- x\.ts:1 add a test/);
+      } else {
+        assert.deepEqual(comments, [{ path: 'x.ts', line: 1, side: 'RIGHT', body: 'x.ts:1 add a test' }]);
+        assert.match(body, /^Needs changes\n\n1 point is on the line it is about\./);
+      }
+    }
+  });
+
   it('reviews a pull request when the author can push, whatever their association', async () => {
     for (const [association, permission] of [
       ['OWNER', 'admin'],
