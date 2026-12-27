@@ -263,8 +263,8 @@ export function verdictOf(text: string): ReviewCase['expect'] | '' {
   return '';
 }
 
-/** A line that opens with a file, perhaps in bold, after a label such as "Bug 1:" or after "Line 14 in". */
-const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?(?:[*_]*[Ll]ines?\s+\d+[\s,:(*_]+(?:(?:in|of)\s+)?)?[*(`_[]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
+/** A line that opens with a file, perhaps in bold, after a label such as "Bug 1:" or after "Line 14 in" or "Lines 12-14 in". */
+const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?(?:[*_]*[Ll]ines?\s+\d+(?:\s*(?:-|–|to|and)\s*\d+)?[\s,:(*_]+(?:(?:in|of)\s+)?)?[*(`_[]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
 
 /**
  * The points of a review after its verdict line, each joined to one line. A point starts at a list item,

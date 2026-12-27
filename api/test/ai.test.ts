@@ -1342,6 +1342,23 @@ describe('free AI credits', () => {
       assert.ok(namesFinding(`Needs changes\n${bad} is wrong\n${good} ${bug}`, ratio));
       assert.ok(!namesFinding(`Needs changes\n${good} is wrong\n${bad} ${bug}`, ratio));
     }
+    // Range-led lines open their own points too, so a location cannot borrow the bug from its neighbour.
+    const rangePoints = [
+      ['Lines 8-15 in src/reports.ts', 'Lines 2-4 in src/reports.ts'],
+      ['Line 8-15 in src/reports.ts', 'Line 2-4 in src/reports.ts'],
+      ['lines 8 to 15 of src/reports.ts', 'lines 2 to 4 of src/reports.ts'],
+      ['Lines 8–15 (`src/reports.ts`)', 'Lines 2–4 (`src/reports.ts`)'],
+      ['Lines 8 and 15, src/reports.ts', 'Lines 2 and 4, src/reports.ts'],
+      ['**Lines 8-15 in `src/reports.ts`**', '**Lines 2-4 in `src/reports.ts`**'],
+    ];
+    for (const [place, other] of rangePoints) {
+      assert.ok(namesFinding(`Needs changes\n${place}: ${bug}`, ratio), place);
+      const where = `${place}: doneRatio is here`;
+      const bugThere = `${other}: ${bug}`;
+      for (const review of [`${where}\n${bugThere}`, `${bugThere}\n${where}`]) {
+        assert.ok(!namesFinding(`Needs changes\n${review}`, ratio), review);
+      }
+    }
   });
 
   it('prefers the saved own key and takes no credit', async () => {
