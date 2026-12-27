@@ -210,3 +210,20 @@ test('parseArgs and runCommand refuse empty, non-finite and bare-flag arguments 
   await runCommand(context, 'rollout', { module: 'app', share: 0 });
   assert.deepEqual(calls.at(-1), ['rollout', 'app', 0, {}]);
 });
+
+test('parseArgs refuses an extra positional after a flag instead of overwriting it', () => {
+  assert.throws(
+    () => parseArgs(findCommand('promote')!, ['--module', 'app', 'extra']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === 'promote takes no more arguments: extra',
+  );
+  assert.throws(
+    () => parseArgs(findCommand('rollout')!, ['app', '--share', '25', '50']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === 'rollout takes no more arguments: 50',
+  );
+  assert.throws(
+    () => parseArgs(findCommand('rollout')!, ['--share', '25', 'app', '50']),
+    (err: unknown) => err instanceof VersimoError && err.code === 'INVALID_INPUT' && err.message === 'rollout takes no more arguments: 50',
+  );
+  assert.deepEqual(parseArgs(findCommand('rollout')!, ['--share', '25', 'app']), { module: 'app', share: 25 });
+  assert.deepEqual(parseArgs(findCommand('rollout')!, ['--module', 'app', '25']), { module: 'app', share: 25 });
+});

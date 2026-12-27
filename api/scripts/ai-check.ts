@@ -6,7 +6,7 @@
  * repository's own guide. Each bug case checks that the answer names every
  * planted bug, not just "Needs changes".
  *
- * Cost: 4 calls and at most 1,220 neurons in total (under 13% of the 10,000 free
+ * Cost: 4 calls and at most 1,216 neurons in total (under 13% of the 10,000 free
  * neurons a day), from the input size, FREE_MAX_TOKENS (8,000) and the rates in
  * src/free-ai.ts. A normal run uses far less because short answers stay well
  * below the output limit.
