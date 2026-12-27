@@ -1521,7 +1521,7 @@ export function createApp(deps: Deps) {
     } catch (error) {
       const status = error instanceof Error ? Number(/^GitHub \S+ \S+: (\d{3}) /.exec(error.message)?.[1] ?? NaN) : NaN;
       if (status === 422 && error instanceof Error && /git\/refs: 422 Reference already exists$/.test(error.message)) {
-        throw new HttpError(400, `The branch ${head} already exists. Close its pull request or delete the branch, then try again.`);
+        throw new HttpError(400, `The branch ${head} already exists. Close the old pull request if needed and delete its branch before retrying.`);
       }
       // GitHub answered and said no, so trying again would not help. Only an outage is a 502.
       const refused = error instanceof VersimoError && (error.code !== 'SOURCE_ERROR' || status < 500);
