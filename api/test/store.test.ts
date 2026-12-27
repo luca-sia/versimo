@@ -734,22 +734,24 @@ function contract(name: string, make: () => Promise<Store>) {
 
     it('records an ended session once per token id', async () => {
       const store = await make();
+      const me = await store.upsertUser(identity('ended-once'));
       const sid = `sid-${crypto.randomUUID()}`;
       const jti = `jti-${crypto.randomUUID()}`;
-      assert.equal(await store.sessionEnded(sid), false);
+      assert.equal(await store.sessionActive(me.id, sid), true);
       assert.equal(await store.endSession(sid, jti, 3600), true);
-      assert.equal(await store.sessionEnded(sid), true);
+      assert.equal(await store.sessionActive(me.id, sid), false);
       assert.equal(await store.endSession(sid, jti, 3600), false);
       assert.equal(await store.endSession(sid, `${jti}-2`, 3600), true);
-      assert.equal(await store.sessionEnded(`${sid}-other`), false);
+      assert.equal(await store.sessionActive(me.id, `${sid}-other`), true);
     });
 
     it('drops ended sessions older than the time to keep them', async () => {
       const store = await make();
+      const me = await store.upsertUser(identity('ended-old'));
       const sid = `sid-${crypto.randomUUID()}`;
       await store.endSession(sid, `jti-${crypto.randomUUID()}`, 3600);
       await store.endSession(`${sid}-later`, `jti-${crypto.randomUUID()}`, 0);
-      assert.equal(await store.sessionEnded(sid), false);
+      assert.equal(await store.sessionActive(me.id, sid), true);
     });
 
     it('reports a session active only while the person exists and the sid has not ended', async () => {

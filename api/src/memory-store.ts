@@ -531,10 +531,6 @@ export class MemoryStore implements Store {
     return true;
   }
 
-  async sessionEnded(sid: string): Promise<boolean> {
-    return [...this.ended.values()].some((row) => row.sid === sid);
-  }
-
   async sessionActive(userId: string, sid?: string): Promise<boolean> {
     if (![...this.users.values()].some((u) => u.id === userId)) return false;
     return !sid || ![...this.ended.values()].some((row) => row.sid === sid);
