@@ -138,6 +138,8 @@ describe('the account-data address', () => {
     const plan = (name: string): RegistryRecord => ({ format: 1, registry: 'plan-free', updatedAt: '2026-12-10T09:00:00Z', routes: [], holders: [{ holder: name, module: name }] });
     await store.setPlanRecord(mine.project.id, 'free', plan('checkout'));
     await store.setPlanRecord(other.project.id, 'free', plan('not-yours'));
+    await store.setAiInstructions(mine.user.id, mine.project.id, 'Check money maths first.');
+    await store.setAiInstructions(other.user.id, other.project.id, 'Not yours.');
     const res = await post(app, await idp.accountDataToken('export'));
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -151,8 +153,9 @@ describe('the account-data address', () => {
     assert.equal(data.projects[0].modules[0].module, 'checkout');
     assert.equal(data.projects[0].history[0].action, 'create');
     assert.deepEqual(data.projects[0].planRecords, [{ plan: 'free', record: plan('checkout') }]);
+    assert.equal(data.projects[0].aiInstructions, 'Check money maths first.');
     const text = JSON.stringify(answer);
-    assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours'));
+    assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours') && !text.includes('Not yours.'));
   });
 
   it('leaves out every key and sealed secret', async () => {
