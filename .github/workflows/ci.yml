@@ -30,6 +30,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run check:package
+      # Covers docs and API README rules that the change map ignores or scopes out of the test job.
+      - name: Test the docs
+        run: node --import tsx --test test/docs.test.ts
 
   changes:
     runs-on: ubuntu-latest
