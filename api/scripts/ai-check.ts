@@ -263,8 +263,8 @@ export function verdictOf(text: string): ReviewCase['expect'] | '' {
   return '';
 }
 
-/** A line that opens with a file, perhaps in bold or after a label such as "Bug 1:". */
-const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?[*(`_]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
+/** A line that opens with a file, perhaps in bold, after a label such as "Bug 1:" or after "Line 14 in". */
+const OPENS_WITH_FILE = /^(?:\w+(?: \d+)?:\s*)?(?:[*_]*[Ll]ines?\s+\d+[\s,:(*_]+(?:(?:in|of)\s+)?)?[*(`_[]*(?:\w+:[*_`\s]*)?[\w./-]+\.(?:ts|js|sql)\b/;
 
 /**
  * The points of a review after its verdict line, each joined to one line. A point starts at a list item,
@@ -283,7 +283,7 @@ function points(text: string): string[] {
     const heading = /^#{1,6}\s/.test(trimmed);
     const marker = /^(?:[-*+•]\s|\d+[.)]\s|#{1,6}\s)/.test(trimmed);
     if (marker) {
-      if (found.length === 0 || heading || listIndent === undefined || indent <= listIndent) {
+      if (found.length === 0 || heading || indent <= (listIndent ?? fileIndent ?? indent)) {
         found.push(trimmed);
         listIndent = heading ? undefined : indent;
         fileIndent = undefined;
@@ -303,22 +303,39 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 const SOURCE_FILE = /[\w./-]+\.(?:ts|tsx|js|sql)\b/;
 const TEST_FILE = /\.test\.\w+$|(?:^|\/)(?:tests?|__tests__)\//;
 
+/** The line right after a file name: ":14", "(14)", ", line 14", "** (around line 14)", "](link) on line 14". A bare number that counts things is not one. */
+const LINE_AFTER =
+  /^[*_`"'\]]*(?:\(https?:[^)\s]*\))?[*_`"']*(?:(?:\s*:[\s*_`]*|\s*\()(\d+)(?!\d|\s+(?:bugs?|problems?|issues?|points?|findings?|errors?|tests?|functions?)\b)|[\s,:;#()[\]*_`–—-]{0,6}(?:(?:at|on|in|around|near|about)\s+)*(?:lines?\s+|L)(\d+))/i;
+/** The line right before a file name: "line 14 in", "lines 12 to 14 of", "Line 14 (", "Line 14:". */
+const LINE_BEFORE = /\blines?\s+(\d+)(?:\s*(?:-|–|to|and)\s*\d+)?(?:[\s*_`,]+(?:in|of)\s+|[\s*_`]*[,:([]\s*)[*_`"'([]*[\w./-]*$/i;
+
+/** The line given for the source file named at this place in the point. */
+function lineBeside(point: string, start: number, end: number, name: string): number {
+  const after = LINE_AFTER.exec(point.slice(end));
+  if (after) return Number(after[1] ?? after[2]);
+  const before = LINE_BEFORE.exec(point.slice(0, start));
+  if (!before) return NaN;
+  // "src/other.ts, line 14 (src/reports.ts)" gives the line of the other file.
+  const last = point.slice(0, before.index).match(new RegExp(SOURCE_FILE, 'g'))?.at(-1);
+  return last && last.split('/').pop() !== name && !/\b(?:in|of)\s+\S*$/i.test(before[0]) ? NaN : Number(before[1]);
+}
+
 /**
  * True when the point is about the buggy function: by its file and line, or by its name when no test file is given as the place.
  * The place is the first file the point names: a point that opens on a test file is about that test, even when it mentions the
- * source file, and the line number counts only when it sits right beside the source file's own name.
+ * source file, and a line number counts only when it sits right beside the source file's own name.
  */
 function atPlace(point: string, { fn, file, lines }: ReviewFinding): boolean {
   const first = SOURCE_FILE.exec(point)?.[0];
   if (first && TEST_FILE.test(first)) return false;
-  const named = new RegExp(`(?<![\\w-])${escapeRegExp(file.split('/').pop()!)}(?![\\w-])`).exec(point);
-  if (named) {
-    if (!lines) return true;
-    const after = /^\W{0,3}(?::\s*|\(|,?\s*lines?\s+|\s*L)(\d+)/i.exec(point.slice(named.index + named[0].length))?.[1];
-    const before = /\blines?\s+(\d+)\W+(?:in|of)\s+\S*$/i.exec(point.slice(0, named.index))?.[1];
-    const line = Number(after ?? before);
-    if (line >= lines[0] && line <= lines[1]) return true;
-  } else if (/\.test\.ts\b/.test(point)) return false;
+  const name = file.split('/').pop()!;
+  const named = [...point.matchAll(new RegExp(`(?<![\\w-])${escapeRegExp(name)}(?![\\w-])`, 'g'))];
+  if (named.length > 0 && !lines) return true;
+  for (const at of named) {
+    const line = lineBeside(point, at.index, at.index + name.length, name);
+    if (line >= lines![0] && line <= lines![1]) return true;
+  }
+  if (named.length === 0 && /\.test\.ts\b/.test(point)) return false;
   return new RegExp(`(?<![\\w./-])${escapeRegExp(fn)}(?![\\w./-])`).test(point);
 }
 

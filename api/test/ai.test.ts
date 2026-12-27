@@ -1254,8 +1254,94 @@ describe('free AI credits', () => {
     // A test-only suggestion that mentions the source file, or borrows its line number, earns no credit.
     assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts:4 on an empty list', ratio));
     assert.ok(!namesFinding('Needs changes\n- test/reports.test.ts:14 add a NaN assertion for src/reports.ts on an empty list', ratio));
+    const oneLine = 'Needs changes\n- src/reports.ts:4 has an off-by-one offset. src/reports.ts:14 divides by zero on an empty list.';
+    assert.ok(namesFinding(oneLine, offset) && namesFinding(oneLine, ratio));
+    // Deeper bullets are detail of the file line above them. Bullets at its indent are not.
+    assert.ok(namesFinding('Needs changes\nsrc/average.ts:5\n  - An empty list returns NaN.', average));
+    assert.ok(!namesFinding('Needs changes\nsrc/average.ts:5\n- An empty list returns NaN.', average));
+    // A linked file starts a point too.
+    const [source, tests] = ['[src/average.ts:5](https://x) needs a guard', '[test/average.test.ts:5](https://x) has no empty list case'];
+    for (const review of [`${source}\n${tests}`, `${tests}\n${source}`]) assert.ok(!namesFinding(`Needs changes\n${review}`, average), review);
+    assert.ok(namesFinding('Needs changes\n[test/average.test.ts:5](https://x) needs a case\n[src/average.ts:5](https://x) returns NaN', average));
     // The guide's own file is named in the text of the point and does not start a new one.
     assert.ok(namesFinding('Needs changes\n\n**src/voucher.ts:2** Time.\n\nThe guide says to use `clock.now()` from `src/clock.ts`.', finding('repository guide')));
+  });
+
+  it('finds the line however the review writes it, and takes no line from elsewhere', () => {
+    const ratio = REVIEW_CASES.find((c) => c.name === 'two bugs')!.findings[1]!;
+    const bug = 'returns NaN on an empty list';
+    const counts = [
+      'src/reports.ts:14',
+      'src/reports.ts: 14',
+      '`src/reports.ts:14`',
+      '**src/reports.ts:14**',
+      '**src/reports.ts**: 14',
+      '**src/reports.ts:** line 14',
+      'src/reports.ts:8-15',
+      'src/reports.ts:14:10',
+      'src/reports.ts#L14',
+      'src/reports.ts L14',
+      'src/reports.ts (14)',
+      'src/reports.ts (L14)',
+      'src/reports.ts (line 14)',
+      '**src/reports.ts** (line 14)',
+      '`src/reports.ts` (around line 14)',
+      'src/reports.ts line 14',
+      'src/reports.ts, line 14',
+      'src/reports.ts - line 14',
+      'src/reports.ts at line 14',
+      'src/reports.ts, on line 14',
+      'src/reports.ts lines 12 to 14',
+      'reports.ts:14',
+      '[src/reports.ts:14](https://x/y)',
+      '[src/reports.ts](https://x/y) line 14',
+      '[`src/reports.ts`](https://x/y#L14):14',
+      'File: src/reports.ts, Line 14',
+      'line 14 in src/reports.ts',
+      'line 14 of `src/reports.ts`',
+      'lines 12-14 in src/reports.ts',
+      'Line 14 (`src/reports.ts`)',
+      '**Line 14** (src/reports.ts)',
+      'Line 14, src/reports.ts',
+      'Line 14: src/reports.ts',
+      'src/reports.ts:4 is fine but src/reports.ts:14',
+      'src/reports.ts',
+    ];
+    for (const place of counts) {
+      // With no line at all, only the function's name can give the place.
+      const point = place === 'src/reports.ts' ? `${place} doneRatio ${bug}` : `${place} ${bug}`;
+      for (const text of [point, `- ${point}`, `1. ${point}`]) assert.ok(namesFinding(`Needs changes\n${text}`, ratio), text);
+    }
+    const misses = [
+      'src/reports.ts',
+      'src/reports.ts:4',
+      'src/reports.ts:140',
+      'src/reports.ts (line 4)',
+      'src/reports.ts at line 4',
+      'Line 4 (`src/reports.ts`)',
+      'src/reports.ts (10 tests)',
+      'src/reports.ts: 10 problems, one',
+      'src/reports.ts has 14 lines and',
+      'src/other.ts:14',
+      'src/other.ts, line 14 (src/reports.ts)',
+      'src/other.ts:14 calls src/reports.ts and',
+      'my-reports.ts:14',
+      'line 14',
+      'test/reports.test.ts:14',
+      'test/reports.test.ts (line 14)',
+      'line 14 in test/reports.test.ts',
+      'test/reports.test.ts:14 for src/reports.ts',
+      'test/reports.test.ts:14 for src/reports.ts:14',
+      'test/reports.test.ts, line 14 (`src/reports.ts`)',
+    ];
+    for (const place of misses) {
+      for (const text of [`${place} ${bug}`, `- ${place} ${bug}`]) assert.ok(!namesFinding(`Needs changes\n${text}`, ratio), text);
+    }
+    // Each place opens its own point, so a bug is never matched with the line of its neighbour.
+    for (const [good, bad] of [['src/reports.ts (line 14)', 'src/reports.ts (line 4)'], ['Line 14 (`src/reports.ts`)', 'Line 4 (`src/reports.ts`)']]) {
+      assert.ok(namesFinding(`Needs changes\n${bad} is wrong\n${good} ${bug}`, ratio));
+      assert.ok(!namesFinding(`Needs changes\n${good} is wrong\n${bad} ${bug}`, ratio));
+    }
   });
 
   it('prefers the saved own key and takes no credit', async () => {
