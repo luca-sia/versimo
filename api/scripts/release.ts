@@ -54,8 +54,11 @@ export interface ReleaseDeps {
   run: Run;
   /** Waits between tries of a read only call. Optional: tests leave it out and do not wait. */
   pause?: (ms: number) => void;
-  /** Answers true when the live API is healthy, and when a version id is given, that version answers. */
-  healthy: (versionId?: string) => Promise<boolean>;
+  /**
+   * Answers true when the live API is healthy, and when a version id is given, that version
+   * answers. `oldId` is the version it replaces: while that one still answers, it waits longer.
+   */
+  healthy: (versionId?: string, oldId?: string) => Promise<boolean>;
   log: (line: string) => void;
 }
 
@@ -242,7 +245,7 @@ export async function promote(deps: ReleaseDeps) {
   let reason: string;
   try {
     deploy(deps, [[nextId, 100]], `versimo-api ${tagOf(r.next)} promoted`);
-    if (!(await deps.healthy(nextId))) throw new Error('it failed its health check');
+    if (!(await deps.healthy(nextId, curId))) throw new Error('it failed its health check');
     await deps.versimo.promote(MODULE);
     deps.log(`v${r.next} is current. v${r.current} is last.`);
     return;
@@ -288,20 +291,64 @@ export async function rollback(deps: ReleaseDeps) {
   deps.log(`v${r.last} is current again and healthy. Ship the fix as a patch.`);
 }
 
-/**
- * GET /api/health: 200 with the database up and a real read path (projects and modules), and
- * when versionId is given, served by that Worker version. A promote is checked against the
- * version it promoted, not just any healthy answer.
- */
-export async function answersHealthy(doFetch: typeof fetch, base: string, versionId?: string): Promise<boolean> {
+/** One answer of GET /api/health. Holds only values that may go to a public log. */
+export interface HealthAnswer {
+  /** The HTTP status, or null when nothing answered. */
+  status: number | null;
+  /** 200 with the database up and a real read path (projects and modules). */
+  ok: boolean;
+  db: string | null;
+  read: string | null;
+  /** The Worker version that answered. */
+  version: string | null;
+}
+
+const okOrError = (value: unknown) => (value === 'ok' || value === 'error' ? value : null);
+
+/** Asks GET /api/health once. Anything unexpected in the answer is left out, never passed on. */
+export async function probeHealth(doFetch: typeof fetch, base: string): Promise<HealthAnswer> {
+  let status: number | null = null;
+  let body: Partial<Record<'status' | 'db' | 'read' | 'version', unknown>> | null = null;
   try {
     const res = await doFetch(`${base}/api/health`, { signal: AbortSignal.timeout(5000), headers: { 'cache-control': 'no-store' } });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { status?: string; db?: string; read?: string; version?: string };
-    if (body.status !== 'ok' || body.db !== 'ok' || body.read !== 'ok') return false;
-    return !versionId || body.version === versionId;
+    status = res.status;
+    body = (await res.json()) as Partial<Record<string, unknown>> | null;
   } catch {
-    return false;
+    // No answer, or not JSON: unhealthy.
+  }
+  const db = okOrError(body?.db);
+  const read = okOrError(body?.read);
+  const version = typeof body?.version === 'string' && /^[\w.-]{1,64}$/.test(body.version) ? body.version : null;
+  return { status, ok: status === 200 && body?.status === 'ok' && db === 'ok' && read === 'ok', db, read, version };
+}
+
+const HEALTH_TRIES = 5;
+const HEALTH_WAIT_MS = 3000;
+const SWITCH_LIMIT_MS = 60_000;
+
+/**
+ * True once the API answers healthy, from `versionId` when one is given: a promote is checked
+ * against the version it promoted, not just any healthy answer. Five bad tries end it. Cloudflare
+ * can take a while to switch, so a healthy answer from `oldId`, the version being replaced, is
+ * not a bad try: it waits for the switch, up to a minute in all.
+ */
+export async function waitHealthy(
+  deps: { probe: () => Promise<HealthAnswer>; sleep: (ms: number) => Promise<void>; now: () => number; log: (line: string) => void },
+  versionId?: string,
+  oldId?: string,
+): Promise<boolean> {
+  const started = deps.now();
+  let bad = 0;
+  for (let attempt = 1; ; attempt++) {
+    const a = await deps.probe();
+    const elapsed = deps.now() - started;
+    deps.log(
+      `health try ${attempt}, ${Math.round(elapsed / 1000)}s after the switch: status ${a.status ?? 'none'}, db ${a.db ?? 'none'}, read ${a.read ?? 'none'}, version ${a.version ?? 'none'}`,
+    );
+    if (a.ok && (!versionId || a.version === versionId)) return true;
+    const notSwitched = a.ok && oldId !== undefined && a.version === oldId;
+    if (notSwitched ? elapsed >= SWITCH_LIMIT_MS : ++bad >= HEALTH_TRIES) return false;
+    await deps.sleep(HEALTH_WAIT_MS);
   }
 }
 
@@ -312,13 +359,17 @@ async function main(argv: string[]) {
   const deps: ReleaseDeps = {
     versimo: createDeployClient({ key, base }),
     run: runCommand,
-    healthy: async (versionId) => {
-      for (let i = 0; i < 5; i++) {
-        if (await answersHealthy(fetch, base, versionId)) return true;
-        await new Promise((done) => setTimeout(done, 3000));
-      }
-      return false;
-    },
+    healthy: (versionId, oldId) =>
+      waitHealthy(
+        {
+          probe: () => probeHealth(fetch, base),
+          sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+          now: Date.now,
+          log: (line) => console.log(line),
+        },
+        versionId,
+        oldId,
+      ),
     log: (line) => console.log(line),
   };
   deps.pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
