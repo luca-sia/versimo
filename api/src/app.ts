@@ -62,12 +62,14 @@ import { MAX_FREE_LINE_COMMENTS, MAX_LINE_COMMENTS, splitReview } from './review
 import {
   lessonsUsed,
   lessonWords,
+  ownWords,
   MAX_LIVE_LESSONS,
   memorySettings,
   pickLessons,
   taughtReply,
   tooShortToTeach,
   type LessonAnswer,
+  type LessonRepo,
   type LessonWords,
 } from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
@@ -853,13 +855,23 @@ export function createApp(deps: Deps) {
       if ('error' in read) throw new HttpError(400, read.error);
       return read;
     };
+    const linked = async (): Promise<LessonRepo | null> => {
+      const link = config.github ? await store.getGithub(s.uid, projectId) : null;
+      if (!link?.repo) return null;
+      try {
+        return await github().repository(link.installationId, link.repo);
+      } catch (error) {
+        logFailure('ai_review_memory_repo', error);
+        throw new HttpError(502, 'Could not reach GitHub. Try again.');
+      }
+    };
     const full = () => new HttpError(409, `The memory holds up to ${MAX_LIVE_LESSONS} lessons. Delete one first.`);
     if (!id) {
       if (method === 'GET') {
         return json({ lessons: await store.listLessons(s.uid, projectId), settings: await store.memorySettings(projectId) });
       }
       if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
-      const lesson = await store.addLesson(s.uid, projectId, words(await body(request)), by);
+      const lesson = await store.addLesson(s.uid, projectId, words(await body(request)), await linked(), by);
       if (lesson === 'full') throw full();
       if (!lesson) throw new HttpError(404, 'No such project');
       return json({ lesson }, 201);
@@ -880,14 +892,14 @@ export function createApp(deps: Deps) {
         throw new HttpError(400, 'answer must be yes, no, auto or amend');
       }
       const given: LessonAnswer = answer === 'amend' ? { answer, words: words(input) } : { answer };
-      const lesson = await store.answerLesson(s.uid, projectId, id, given, by);
+      const lesson = await store.answerLesson(s.uid, projectId, id, given, answer === 'amend' ? await linked() : null, by);
       if (lesson === 'full') throw full();
       if (!lesson) throw new HttpError(404, 'No lesson is waiting for this answer');
       return json({ lesson });
     }
     if (action) throw new HttpError(404, 'Not found');
     if (method === 'PUT') {
-      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), by);
+      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), await linked(), by);
       if (!lesson) throw new HttpError(404, 'No such lesson in force');
       return json({ lesson });
     }
@@ -1526,7 +1538,11 @@ export function createApp(deps: Deps) {
       await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
     };
     const change = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions };
-    const lessons = pickLessons(link.lessons ?? [], { title: change.title, diff, public: pull.base?.repo?.private !== true });
+    const lessons = pickLessons(link.lessons ?? [], {
+      title: change.title,
+      diff,
+      repo: { id: Number(pull.base?.repo?.id), private: pull.base?.repo?.private === true },
+    });
     const input = withGuide(link, withLessons(link, change, lessons), files);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
@@ -1577,18 +1593,20 @@ export function createApp(deps: Deps) {
     const login = String(comment.user.login);
     const point = await app.ownComment(installationId, repo, comment.in_reply_to_id);
     if (!point || !(await mayTeach(installationId, repo, link.projectId, login))) return;
-    const isPrivate = payload.repository.private === true;
+    const reply = ownWords(comment.body);
+    const about = { id: Number(payload.repository.id), private: payload.repository.private !== false };
     const known = pickLessons(link.lessons ?? [], {
-      title: comment.body,
+      title: reply,
       diff: `diff --git a/${point.path} b/${point.path}\n+${point.body.replace(/\n/g, ' ')}`,
-      public: !isPrivate,
+      repo: about,
     });
-    const input = { path: point.path, comment: point.body, reply: comment.body, known };
+    const input = { path: point.path, comment: point.body, reply, known };
     const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent));
     if (!('result' in call) || !call.result) return;
     const lesson = await store.teachLesson(link.projectId, {
       ...call.result,
-      source: { id: comment.id, url: String(comment.html_url), login, private: isPrivate },
+      source: { id: comment.id, url: String(comment.html_url), login },
+      repo: about,
     });
     if (!lesson || typeof lesson === 'string') return;
     await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson, `${config.appOrigin}/app`));
@@ -1941,8 +1959,8 @@ export function createApp(deps: Deps) {
       const { comment } = payload;
       const repo = String(payload.repository?.full_name ?? '');
       const answers =
-        comment?.user?.type === 'User' && typeof comment.body === 'string' && [comment.id, comment.in_reply_to_id, payload.pull_request?.number].every(Number.isSafeInteger);
-      if (!REPO.test(repo) || !answers || tooShortToTeach(comment.body)) return json({ ignored: true }, 202);
+        comment?.user?.type === 'User' && typeof comment.body === 'string' && [comment.id, comment.in_reply_to_id, payload.repository?.id, payload.pull_request?.number].every(Number.isSafeInteger);
+      if (!REPO.test(repo) || !answers || tooShortToTeach(ownWords(comment.body))) return json({ ignored: true }, 202);
       const link = await reviewKey(await store.projectsForRepo(installationId, repo));
       if (!link) return json({ ignored: true }, 202);
       const work = learnFrom(installationId, payload, link).catch((error) => logFailure('ai_review_learn', error));

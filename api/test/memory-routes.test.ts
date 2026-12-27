@@ -34,8 +34,8 @@ async function setup() {
     };
   };
   const teach = async (id: number) => {
-    const source = { id, url: `https://github.com/acme/shop/pull/7#discussion_r${id}`, login: 'dana', private: true };
-    const lesson = await store.teachLesson(project.id, { kind: 'convention', text: `Taught ${id}`, path: null, replaces: null, source });
+    const source = { id, url: `https://github.com/acme/shop/pull/7#discussion_r${id}`, login: 'dana' };
+    const lesson = await store.teachLesson(project.id, { kind: 'convention', text: `Taught ${id}`, path: null, replaces: null, source, repo: { id: 77, private: true } });
     assert.ok(lesson && typeof lesson === 'object');
     return lesson.id;
   };

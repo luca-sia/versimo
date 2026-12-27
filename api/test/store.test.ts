@@ -37,6 +37,159 @@ const entry = (action: AuditEntry['action'], to: string): AuditEntry => ({
 
 const app = (userId: string): Actor => ({ kind: 'app', userId, client: null });
 
+/** The rules of the review memory, which the Postgres suite also runs as the owner of its tables. */
+function memoryContract(make: () => Promise<Store>) {
+  describe('review memory', () => {
+    const words = (text: string, over: Partial<LessonWords> = {}): LessonWords => ({ kind: 'fact', text, path: null, ...over });
+    let comment = 9_000_000_000;
+    const taught = (text: string, over: Partial<TaughtLesson> = {}): TaughtLesson => ({
+      ...words(text),
+      replaces: null,
+      source: { id: ++comment, url: `https://github.com/acme/shop/pull/7#discussion_r${comment}`, login: 'dana' },
+      repo: { id: 77, private: false },
+      ...over,
+    });
+    const people = async (name: string) => {
+      const store = await make();
+      const a = await store.upsertUser(identity(`${name}-a`));
+      const b = await store.upsertUser(identity(`${name}-b`));
+      return { store, a, b, p: await store.createProject(a.id, 'Shop'), q: await store.createProject(b.id, 'Theirs') };
+    };
+    const is = (lesson: Lesson | string | null): Lesson => {
+      assert.ok(lesson && typeof lesson === 'object', String(lesson));
+      return lesson;
+    };
+    const live = async (store: Store, id: string) => (await store.liveLessons(id)).map((l) => l.text).sort();
+
+    it('holds what a comment taught until the owner answers, and never teaches from one comment twice', async () => {
+      const { store, a, p } = await people('hold');
+      const lesson = taught('The gateway checks sign-in.', { path: 'src/pay' });
+      const held = is(await store.teachLesson(p.id, lesson));
+      const { id: _, ...source } = lesson.source;
+      assert.equal(held.status, 'held');
+      assert.equal(held.path, 'src/pay');
+      assert.deepEqual(held.source, source);
+      assert.equal(await store.teachLesson(p.id, lesson), 'seen');
+      assert.deepEqual(await live(store, p.id), []);
+      const yes = is(await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, null, 'Cat'));
+      assert.equal(yes.status, 'live');
+      assert.equal(yes.approvedBy, 'Cat');
+      assert.deepEqual(await live(store, p.id), ['The gateway checks sign-in.']);
+      // Answered once, so it cannot be answered again.
+      assert.equal(await store.answerLesson(a.id, p.id, held.id, { answer: 'no' }, null, 'Cat'), null);
+    });
+
+    it('refuses on no, takes new words on amend, and stops asking about a kind on auto', async () => {
+      const { store, a, p } = await people('answers');
+      const [no, amend, auto] = [is(await store.teachLesson(p.id, taught('One'))), is(await store.teachLesson(p.id, taught('Two'))), is(await store.teachLesson(p.id, taught('Three')))];
+      const refused = is(await store.answerLesson(a.id, p.id, no.id, { answer: 'no' }, null, 'Cat'));
+      assert.equal(refused.status, 'refused');
+      assert.ok(refused.endedAt);
+      await store.answerLesson(a.id, p.id, amend.id, { answer: 'amend', words: words('Two, better', { kind: 'convention', path: 'src' }) }, null, 'Cat');
+      await store.answerLesson(a.id, p.id, auto.id, { answer: 'auto' }, null, 'Cat');
+      assert.deepEqual(await live(store, p.id), ['Three', 'Two, better']);
+      assert.deepEqual((await store.memorySettings(p.id)).auto, ['fact']);
+      const next = is(await store.teachLesson(p.id, taught('Four')));
+      assert.equal(next.status, 'live');
+      assert.equal(next.approvedBy, 'auto');
+      assert.equal(is(await store.teachLesson(p.id, taught('Five', { kind: 'convention' }))).status, 'held');
+    });
+
+    it('keeps one version in force when a lesson replaces another or is edited', async () => {
+      const { store, a, p } = await people('replace');
+      const first = is(await store.addLesson(a.id, p.id, words('Old'), null, 'Cat'));
+      const held = is(await store.teachLesson(p.id, taught('New', { replaces: first.id })));
+      assert.equal(held.replaces, first.id);
+      // Until the answer the old one still counts.
+      assert.deepEqual(await live(store, p.id), ['Old']);
+      await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, null, 'Cat');
+      assert.deepEqual(await live(store, p.id), ['New']);
+      const edited = is(await store.editLesson(a.id, p.id, held.id, words('Newer'), null, 'Cat'));
+      assert.deepEqual(edited.source, held.source);
+      assert.deepEqual(await live(store, p.id), ['Newer']);
+      const all = await store.listLessons(a.id, p.id);
+      assert.deepEqual(all.map((l) => [l.text, l.status]).sort(), [['New', 'replaced'], ['Newer', 'live'], ['Old', 'replaced']]);
+      assert.equal(await store.editLesson(a.id, p.id, held.id, words('Late'), null, 'Cat'), null);
+      assert.equal(await store.deleteLesson(a.id, p.id, held.id), true);
+      assert.equal((await store.listLessons(a.id, p.id)).length, 2);
+      assert.equal(await store.deleteLesson(a.id, p.id, held.id), false);
+    });
+
+    it('remembers the repository, and keeps one that was ever private that way', async () => {
+      const { store, a, p } = await people('repo');
+      const open = { id: 77, private: false };
+      const typed = is(await store.addLesson(a.id, p.id, words('Typed'), open, null));
+      assert.deepEqual(typed.repo, open);
+      const closed = is(await store.editLesson(a.id, p.id, typed.id, words('Typed again'), { id: 77, private: true }, null));
+      assert.deepEqual(closed.repo, { id: 77, private: true });
+      const reopened = is(await store.editLesson(a.id, p.id, closed.id, words('And again'), open, null));
+      assert.deepEqual(reopened.repo, { id: 77, private: true });
+      const held = is(await store.teachLesson(p.id, taught('Held')));
+      // Without an answer from GitHub, new words count as private.
+      const amended = is(await store.answerLesson(a.id, p.id, held.id, { answer: 'amend', words: words('Amended') }, null, null));
+      assert.deepEqual(amended.repo, { id: 77, private: true });
+      const unlinked = is(await store.addLesson(a.id, p.id, words('No repository'), null, null));
+      assert.equal(unlinked.repo, null);
+    });
+
+    it('never replaces a lesson of another project', async () => {
+      const { store, a, b, p, q } = await people('cross');
+      const theirs = is(await store.addLesson(b.id, q.id, words('Theirs'), null, null));
+      const held = is(await store.teachLesson(p.id, taught('Mine', { replaces: theirs.id })));
+      assert.equal(held.replaces, null);
+      await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, null, null);
+      assert.deepEqual(await live(store, q.id), ['Theirs']);
+      assert.deepEqual(await live(store, p.id), ['Mine']);
+    });
+
+    it('lets nobody but the owner read or change it', async () => {
+      const { store, a, b, p, q } = await people('owner');
+      const mine = is(await store.addLesson(a.id, p.id, words('Mine'), null, null));
+      const held = is(await store.teachLesson(p.id, taught('Held')));
+      for (const project of [p.id, q.id]) {
+        assert.equal(await store.answerLesson(b.id, project, held.id, { answer: 'yes' }, null, null), null);
+        assert.equal(await store.editLesson(b.id, project, mine.id, words('Theirs'), null, null), null);
+        assert.equal(await store.deleteLesson(b.id, project, mine.id), false);
+      }
+      assert.deepEqual(await store.listLessons(b.id, p.id), []);
+      assert.equal(await store.addLesson(b.id, p.id, words('Theirs'), null, null), null);
+      assert.equal(await store.setMemorySettings(b.id, p.id, { teach: 'admin', teachers: [], auto: [] }), false);
+      assert.deepEqual(await live(store, p.id), ['Mine']);
+      assert.deepEqual(await live(store, q.id), []);
+    });
+
+    it('keeps the settings, and deletes everything with the project', async () => {
+      const { store, a, p } = await people('settings');
+      assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
+      const settings = { teach: 'named' as const, teachers: ['dana', 'cat'], auto: ['false-alarm' as const] };
+      assert.equal(await store.setMemorySettings(a.id, p.id, settings), true);
+      assert.deepEqual(await store.memorySettings(p.id), settings);
+      await store.addLesson(a.id, p.id, words('Mine'), null, null);
+      await store.deleteProject(a.id, p.id);
+      assert.deepEqual(await store.liveLessons(p.id), []);
+      assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
+      assert.equal(await store.teachLesson(p.id, taught('Late')), null);
+    });
+
+    it('holds a full memory at its limits, also when two are added at once', async () => {
+      const { store, a, p } = await people('full');
+      const held = is(await store.teachLesson(p.id, taught('Held')));
+      for (let i = 1; i < MAX_LIVE_LESSONS; i++) await store.addLesson(a.id, p.id, words(`Lesson ${i}`), null, null);
+      const both = await Promise.all([store.addLesson(a.id, p.id, words('Last'), null, null), store.addLesson(a.id, p.id, words('Too many'), null, null)]);
+      assert.equal(both.filter((l) => l === 'full').length, 1);
+      assert.equal(await store.answerLesson(a.id, p.id, held.id, { answer: 'auto' }, null, null), 'full');
+      assert.equal((await store.listLessons(a.id, p.id)).find((l) => l.id === held.id)?.status, 'held');
+      assert.deepEqual((await store.memorySettings(p.id)).auto, []);
+      // One that takes the place of another still fits.
+      const first = (await store.liveLessons(p.id))[0]!;
+      const swap = is(await store.teachLesson(p.id, taught('Swap', { replaces: first.id })));
+      assert.equal(is(await store.answerLesson(a.id, p.id, swap.id, { answer: 'yes' }, null, null)).status, 'live');
+      for (let i = 2; i <= MAX_HELD_LESSONS; i++) assert.equal(is(await store.teachLesson(p.id, taught(`Held ${i}`))).status, 'held');
+      assert.equal(await store.teachLesson(p.id, taught('One more')), 'full');
+    });
+  });
+}
+
 /** The same contract for every Store, so the memory one in tests behaves like Postgres. */
 function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
@@ -304,137 +457,7 @@ function contract(name: string, make: () => Promise<Store>) {
       assert.equal(await store.aiInstructionsForProject(p.id), null);
     });
 
-    describe('review memory', () => {
-      const words = (text: string, over: Partial<LessonWords> = {}): LessonWords => ({ kind: 'fact', text, path: null, ...over });
-      let comment = 9_000_000_000;
-      const taught = (text: string, over: Partial<TaughtLesson> = {}): TaughtLesson => ({
-        ...words(text),
-        replaces: null,
-        source: { id: ++comment, url: `https://github.com/acme/shop/pull/7#discussion_r${comment}`, login: 'dana', private: true },
-        ...over,
-      });
-      const people = async (name: string) => {
-        const store = await make();
-        const a = await store.upsertUser(identity(`${name}-a`));
-        const b = await store.upsertUser(identity(`${name}-b`));
-        return { store, a, b, p: await store.createProject(a.id, 'Shop'), q: await store.createProject(b.id, 'Theirs') };
-      };
-      const is = (lesson: Lesson | string | null): Lesson => {
-        assert.ok(lesson && typeof lesson === 'object', String(lesson));
-        return lesson;
-      };
-      const live = async (store: Store, id: string) => (await store.liveLessons(id)).map((l) => l.text).sort();
-
-      it('holds what a comment taught until the owner answers, and never teaches from one comment twice', async () => {
-        const { store, a, p } = await people('hold');
-        const lesson = taught('The gateway checks sign-in.', { path: 'src/pay' });
-        const held = is(await store.teachLesson(p.id, lesson));
-        const { id: _, ...source } = lesson.source;
-        assert.equal(held.status, 'held');
-        assert.equal(held.path, 'src/pay');
-        assert.deepEqual(held.source, source);
-        assert.equal(await store.teachLesson(p.id, lesson), 'seen');
-        assert.deepEqual(await live(store, p.id), []);
-        const yes = is(await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, 'Cat'));
-        assert.equal(yes.status, 'live');
-        assert.equal(yes.approvedBy, 'Cat');
-        assert.deepEqual(await live(store, p.id), ['The gateway checks sign-in.']);
-        // Answered once, so it cannot be answered again.
-        assert.equal(await store.answerLesson(a.id, p.id, held.id, { answer: 'no' }, 'Cat'), null);
-      });
-
-      it('refuses on no, takes new words on amend, and stops asking about a kind on auto', async () => {
-        const { store, a, p } = await people('answers');
-        const [no, amend, auto] = [is(await store.teachLesson(p.id, taught('One'))), is(await store.teachLesson(p.id, taught('Two'))), is(await store.teachLesson(p.id, taught('Three')))];
-        const refused = is(await store.answerLesson(a.id, p.id, no.id, { answer: 'no' }, 'Cat'));
-        assert.equal(refused.status, 'refused');
-        assert.ok(refused.endedAt);
-        await store.answerLesson(a.id, p.id, amend.id, { answer: 'amend', words: words('Two, better', { kind: 'convention', path: 'src' }) }, 'Cat');
-        await store.answerLesson(a.id, p.id, auto.id, { answer: 'auto' }, 'Cat');
-        assert.deepEqual(await live(store, p.id), ['Three', 'Two, better']);
-        assert.deepEqual((await store.memorySettings(p.id)).auto, ['fact']);
-        const next = is(await store.teachLesson(p.id, taught('Four')));
-        assert.equal(next.status, 'live');
-        assert.equal(next.approvedBy, 'auto');
-        assert.equal(is(await store.teachLesson(p.id, taught('Five', { kind: 'convention' }))).status, 'held');
-      });
-
-      it('keeps one version in force when a lesson replaces another or is edited', async () => {
-        const { store, a, p } = await people('replace');
-        const first = is(await store.addLesson(a.id, p.id, words('Old'), 'Cat'));
-        const held = is(await store.teachLesson(p.id, taught('New', { replaces: first.id })));
-        assert.equal(held.replaces, first.id);
-        // Until the answer the old one still counts.
-        assert.deepEqual(await live(store, p.id), ['Old']);
-        await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, 'Cat');
-        assert.deepEqual(await live(store, p.id), ['New']);
-        const edited = is(await store.editLesson(a.id, p.id, held.id, words('Newer'), 'Cat'));
-        assert.deepEqual(edited.source, held.source);
-        assert.deepEqual(await live(store, p.id), ['Newer']);
-        const all = await store.listLessons(a.id, p.id);
-        assert.deepEqual(all.map((l) => [l.text, l.status]).sort(), [['New', 'replaced'], ['Newer', 'live'], ['Old', 'replaced']]);
-        assert.equal(await store.editLesson(a.id, p.id, held.id, words('Late'), 'Cat'), null);
-        assert.equal(await store.deleteLesson(a.id, p.id, held.id), true);
-        assert.equal((await store.listLessons(a.id, p.id)).length, 2);
-        assert.equal(await store.deleteLesson(a.id, p.id, held.id), false);
-      });
-
-      it('never replaces a lesson of another project', async () => {
-        const { store, a, b, p, q } = await people('cross');
-        const theirs = is(await store.addLesson(b.id, q.id, words('Theirs'), null));
-        const held = is(await store.teachLesson(p.id, taught('Mine', { replaces: theirs.id })));
-        assert.equal(held.replaces, null);
-        await store.answerLesson(a.id, p.id, held.id, { answer: 'yes' }, null);
-        assert.deepEqual(await live(store, q.id), ['Theirs']);
-        assert.deepEqual(await live(store, p.id), ['Mine']);
-      });
-
-      it('lets nobody but the owner read or change it', async () => {
-        const { store, a, b, p, q } = await people('owner');
-        const mine = is(await store.addLesson(a.id, p.id, words('Mine'), null));
-        const held = is(await store.teachLesson(p.id, taught('Held')));
-        for (const project of [p.id, q.id]) {
-          assert.equal(await store.answerLesson(b.id, project, held.id, { answer: 'yes' }, null), null);
-          assert.equal(await store.editLesson(b.id, project, mine.id, words('Theirs'), null), null);
-          assert.equal(await store.deleteLesson(b.id, project, mine.id), false);
-        }
-        assert.deepEqual(await store.listLessons(b.id, p.id), []);
-        assert.equal(await store.addLesson(b.id, p.id, words('Theirs'), null), null);
-        assert.equal(await store.setMemorySettings(b.id, p.id, { teach: 'admin', teachers: [], auto: [] }), false);
-        assert.deepEqual(await live(store, p.id), ['Mine']);
-        assert.deepEqual(await live(store, q.id), []);
-      });
-
-      it('keeps the settings, and deletes everything with the project', async () => {
-        const { store, a, p } = await people('settings');
-        assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
-        const settings = { teach: 'named' as const, teachers: ['dana', 'cat'], auto: ['false-alarm' as const] };
-        assert.equal(await store.setMemorySettings(a.id, p.id, settings), true);
-        assert.deepEqual(await store.memorySettings(p.id), settings);
-        await store.addLesson(a.id, p.id, words('Mine'), null);
-        await store.deleteProject(a.id, p.id);
-        assert.deepEqual(await store.liveLessons(p.id), []);
-        assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
-        assert.equal(await store.teachLesson(p.id, taught('Late')), null);
-      });
-
-      it('holds a full memory at its limits, also when two are added at once', async () => {
-        const { store, a, p } = await people('full');
-        const held = is(await store.teachLesson(p.id, taught('Held')));
-        for (let i = 1; i < MAX_LIVE_LESSONS; i++) await store.addLesson(a.id, p.id, words(`Lesson ${i}`), null);
-        const both = await Promise.all([store.addLesson(a.id, p.id, words('Last'), null), store.addLesson(a.id, p.id, words('Too many'), null)]);
-        assert.equal(both.filter((l) => l === 'full').length, 1);
-        assert.equal(await store.answerLesson(a.id, p.id, held.id, { answer: 'auto' }, null), 'full');
-        assert.equal((await store.listLessons(a.id, p.id)).find((l) => l.id === held.id)?.status, 'held');
-        assert.deepEqual((await store.memorySettings(p.id)).auto, []);
-        // One that takes the place of another still fits.
-        const first = (await store.liveLessons(p.id))[0]!;
-        const swap = is(await store.teachLesson(p.id, taught('Swap', { replaces: first.id })));
-        assert.equal(is(await store.answerLesson(a.id, p.id, swap.id, { answer: 'yes' }, null)).status, 'live');
-        for (let i = 2; i <= MAX_HELD_LESSONS; i++) assert.equal(is(await store.teachLesson(p.id, taught(`Held ${i}`))).status, 'held');
-        assert.equal(await store.teachLesson(p.id, taught('One more')), 'full');
-      });
-    });
+    memoryContract(make);
 
     it('keeps one read and one deploy key hash per project, for its owner only', async () => {
       const store = await make();
@@ -1086,11 +1109,55 @@ if (url) {
   contract('postgres', async () => new PgStore(sql));
 
   describe('postgres review memory', () => {
+    // CI signs in as a superuser, whom row level security never binds. So this takes the role that owns the
+    // tables in production: no superuser, but their owner.
+    const owner = 'versimo_memory_test';
+    const asOwner = postgres(url, { max: 2, fetch_types: false, onnotice: () => {}, connection: { options: `-c role=${owner}` } });
+    before(async () => {
+      await sql.unsafe(`do $$ begin create role ${owner}; exception when duplicate_object then null; end $$`);
+      await sql.unsafe(`
+        grant usage on schema public to ${owner};
+        grant all on all tables in schema public to ${owner};
+        alter schema review owner to ${owner};
+        alter table review.lessons owner to ${owner};
+        alter table review.settings owner to ${owner};`).simple();
+    });
+    after(() => asOwner.end());
+
+    memoryContract(async () => new PgStore(asOwner));
+
+    const two = async (name: string) => {
+      const store = new PgStore(asOwner);
+      const user = await store.upsertUser({ issuer: 'https://accounts.example', subject: name, email: null, name: null });
+      return { store, user, mine: await store.createProject(user.id, 'Mine'), theirs: await store.createProject(user.id, 'Theirs') };
+    };
+
+    it('shows a transaction no rows but those of the project it named', async () => {
+      const { store, user, mine, theirs } = await two('memory-rls');
+      for (const p of [mine, theirs]) {
+        await store.addLesson(user.id, p.id, { kind: 'fact', text: p.name, path: null }, null, null);
+        await store.setMemorySettings(user.id, p.id, { teach: 'admin', teachers: [], auto: [] });
+      }
+      const seen = await asOwner.begin(async (tx) => {
+        await tx`select set_config('review.project', ${mine.id}, true)`;
+        const changed = await tx`update review.lessons set body = 'x' where project_id = ${theirs.id} returning id`;
+        const settings = await tx`select project_id from review.settings`;
+        return { bodies: (await tx`select body from review.lessons`).map((r) => r.body), changed: changed.length, settings: settings.map((r) => r.project_id) };
+      });
+      assert.deepEqual(seen, { bodies: ['Mine'], changed: 0, settings: [mine.id] });
+      // With no project named, also after another transaction on the same connection, there is nothing to see.
+      for (let i = 0; i < 4; i++) assert.equal((await asOwner`select 1 from review.lessons`).length, 0);
+      await assert.rejects(
+        asOwner.begin(async (tx) => {
+          await tx`select set_config('review.project', ${mine.id}, true)`;
+          await tx`insert into review.lessons (project_id, kind, body, status) values (${theirs.id}, 'fact', 'planted', 'live')`;
+        }),
+        /row-level security/,
+      );
+    });
+
     it('deletes replaced and refused lessons after 90 days, for every project', async () => {
-      const store = new PgStore(sql);
-      const user = await store.upsertUser({ issuer: 'https://accounts.example', subject: 'memory-old', email: null, name: null });
-      const quiet = await store.createProject(user.id, 'Quiet');
-      const busy = await store.createProject(user.id, 'Busy');
+      const { store, mine: busy, theirs: quiet } = await two('memory-old');
       for (const [text, days] of [['Kept', 89], ['Gone', 91]] as const) {
         await sql`
           insert into review.lessons (project_id, kind, body, status, ended_at)

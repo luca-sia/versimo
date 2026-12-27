@@ -183,7 +183,7 @@ function fakes(over: Partial<Fake> = {}) {
         if (text === 'hang') return stall(init);
         if (text !== undefined) return new Response(text);
       }
-      if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
+      if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ id: 77, private: true, default_branch: 'main' });
       if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
       if (url.pathname === '/repos/acme/shop/git/commits/base1') return Response.json({ tree: { sha: 'tree1' } });
       if (url.pathname === '/repos/acme/shop/git/refs' && method === 'POST' && s.branchExists) {
@@ -411,16 +411,17 @@ describe('AI review on pull requests', () => {
   });
 
   it('reads the memory, says which lesson it used, and never quotes a private one in public', async () => {
-    const source = { id: 1, url: 'https://github.com/acme/shop/pull/3#discussion_r1', login: 'dana', private: true };
+    const source = { id: 1, url: 'https://github.com/acme/shop/pull/3#discussion_r1', login: 'dana' };
+    const repo = { id: 77, private: true };
     for (const isPrivate of [true, false]) {
       const { hook, settle, fake, store, project, user, call } = await ready('balanced', { reply: 'Looks good\nLeft out because of lesson-1.' });
-      const held = await store.teachLesson(project.id, { kind: 'false-alarm', text: 'The checkout total is checked upstream.', path: null, replaces: null, source });
+      const held = await store.teachLesson(project.id, { kind: 'false-alarm', text: 'The checkout total is checked upstream.', path: null, replaces: null, source, repo });
       assert.ok(held && typeof held === 'object');
-      await store.teachLesson(project.id, { kind: 'fact', text: 'Still waiting about checkout.', path: null, replaces: null, source: { ...source, id: 2 } });
+      await store.teachLesson(project.id, { kind: 'fact', text: 'Still waiting about checkout.', path: null, replaces: null, source: { ...source, id: 2 }, repo });
       const answered = await call('POST', `/api/projects/${project.id}/memory/${held.id}/answer`, { answer: 'yes' });
       assert.equal((await answered.json()).lesson.approvedBy, 'Catalin');
       const event = pr();
-      await hook('pull_request', { ...event, pull_request: { ...event.pull_request, base: { repo: { private: isPrivate } } } });
+      await hook('pull_request', { ...event, pull_request: { ...event.pull_request, base: { repo: { id: 77, private: isPrivate } } } });
       await settle();
       const prompt = fake.messages[0].body.messages[0].content as string;
       assert.equal(prompt.includes('lesson-1: The checkout total is checked upstream.'), isPrivate);
@@ -855,7 +856,7 @@ describe('learning from answers to review comments', () => {
   const answer = (over: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => ({
     action: 'created',
     installation: { id: 42 },
-    repository: { full_name: 'acme/shop', private: true },
+    repository: { id: 77, full_name: 'acme/shop', private: true },
     pull_request: { number: 7 },
     comment: {
       id: 501,
@@ -885,7 +886,8 @@ describe('learning from answers to review comments', () => {
     const [held] = await lessons();
     assert.equal(held!.status, 'held');
     assert.deepEqual([held!.text, held!.kind, held!.path], ['The gateway checks sign-in before src/pay runs.', 'false-alarm', 'src/pay']);
-    assert.deepEqual(held!.source, { url: 'https://github.com/acme/shop/pull/7#discussion_r501', login: 'catalin', private: true });
+    assert.deepEqual(held!.source, { url: 'https://github.com/acme/shop/pull/7#discussion_r501', login: 'catalin' });
+    assert.deepEqual(held!.repo, { id: 77, private: true });
     // The cheapest model does this, whatever the quality of the reviews.
     assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
     assert.match(fake.messages[0].body.messages[0].content, /has no sign-in check[\s\S]*already checks this/);
@@ -899,7 +901,7 @@ describe('learning from answers to review comments', () => {
   it('replaces an older lesson at once when its kind is on auto', async () => {
     const reply = JSON.stringify({ lesson: { text: 'The gateway checks sign-in, but not for refunds.', kind: 'fact', path: null, replaces: 1 } });
     const { send, lessons, store, user, project, fake } = await ready({ reply });
-    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, null);
+    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, null, null);
     assert.ok(old && typeof old === 'object');
     await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: ['fact'] });
     await send(answer());
@@ -928,14 +930,23 @@ describe('learning from answers to review comments', () => {
     }
   });
 
+  it('remembers the linked repository of a lesson the owner types in, and saves nothing when GitHub is down', async () => {
+    const { call, project, fake } = await ready();
+    const add = () => call('POST', `/api/projects/${project.id}/memory`, { text: 'Prices are in cents.', kind: 'fact' });
+    assert.deepEqual((await (await add()).json()).lesson.repo, { id: 77, private: true });
+    fake.githubFail = 'token';
+    assert.equal((await add()).status, 502);
+  });
+
   it('asks no model about bots, short answers, edits, new threads and answers to someone else', async () => {
     const { send, fake } = await ready();
     for (const payload of [
       answer({ user: { login: 'versimo[bot]', type: 'Bot' } }),
       answer({ body: 'Fixed, thanks!' }),
+      answer({ body: '> The gateway already checks this for every route.\n\nOk' }),
       answer({ in_reply_to_id: undefined }),
       answer({}, { action: 'edited' }),
-      answer({}, { repository: { full_name: 'acme/blog' } }),
+      answer({}, { repository: { id: 78, full_name: 'acme/blog' } }),
     ]) {
       assert.deepEqual(await send(payload), { ignored: true });
     }

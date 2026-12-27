@@ -6,6 +6,12 @@ export const LESSON_KINDS = ['false-alarm', 'convention', 'fact'] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
 export type LessonStatus = 'held' | 'live' | 'replaced' | 'refused';
 
+/** `id` is GitHub's own, which stays the same when a name changes. `private` is how it was at that moment. */
+export interface LessonRepo {
+  id: number;
+  private: boolean;
+}
+
 export interface Lesson {
   id: string;
   kind: LessonKind;
@@ -16,7 +22,9 @@ export interface Lesson {
   /** The lesson this one takes the place of. */
   replaces: string | null;
   /** The review comment that taught it, or null when the owner typed it in. */
-  source: { url: string; login: string; private: boolean } | null;
+  source: { url: string; login: string } | null;
+  /** The repository it is about, or null when none was linked to the project then. */
+  repo: LessonRepo | null;
   approvedBy: string | null;
   createdAt: string;
   endedAt: string | null;
@@ -27,8 +35,13 @@ export type LessonWords = Pick<Lesson, 'kind' | 'text' | 'path'>;
 export interface TaughtLesson extends LessonWords {
   replaces: string | null;
   /** `id` is GitHub's id of the comment, so the same comment never teaches twice. */
-  source: { id: number; url: string; login: string; private: boolean };
+  source: { id: number; url: string; login: string };
+  repo: LessonRepo;
 }
+
+/** The repository of a lesson that got new words from the owner. One that was ever private stays private. */
+export const repoAfterEdit = (old: LessonRepo | null, now: LessonRepo | null): LessonRepo | null =>
+  old ? { id: old.id, private: old.private || now?.private !== false } : now;
 
 export const TEACH = ['push', 'admin', 'named'] as const;
 export interface MemorySettings {
@@ -113,15 +126,15 @@ const wordsOf = (text: string): Set<string> =>
 
 /**
  * The lessons that fit a change, best first: those about a changed file or its folder, then those that share
- * words with the change. One taught while the repository was private stays out of a public one, because a
- * review may quote it.
+ * words with the change. A review may quote them, so a public repository gets only those known to be from a
+ * public one. A lesson about another repository is never used.
  */
-export function pickLessons(lessons: readonly Lesson[], change: { title: string; diff: string; public: boolean }): Lesson[] {
+export function pickLessons(lessons: readonly Lesson[], change: { title: string; diff: string; repo: LessonRepo }): Lesson[] {
   const files = [...change.diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].flatMap((m) => [m[1]!, m[2]!]);
   const changed = change.diff.split('\n').filter((row) => /^[+-]/.test(row));
   const seen = wordsOf([change.title, ...files, ...changed].join('\n'));
   return lessons
-    .filter((l) => l.status === 'live' && !(change.public && l.source?.private))
+    .filter((l) => l.status === 'live' && (!l.repo || l.repo.id === change.repo.id) && (change.repo.private || l.repo?.private === false))
     .map((lesson) => {
       const about = lesson.path !== null && files.some((f) => f === lesson.path || f.startsWith(`${lesson.path}/`));
       const shared = [...wordsOf(lesson.text)].filter((w) => seen.has(w)).length;
@@ -195,6 +208,14 @@ export function taughtIn(answer: string, known: readonly Lesson[]): (LessonWords
   if ('error' in words) return null;
   return { ...words, replaces: (Number.isInteger(found.replaces) && known[found.replaces - 1]?.id) || null };
 }
+
+/** What the person wrote themselves: no quoted lines, code blocks, suggestions or hidden comments. */
+export const ownWords = (reply: string): string =>
+  reply
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/^\s*(```|~~~)[\s\S]*?(?:^\s*\1.*$|(?![\s\S]))/gm, '')
+    .replace(/^\s*>.*$/gm, '')
+    .trim();
 
 /** Answers too short to hold a lesson, such as "Fixed, thanks", which are not worth a model call. */
 export const tooShortToTeach = (reply: string): boolean => (reply.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;

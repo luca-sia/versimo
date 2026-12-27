@@ -25,7 +25,7 @@ import type {
   User,
 } from './store.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
-import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonWords, type MemorySettings, type TaughtLesson } from './lessons.js';
+import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -61,7 +61,8 @@ const toLesson = (r: postgres.Row): Lesson => ({
   path: r.path,
   status: r.status,
   replaces: r.replaces,
-  source: r.source_url === null ? null : { url: r.source_url, login: r.taught_by, private: r.taught_private },
+  source: r.source_url === null ? null : { url: r.source_url, login: r.taught_by },
+  repo: r.repo_id === null ? null : { id: Number(r.repo_id), private: r.repo_private },
   approvedBy: r.approved_by,
   createdAt: iso(r.created_at),
   endedAt: r.ended_at === null ? null : iso(r.ended_at),
@@ -334,43 +335,47 @@ export class PgStore implements Store {
 
   async listLessons(ownerId: string, projectId: string): Promise<Lesson[]> {
     await this.dropOldLessons();
-    const rows = await this.sql`
-      select l.* from review.lessons l join projects p on p.id = l.project_id
-      where p.id = ${projectId} and p.owner_id = ${ownerId}
-      order by l.created_at desc, l.id`;
-    return rows.map(toLesson);
+    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
+      select * from review.lessons where project_id = ${projectId} order by created_at desc, id`);
+    return (rows ?? []).map(toLesson);
   }
 
   async liveLessons(projectId: string): Promise<Lesson[]> {
     await this.dropOldLessons();
-    const rows = await this.sql`
-      select * from review.lessons where project_id = ${projectId} and status = 'live' order by created_at desc, id`;
-    return rows.map(toLesson);
+    const rows = await this.inMemory(projectId, null, (tx) => tx`
+      select * from review.lessons where project_id = ${projectId} and status = 'live' order by created_at desc, id`);
+    return (rows ?? []).map(toLesson);
   }
 
   /** For every project, so a quiet one does not keep its history longer than it says. */
   private async dropOldLessons(): Promise<void> {
-    await this.sql`delete from review.lessons where ended_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
+    await this.sql.begin(async (tx) => {
+      await tx`select set_config('review.clean_up', 'on', true)`;
+      await tx`delete from review.lessons where ended_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
+    });
   }
 
   /**
-   * Runs `work` with the project locked, so two changes at once cannot pass a limit. Null when the project
-   * does not exist or, with an owner given, belongs to someone else.
+   * Runs `work` with the project locked, so two changes at once cannot pass a limit, and named, because the
+   * tables show no rows of a project that the transaction has not named. Null when the project does not exist
+   * or, with an owner given, belongs to someone else.
    */
   private inMemory<T>(projectId: string, ownerId: string | null, work: (tx: postgres.TransactionSql) => Promise<T>): Promise<T | null> {
     return this.sql.begin(async (tx): Promise<T | null> => {
       const [project] = await tx`
         select id from projects where id = ${projectId} and (${ownerId}::uuid is null or owner_id = ${ownerId}) for update`;
-      return project ? work(tx) : null;
+      if (!project) return null;
+      await tx`select set_config('review.project', ${projectId}, true)`;
+      return work(tx);
     }) as Promise<T | null>;
   }
 
-  async addLesson(ownerId: string, projectId: string, words: LessonWords, by: string | null): Promise<Lesson | 'full' | null> {
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
     return this.inMemory(projectId, ownerId, async (tx) => {
       if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
       const [row] = await tx`
-        insert into review.lessons (project_id, kind, body, path, status, approved_by)
-        values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${by}) returning *`;
+        insert into review.lessons (project_id, kind, body, path, status, repo_id, repo_private, approved_by)
+        values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo?.id ?? null}, ${repo?.private ?? null}, ${by}) returning *`;
       return toLesson(row!);
     });
   }
@@ -384,21 +389,21 @@ export class PgStore implements Store {
         ? await tx`select id from review.lessons where project_id = ${projectId} and id = ${taught.replaces} and status = 'live'`
         : [];
       const room = (await countLessons(tx, projectId, 'live')) - (old ? 1 : 0) < MAX_LIVE_LESSONS;
-      const [on] = await tx`select 1 from review.settings where project_id = ${projectId} and ${taught.kind} = any (auto_kinds)`;
+      const [on] = await tx`select 1 from review.settings where project_id = ${projectId} and auto_kinds ? ${taught.kind}`;
       const auto = room && on !== undefined;
       if (!auto && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return 'full' as const;
       if (auto && old) await replaceLesson(tx, projectId, old.id);
       const [row] = await tx`
         insert into review.lessons
-          (project_id, kind, body, path, status, replaces, source_id, source_url, taught_by, taught_private, approved_by)
+          (project_id, kind, body, path, status, replaces, source_id, source_url, taught_by, repo_id, repo_private, approved_by)
         values (${projectId}, ${taught.kind}, ${taught.text}, ${taught.path}, ${auto ? 'live' : 'held'}, ${old?.id ?? null},
-          ${source.id}, ${source.url}, ${source.login}, ${source.private}, ${auto ? 'auto' : null})
+          ${source.id}, ${source.url}, ${source.login}, ${taught.repo.id}, ${taught.repo.private}, ${auto ? 'auto' : null})
         returning *`;
       return toLesson(row!);
     });
   }
 
-  async answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, by: string | null): Promise<Lesson | 'full' | null> {
+  async answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
     return this.inMemory(projectId, ownerId, async (tx) => {
       const [held] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id} and status = 'held'`;
       if (!held) return null;
@@ -410,26 +415,31 @@ export class PgStore implements Store {
       if (held.replaces) await replaceLesson(tx, projectId, held.replaces);
       // Counted after the old one made room. Nothing was changed when there was no old one to replace.
       if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
+      const about = answer.answer === 'amend' ? repoAfterEdit(toLesson(held).repo, repo) : toLesson(held).repo;
       const words: LessonWords = answer.answer === 'amend' ? answer.words : { kind: held.kind, text: held.body, path: held.path };
       if (answer.answer === 'auto') {
         await tx`
-          insert into review.settings as s (project_id, auto_kinds) values (${projectId}, array[${words.kind}])
-          on conflict (project_id) do update set auto_kinds = array(select distinct unnest(s.auto_kinds || excluded.auto_kinds))`;
+          insert into review.settings as s (project_id, auto_kinds) values (${projectId}, ${tx.json([words.kind])})
+          on conflict (project_id) do update set auto_kinds = s.auto_kinds || excluded.auto_kinds where not s.auto_kinds ? ${words.kind}`;
       }
       const [row] = await tx`
-        update review.lessons set status = 'live', approved_by = ${by}, kind = ${words.kind}, body = ${words.text}, path = ${words.path}
+        update review.lessons set status = 'live', approved_by = ${by}, kind = ${words.kind}, body = ${words.text}, path = ${words.path},
+          repo_id = ${about?.id ?? null}, repo_private = ${about?.private ?? null}
         where project_id = ${projectId} and id = ${id} returning *`;
       return toLesson(row!);
     });
   }
 
-  async editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, by: string | null): Promise<Lesson | null> {
+  async editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null> {
     return this.inMemory(projectId, ownerId, async (tx) => {
       if (!(await replaceLesson(tx, projectId, id))) return null;
+      const [old] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id}`;
+      const about = repoAfterEdit(toLesson(old!).repo, repo);
       // source_id stays on the old row, so the comment still counts as seen while that row is kept.
       const [row] = await tx`
-        insert into review.lessons (project_id, layer, stack, kind, body, path, status, replaces, source_url, taught_by, taught_private, approved_by)
-        select project_id, layer, stack, ${words.kind}, ${words.text}, ${words.path}, 'live', id, source_url, taught_by, taught_private, ${by}
+        insert into review.lessons (project_id, layer, stack, kind, body, path, status, replaces, source_url, taught_by, repo_id, repo_private, approved_by)
+        select project_id, layer, stack, ${words.kind}, ${words.text}, ${words.path}, 'live', id, source_url, taught_by,
+          ${about?.id ?? null}::bigint, ${about?.private ?? null}::boolean, ${by}
         from review.lessons where project_id = ${projectId} and id = ${id}
         returning *`;
       return toLesson(row!);
@@ -437,26 +447,26 @@ export class PgStore implements Store {
   }
 
   async deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean> {
-    const rows = await this.sql`
-      delete from review.lessons l using projects p
-      where p.id = l.project_id and p.owner_id = ${ownerId} and l.project_id = ${projectId} and l.id = ${id}
-      returning l.id`;
-    return rows.length > 0;
+    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
+      delete from review.lessons where project_id = ${projectId} and id = ${id} returning id`);
+    return (rows?.length ?? 0) > 0;
   }
 
   async memorySettings(projectId: string): Promise<MemorySettings> {
-    const [row] = await this.sql`select teach, teachers, auto_kinds from review.settings where project_id = ${projectId}`;
+    const rows = await this.inMemory(projectId, null, (tx) => tx`
+      select teach, teachers, auto_kinds from review.settings where project_id = ${projectId}`);
+    const row = rows?.[0];
     return row ? { teach: row.teach, teachers: row.teachers, auto: row.auto_kinds } : structuredClone(DEFAULT_MEMORY_SETTINGS);
   }
 
   async setMemorySettings(ownerId: string, projectId: string, { teach, teachers, auto }: MemorySettings): Promise<boolean> {
-    const rows = await this.sql`
+    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
       insert into review.settings (project_id, teach, teachers, auto_kinds)
-      select id, ${teach}, ${teachers}, ${auto} from projects where id = ${projectId} and owner_id = ${ownerId}
+      values (${projectId}, ${teach}, ${tx.json(teachers)}, ${tx.json(auto)})
       on conflict (project_id) do update
         set teach = excluded.teach, teachers = excluded.teachers, auto_kinds = excluded.auto_kinds
-      returning project_id`;
-    return rows.length > 0;
+      returning project_id`);
+    return (rows?.length ?? 0) > 0;
   }
 
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {

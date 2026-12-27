@@ -24,14 +24,17 @@ create table if not exists review.lessons (
   source_id     bigint,
   source_url    text,
   taught_by     text,
-  -- Whether the repository was private at that moment. Null when the owner typed it in.
-  taught_private boolean,
+  -- GitHub's id of the repository it is about, and whether that was private then. A name can be used again and a
+  -- project can be linked to another repository, but the id stays. Null when no repository was linked.
+  repo_id       bigint,
+  repo_private  boolean,
   approved_by   text,
   created_at    timestamptz not null default now(),
   -- When it was replaced or refused. The row is deleted 90 days later.
   ended_at      timestamptz,
   check ((status in ('replaced', 'refused')) = (ended_at is not null)),
   -- GitHub sends an event again when it got no answer, so one comment teaches once.
+  check ((repo_id is null) = (repo_private is null)),
   unique (project_id, source_id)
 );
 
@@ -42,9 +45,31 @@ create table if not exists review.settings (
   project_id uuid primary key references public.projects (id) on delete cascade,
   -- Whose replies teach: everyone who can push, admins only, or the people named.
   teach      text not null default 'push' check (teach in ('push', 'admin', 'named')),
-  teachers   text[] not null default '{}',
+  teachers   jsonb not null default '[]' check (jsonb_typeof(teachers) = 'array'),
   -- Kinds the owner answered A to: they go live without asking.
-  auto_kinds text[] not null default '{}' check (auto_kinds <@ array['false-alarm', 'convention', 'fact'])
+  auto_kinds jsonb not null default '[]' check (auto_kinds <@ '["false-alarm", "convention", "fact"]')
 );
+
+-- The database itself keeps projects apart: a transaction sees one project's rows, the one it named in
+-- review.project, and none when it named none. Forced, so it also binds the role that owns the tables.
+alter table review.lessons enable row level security;
+alter table review.lessons force row level security;
+alter table review.settings enable row level security;
+alter table review.settings force row level security;
+
+drop policy if exists own_project on review.lessons;
+create policy own_project on review.lessons
+  using (project_id = nullif(current_setting('review.project', true), '')::uuid);
+drop policy if exists own_project on review.settings;
+create policy own_project on review.settings
+  using (project_id = nullif(current_setting('review.project', true), '')::uuid);
+
+-- The clean-up reaches every project, but only rows that are past their 90 days.
+drop policy if exists clean_up on review.lessons;
+create policy clean_up on review.lessons for delete
+  using (current_setting('review.clean_up', true) = 'on' and ended_at <= now() - interval '90 days');
+drop policy if exists clean_up_read on review.lessons;
+create policy clean_up_read on review.lessons for select
+  using (current_setting('review.clean_up', true) = 'on' and ended_at <= now() - interval '90 days');
 
 commit;

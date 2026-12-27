@@ -166,10 +166,10 @@ Short lessons that a team taught, private to one project. Every review reads up 
 - A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
 - What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project.
 - One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, deleted ones at once.
-- A review names the lessons it used, in full and with a link to the comment that taught them. A lesson taught while the repository was private is never sent with a review of a public one. Lessons go to the backup AI provider only when all of them were taught in public.
+- A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. A public repository gets only lessons known to be from a public one, and unknown counts as private. Lessons go to the backup AI provider only when all of them were taught in public.
 - A project holds up to 200 lessons in force and 100 waiting.
 
-An answer to one of Versimo's own comments on a line can teach it. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, and bots never do. Answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events.
+An answer to one of Versimo's own comments on a line can teach it. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, and bots never do. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events.
 
 | Route | What it does |
 | --- | --- |
@@ -277,7 +277,7 @@ select created_at, app, client, page, message from issue_reports order by create
 
 `migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
 
-`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). Both go with their project. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
+`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). Both go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
 ## Issue reports
 

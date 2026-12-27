@@ -249,6 +249,16 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return { number: pr.number, url: pr.url };
     },
 
+    /** GitHub's id of the repository and whether it is private. */
+    async repository(installationId: number, repo: string): Promise<{ id: number; private: boolean }> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}`, { headers: headers(token) });
+      if (!res.ok) throw new GithubStatusError(res.status, `GitHub repository ${repo}: ${res.status}`);
+      const found = (await res.json()) as { id: number; private?: boolean };
+      if (!Number.isSafeInteger(found.id)) throw new Error(`GitHub repository ${repo}: no id`);
+      return { id: found.id, private: found.private !== false };
+    },
+
     /** One comment on a line of a pull request, when this app wrote it. */
     async ownComment(installationId: number, repo: string, id: number): Promise<{ path: string; body: string } | null> {
       const token = await installationToken(installationId);

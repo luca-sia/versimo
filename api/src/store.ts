@@ -1,4 +1,4 @@
-import type { Lesson, LessonAnswer, LessonWords, MemorySettings, TaughtLesson } from './lessons.js';
+import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, TaughtLesson } from './lessons.js';
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
@@ -214,17 +214,17 @@ export interface Store {
   listLessons(ownerId: string, projectId: string): Promise<Lesson[]>;
   /** The lessons in force, for a review that no person is signed in for. Deletes those past their 90 days. */
   liveLessons(projectId: string): Promise<Lesson[]>;
-  /** Saves what the owner typed in, in force at once. Null when the project is not the owner's. */
-  addLesson(ownerId: string, projectId: string, words: LessonWords, by: string | null): Promise<Lesson | 'full' | null>;
+  /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. Null when the project is not the owner's. */
+  addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
   /**
    * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
    * the comment taught before, `full` when there is no room. Null when the project is gone.
    */
   teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null>;
   /** Answers a held lesson. Null when there is no such held lesson in the owner's project. */
-  answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, by: string | null): Promise<Lesson | 'full' | null>;
+  answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
   /** Puts new words in force in place of a live lesson, which stays as history. Null when there is no such live lesson. */
-  editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, by: string | null): Promise<Lesson | null>;
+  editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null>;
   /** Deletes a lesson at once, whatever its status. False when there is none. */
   deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean>;
   /** The memory's settings by project id alone. */
