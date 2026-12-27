@@ -380,6 +380,11 @@ export class PgStore implements Store {
     });
   }
 
+  async tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void> {
+    await this.inMemory(projectId, ownerId, (tx) => tx`
+      update review.lessons set repo_id = ${repoId}, repo_private = true where project_id = ${projectId} and repo_id is null`);
+  }
+
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
     return this.inMemory(projectId, null, async (tx) => {
       const { source } = taught;

@@ -1836,6 +1836,7 @@ export function createApp(deps: Deps) {
       const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
       const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
       await store.setGithub(s.uid, state.project, { installationId, repo });
+      if (repo) await tieLessons(s.uid, state.project, installationId, repo);
       const person = [await githubPersonCookie({ uid: s.uid, project: state.project, installation: installationId, token })];
       if (!repo) return back('choose', person);
       await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
@@ -1843,6 +1844,17 @@ export function createApp(deps: Deps) {
     } catch (error) {
       logFailure('github_callback', error);
       return back('failed');
+    }
+  }
+
+  /** Lessons typed in before a repository was linked belong to the first one. Linking goes on when this fails. */
+  async function tieLessons(ownerId: string, projectId: string, installationId: number, repo: string): Promise<void> {
+    try {
+      const lessons = await store.listLessons(ownerId, projectId);
+      if (lessons.every((l) => l.repo)) return;
+      await store.tieLessons(ownerId, projectId, (await github().repository(installationId, repo)).id);
+    } catch (error) {
+      logFailure('ai_review_memory_repo', error);
     }
   }
 
@@ -1893,6 +1905,7 @@ export function createApp(deps: Deps) {
       }
       const next = { installationId: link.installationId, repo };
       await store.setGithub(s.uid, projectId, next);
+      await tieLessons(s.uid, projectId, link.installationId, repo);
       const imported = await importModules(projectId, versions, s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }

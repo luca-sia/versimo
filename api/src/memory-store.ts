@@ -628,6 +628,11 @@ export class MemoryStore implements Store {
     return this.newLesson(projectId, words, { status: 'live', repo, approvedBy: by });
   }
 
+  async tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void> {
+    if (!this.owns(ownerId, projectId)) return;
+    for (const lesson of this.lessonsOf(projectId)) lesson.repo ??= { id: repoId, private: true };
+  }
+
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
     if (!this.projects.has(projectId)) return null;
     if (this.lessonsOf(projectId).some((l) => l.sourceId === taught.source.id)) return 'seen';

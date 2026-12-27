@@ -217,6 +217,11 @@ export interface Store {
   /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. Null when the project is not the owner's. */
   addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
   /**
+   * Ties every lesson of no repository to this one, by GitHub's id, so it cannot follow the project to the next
+   * one. It was typed in without a repository to show it to, so it counts as private.
+   */
+  tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void>;
+  /**
    * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
    * the comment taught before, `full` when there is no room. Null when the project is gone.
    */

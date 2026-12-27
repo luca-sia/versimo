@@ -116,7 +116,7 @@ function memoryContract(make: () => Promise<Store>) {
     });
 
     it('remembers the repository, and keeps one that was ever private that way', async () => {
-      const { store, a, p } = await people('repo');
+      const { store, a, b, p } = await people('repo');
       const open = { id: 77, private: false };
       const typed = is(await store.addLesson(a.id, p.id, words('Typed'), open, null));
       assert.deepEqual(typed.repo, open);
@@ -130,6 +130,13 @@ function memoryContract(make: () => Promise<Store>) {
       assert.deepEqual(amended.repo, { id: 77, private: true });
       const unlinked = is(await store.addLesson(a.id, p.id, words('No repository'), null, null));
       assert.equal(unlinked.repo, null);
+      await store.tieLessons(b.id, p.id, 88);
+      const repoOf = async (id: string) => (await store.listLessons(a.id, p.id)).find((l) => l.id === id)?.repo;
+      assert.equal(await repoOf(unlinked.id), null, 'only the owner ties lessons');
+      await store.tieLessons(a.id, p.id, 88);
+      await store.tieLessons(a.id, p.id, 99);
+      assert.deepEqual(await repoOf(unlinked.id), { id: 88, private: true });
+      assert.deepEqual(await repoOf(amended.id), { id: 77, private: true });
     });
 
     it('never replaces a lesson of another project', async () => {
