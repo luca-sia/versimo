@@ -54,17 +54,26 @@ interface Fake {
   guide: Record<string, string>;
 }
 
+const stalled = new Set<ReturnType<typeof setInterval>>();
+
 const stall = (init?: RequestInit) =>
   new Promise<Response>((_, reject) => {
     // An open request keeps the process alive. The timer inside AbortSignal.timeout does not.
     const open = setInterval(() => {}, 1000);
+    stalled.add(open);
     const signal = init?.signal;
     if (!signal) return;
     signal.addEventListener('abort', () => {
       clearInterval(open);
+      stalled.delete(open);
       reject(signal.reason);
     });
   });
+
+function stopStalls() {
+  for (const open of stalled) clearInterval(open);
+  stalled.clear();
+}
 
 function fakes(over: Partial<Fake> = {}) {
   const s: Fake = {
@@ -413,6 +422,7 @@ describe('the repository guide in a review', () => {
       }
     } finally {
       errors.mock.restore();
+      stopStalls();
     }
   });
 
@@ -439,6 +449,7 @@ describe('the repository guide in a review', () => {
       assert.match(out.message, /timeout|abort/i);
     } finally {
       clearTimeout(timer);
+      stopStalls();
     }
   });
 
