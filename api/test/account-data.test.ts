@@ -140,8 +140,11 @@ describe('the account-data address', () => {
     await store.setPlanRecord(other.project.id, 'free', plan('not-yours'));
     await store.setAiInstructions(mine.user.id, mine.project.id, 'Check money maths first.');
     await store.setAiInstructions(other.user.id, other.project.id, 'Not yours.');
-    await store.addLesson(mine.user.id, mine.project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: null }, null, 'Test User');
-    await store.addLesson(other.user.id, other.project.id, { kind: 'fact', text: 'Not yours.', path: null }, null, null);
+    const link = { installationId: 42, repo: 'acme/shop' };
+    await store.setGithub(mine.user.id, mine.project.id, link);
+    await store.addLesson(mine.user.id, mine.project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: null }, link, { id: 77, private: true }, 'Test User');
+    await store.setGithub(other.user.id, other.project.id, link);
+    await store.addLesson(other.user.id, other.project.id, { kind: 'fact', text: 'Not yours.', path: null }, link, { id: 77, private: true }, null);
     const res = await post(app, await idp.accountDataToken('export'));
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');

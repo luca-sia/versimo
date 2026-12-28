@@ -201,7 +201,7 @@ export function withLessons(link: AiLink, input: ReviewInput, lessons: readonly 
 
 /** Lessons go to the backup provider only when all of them were taught in public. */
 const lessonsFor = (link: AiLink, lessons: readonly Lesson[] = []): readonly Lesson[] =>
-  link.free?.backup && !lessons.every((l) => l.repo?.private === false) ? [] : lessons;
+  link.free?.backup && !lessons.every((l) => !l.repo.private) ? [] : lessons;
 
 /** What to reserve from the daily cap before a free review. */
 export const reviewUnits = (model: FreeModel, input: ReviewInput): number => mostUnits(model, FREE_SYSTEM + reviewPrompt(input), FREE_REVIEW_MAX_TOKENS);

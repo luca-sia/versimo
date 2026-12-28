@@ -11,6 +11,7 @@ import type {
   AuditDetail,
   AuditEntry,
   GithubLink,
+  LinkedRepo,
   HistoryEntry,
   Identity,
   KeyKind,
@@ -25,7 +26,7 @@ import type {
   User,
 } from './store.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
-import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, repoAfterEdit } from './lessons.js';
+import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -62,7 +63,7 @@ const toLesson = (r: postgres.Row): Lesson => ({
   status: r.status,
   replaces: r.replaces,
   source: r.source_url === null ? null : { url: r.source_url, login: r.taught_by },
-  repo: r.repo_id === null ? null : { id: Number(r.repo_id), private: r.repo_private },
+  repo: { id: Number(r.repo_id), private: r.repo_private },
   approvedBy: r.approved_by,
   createdAt: iso(r.created_at),
   endedAt: r.ended_at === null ? null : iso(r.ended_at),
@@ -111,6 +112,11 @@ const ISSUE_FORWARD_LOCK = 760_402_687;
 async function countLessons(tx: postgres.TransactionSql, projectId: string, status: Lesson['status']): Promise<number> {
   const [row] = await tx`select count(*)::int as n from review.lessons where project_id = ${projectId} and status = ${status}`;
   return row!.n;
+}
+
+async function settingsIn(tx: postgres.TransactionSql, projectId: string): Promise<MemorySettings> {
+  const [row] = await tx`select teach, teachers, auto_kinds from review.settings where project_id = ${projectId}`;
+  return row ? { teach: row.teach, teachers: row.teachers, auto: row.auto_kinds } : structuredClone(DEFAULT_MEMORY_SETTINGS);
 }
 
 /** Ends a live lesson that another one takes the place of. False when it is not live. */
@@ -198,24 +204,13 @@ export class PgStore implements Store {
     return row ? { installationId: Number(row.github_installation_id), repo: row.github_repo } : null;
   }
 
-  async setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'> {
-    const saved = await this.inMemory(projectId, ownerId, async (tx) => {
-      if (link?.repo) {
-        if (repoId === undefined) {
-          const [loose] = await tx`select 1 from review.lessons where project_id = ${projectId} and repo_id is null
-            and (ended_at is null or ended_at > now() - make_interval(days => ${LESSON_KEEP_DAYS})) limit 1`;
-          if (loose) return 'untied' as const;
-        } else {
-          await tx`update review.lessons set repo_id = ${repoId}, repo_private = true where project_id = ${projectId} and repo_id is null`;
-        }
-      }
-      await tx`
-        update projects set github_installation_id = ${link?.installationId ?? null},
-          github_repo = ${link?.repo ?? null}, updated_at = now()
-        where id = ${projectId}`;
-      return true;
-    });
-    return saved ?? false;
+  async setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean> {
+    const rows = await this.sql`
+      update projects set github_installation_id = ${link?.installationId ?? null},
+        github_repo = ${link?.repo ?? null}, updated_at = now()
+      where id = ${projectId} and owner_id = ${ownerId}
+      returning id`;
+    return rows.length > 0;
   }
 
   async getPosthog(ownerId: string, projectId: string): Promise<PosthogStored | null> {
@@ -371,35 +366,36 @@ export class PgStore implements Store {
 
   /**
    * Runs `work` with the project locked, so two changes at once cannot pass a limit, and named, because the
-   * tables show no rows of a project that the transaction has not named. Null when the project does not exist
+   * tables show no rows of a project that the transaction has not named. `work` also gets the repository that is
+   * linked, which cannot change while it runs. Null when the project does not exist
    * or, with an owner given, belongs to someone else.
    */
-  private inMemory<T>(projectId: string, ownerId: string | null, work: (tx: postgres.TransactionSql) => Promise<T>): Promise<T | null> {
+  private inMemory<T>(projectId: string, ownerId: string | null, work: (tx: postgres.TransactionSql, link: GithubLink | null) => Promise<T>): Promise<T | null> {
     return this.sql.begin(async (tx): Promise<T | null> => {
       const [project] = await tx`
-        select id from projects where id = ${projectId} and (${ownerId}::uuid is null or owner_id = ${ownerId}) for update`;
+        select github_installation_id, github_repo from projects where id = ${projectId} and (${ownerId}::uuid is null or owner_id = ${ownerId}) for update`;
       if (!project) return null;
       await tx`select set_config('review.project', ${projectId}, true)`;
-      return work(tx);
+      return work(tx, project.github_installation_id === null ? null : { installationId: Number(project.github_installation_id), repo: project.github_repo });
     }) as Promise<T | null>;
   }
 
-  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null> {
-    return this.inMemory(projectId, ownerId, async (tx) => {
-      if (!repo) {
-        const [linked] = await tx`select 1 from projects where id = ${projectId} and github_repo is not null`;
-        if (linked) return 'linked' as const;
-      }
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, link: LinkedRepo, repo: LessonRepo, by: string | null): Promise<Lesson | 'full' | 'moved' | null> {
+    return this.inMemory(projectId, ownerId, async (tx, linked) => {
+      if (!linkedTo(linked, link)) return 'moved' as const;
       if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
       const [row] = await tx`
         insert into review.lessons (project_id, kind, body, path, status, repo_id, repo_private, approved_by)
-        values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo?.id ?? null}, ${repo?.private ?? null}, ${by}) returning *`;
+        values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo.id}, ${repo.private}, ${by}) returning *`;
       return toLesson(row!);
     });
   }
 
-  async claimAnswer(projectId: string, sourceId: number): Promise<boolean> {
-    const claimed = await this.inMemory(projectId, null, async (tx) => {
+  async claimAnswer(projectId: string, sourceId: number, teacher: Teacher): Promise<boolean> {
+    const claimed = await this.inMemory(projectId, null, async (tx, linked) => {
+      const settings = await settingsIn(tx, projectId);
+      if (!linkedTo(linked, teacher) || !letsTeach(settings, teacher)) return false;
+      if (settings.auto.length === 0 && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return false;
       const rows = await tx`
         insert into review.answers (project_id, source_id) values (${projectId}, ${sourceId}) on conflict do nothing returning source_id`;
       return rows.length > 0;
@@ -407,8 +403,10 @@ export class PgStore implements Store {
     return claimed ?? false;
   }
 
-  async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
-    return this.inMemory(projectId, null, async (tx) => {
+  async teachLesson(projectId: string, taught: TaughtLesson, teacher: Teacher): Promise<Lesson | 'seen' | 'full' | null> {
+    return this.inMemory(projectId, null, async (tx, linked) => {
+      const settings = await settingsIn(tx, projectId);
+      if (!linkedTo(linked, teacher) || !letsTeach(settings, teacher)) return null;
       const { source } = taught;
       const [seen] = await tx`select 1 from review.lessons where project_id = ${projectId} and source_id = ${source.id}`;
       if (seen) return 'seen' as const;
@@ -424,9 +422,8 @@ export class PgStore implements Store {
             select id from heirs where status = 'live' limit 1`
         : [];
       const room = (await countLessons(tx, projectId, 'live')) - (old ? 1 : 0) < MAX_LIVE_LESSONS;
-      const [on] = await tx`select 1 from review.settings where project_id = ${projectId} and auto_kinds ? ${taught.kind}`;
       // The model never read words that came later, so those are replaced only on the owner's yes.
-      const auto = room && on !== undefined && (old?.id ?? null) === taught.replaces;
+      const auto = room && settings.auto.includes(taught.kind) && (old?.id ?? null) === taught.replaces;
       if (!auto && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return 'full' as const;
       const [row] = await tx`
         insert into review.lessons
@@ -460,7 +457,7 @@ export class PgStore implements Store {
       }
       const [row] = await tx`
         update review.lessons set status = 'live', approved_by = ${by}, kind = ${words.kind}, body = ${words.text}, path = ${words.path},
-          repo_id = ${about?.id ?? null}, repo_private = ${about?.private ?? null}
+          repo_id = ${about.id}, repo_private = ${about.private}
         where project_id = ${projectId} and id = ${id} returning *`;
       return toLesson(row!);
     });
@@ -475,7 +472,7 @@ export class PgStore implements Store {
       const [row] = await tx`
         insert into review.lessons (project_id, layer, stack, kind, body, path, status, replaces, source_url, taught_by, repo_id, repo_private, approved_by)
         select project_id, layer, stack, ${words.kind}, ${words.text}, ${words.path}, 'live', id, source_url, taught_by,
-          ${about?.id ?? null}::bigint, ${about?.private ?? null}::boolean, ${by}
+          ${about.id}::bigint, ${about.private}::boolean, ${by}
         from review.lessons where project_id = ${projectId} and id = ${id}
         returning *`;
       await replaceLesson(tx, projectId, id, row!.id);
@@ -495,10 +492,7 @@ export class PgStore implements Store {
   }
 
   async memorySettings(projectId: string): Promise<MemorySettings> {
-    const rows = await this.inMemory(projectId, null, (tx) => tx`
-      select teach, teachers, auto_kinds from review.settings where project_id = ${projectId}`);
-    const row = rows?.[0];
-    return row ? { teach: row.teach, teachers: row.teachers, auto: row.auto_kinds } : structuredClone(DEFAULT_MEMORY_SETTINGS);
+    return (await this.inMemory(projectId, null, (tx) => settingsIn(tx, projectId))) ?? structuredClone(DEFAULT_MEMORY_SETTINGS);
   }
 
   async setMemorySettings(ownerId: string, projectId: string, { teach, teachers, auto }: MemorySettings): Promise<boolean> {

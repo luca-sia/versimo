@@ -62,6 +62,8 @@ export interface Env {
   LUCAVERSIA_ACCESS_CLIENT_ID?: string;
   LUCAVERSIA_ACCESS_CLIENT_SECRET?: string;
   AI_CREDITS_DAILY_NEURONS?: string;
+  /** `on` opens the review memory for changes. */
+  REVIEW_MEMORY?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -210,6 +212,7 @@ export function createWorker(connect: Connect = postgres) {
               kms: kmsFrom(env),
               issueForward: issueForwardFrom(env),
               aiCredits: aiCreditsFrom(env),
+              reviewMemory: env.REVIEW_MEMORY === 'on',
             },
           });
           res = await app(request);

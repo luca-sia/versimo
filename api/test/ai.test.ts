@@ -40,6 +40,7 @@ const config: Config = {
   sessionSecret: 'a-session-secret-that-is-long-enough-1234',
   appOrigin: ORIGIN,
   github: { appId: '123', slug: 'versimo', privateKey, webhookSecret: 'hook-secret', clientId: 'gh', clientSecret: 'gh-secret' },
+  reviewMemory: true,
 };
 
 interface Fake {
@@ -421,9 +422,11 @@ describe('AI review on pull requests', () => {
     const repo = { id: 77, private: true };
     for (const isPrivate of [true, false]) {
       const { hook, settle, fake, store, project, user, call } = await ready('balanced', { reply: 'Looks good\nLeft out because of lesson-1.' });
-      const held = await store.teachLesson(project.id, { kind: 'false-alarm', text: 'The checkout total is checked upstream.', path: null, replaces: null, source, repo });
+      await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: [] });
+      const teacher = { login: 'dana', permission: 'write' as const, installationId: 42, repo: 'acme/shop' };
+      const held = await store.teachLesson(project.id, { kind: 'false-alarm', text: 'The checkout total is checked upstream.', path: null, replaces: null, source, repo }, teacher);
       assert.ok(held && typeof held === 'object');
-      await store.teachLesson(project.id, { kind: 'fact', text: 'Still waiting about checkout.', path: null, replaces: null, source: { ...source, id: 2 }, repo });
+      await store.teachLesson(project.id, { kind: 'fact', text: 'Still waiting about checkout.', path: null, replaces: null, source: { ...source, id: 2 }, repo }, teacher);
       const answered = await call('POST', `/api/projects/${project.id}/memory/${held.id}/answer`, { answer: 'yes' });
       assert.equal((await answered.json()).lesson.approvedBy, 'Catalin');
       const event = pr();
@@ -928,7 +931,7 @@ describe('learning from answers to review comments', () => {
   it('replaces an older lesson at once when its kind is on auto', async () => {
     const reply = JSON.stringify({ lesson: { text: 'The gateway checks sign-in, but not for refunds.', kind: 'fact', path: null, replaces: 1 } });
     const { send, lessons, store, user, project, fake } = await ready({ reply });
-    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, { id: 77, private: true }, null);
+    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, { installationId: 42, repo: 'acme/shop' }, { id: 77, private: true }, null);
     assert.ok(old && typeof old === 'object');
     await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: ['fact'] });
     await send(answer());
@@ -994,6 +997,37 @@ describe('learning from answers to review comments', () => {
     });
     assert.deepEqual(await ctx.send(answer()), []);
     assert.deepEqual(ctx.asked, ['main']);
+  });
+
+  it('stops when the owner turns learning off or unlinks while GitHub is asked about the person', async () => {
+    for (const change of ['off', 'unlink'] as const) {
+      for (const [lookup, paid] of [[1, 0], [2, 1]] as const) {
+        let lookups = 0;
+        const access = {
+          get catalin() {
+            if (++lookups === lookup) void (change === 'off' ? store.setMemorySettings(user.id, project.id, { teach: 'off', teachers: [], auto: ['false-alarm'] }) : store.setGithub(user.id, project.id, null));
+            return 'write';
+          },
+        };
+        const { send, lessons, store, user, project, fake } = await ready({ access });
+        await store.setMemorySettings(user.id, project.id, { ...PUSH, auto: ['false-alarm'] });
+        await send(answer());
+        assert.equal(lookups, lookup);
+        assert.equal(fake.messages.length, paid, `${change} ${lookup}`);
+        assert.deepEqual(await lessons(), []);
+        assert.deepEqual(fake.replies, []);
+      }
+    }
+  });
+
+  it('learns nothing while the memory is not open', async () => {
+    const { hook, settle, store, user, project, fake, call } = await setup({ reply: LESSON }, { reviewMemory: false });
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    await store.setMemorySettings(user.id, project.id, PUSH);
+    await call('PUT', `/api/projects/${project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
+    assert.deepEqual(await (await hook('pull_request_review_comment', answer())).json(), { ignored: true });
+    await settle();
+    assert.equal(fake.messages.length, 0);
   });
 
   it('learns nothing when the repository was unlinked while the model was reading', async () => {

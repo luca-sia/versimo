@@ -70,6 +70,8 @@ import {
   tooShortToTeach,
   type LessonAnswer,
   type LessonRepo,
+  letsTeach,
+  type Teacher,
   type LessonWords,
 } from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
@@ -92,7 +94,7 @@ import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edg
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
-import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, PinChange, Project, Store, StoredModule } from './store.js';
+import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
 
 export interface Config {
   /** The OIDC issuer, https://lucasia.ai/api/auth. Its endpoints come from discovery. */
@@ -109,6 +111,11 @@ export interface Config {
   kms?: Kms;
   /** Where saved issue chat reports are sent on. Without it they stay in the database. */
   issueForward?: IssueForward;
+  /**
+   * Opens the review memory for changes. Without it a memory can only be read, exported and deleted. The version
+   * that opens it must come after one that already exports it, so a rollback never leaves lessons out of an export.
+   */
+  reviewMemory?: boolean;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -849,17 +856,19 @@ export function createApp(deps: Deps) {
    */
   async function memoryProject(s: Session, projectId: string, id: string | undefined, action: string | undefined, request: Request): Promise<Response> {
     const method = request.method;
+    if (!config.reviewMemory && method !== 'GET' && method !== 'DELETE') throw new HttpError(503, 'The review memory is not open yet');
     const by = s.name ?? s.email;
     const words = (input: Record<string, unknown>): LessonWords => {
       const read = lessonWords(input);
       if ('error' in read) throw new HttpError(400, read.error);
       return read;
     };
-    const linked = async (): Promise<LessonRepo | null> => {
+    // The linked repository, and what GitHub says about it now. Null when none is linked.
+    const linked = async (): Promise<{ link: LinkedRepo; repo: LessonRepo } | null> => {
       const link = config.github ? await store.getGithub(s.uid, projectId) : null;
       if (!link?.repo) return null;
       try {
-        return await github().repository(link.installationId, link.repo);
+        return { link: { ...link, repo: link.repo }, repo: await github().repository(link.installationId, link.repo) };
       } catch (error) {
         logFailure('ai_review_memory_repo', error);
         throw new HttpError(502, 'Could not reach GitHub. Try again.');
@@ -871,9 +880,12 @@ export function createApp(deps: Deps) {
         return json({ lessons: await store.listLessons(s.uid, projectId), settings: await store.memorySettings(projectId) });
       }
       if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
-      const lesson = await store.addLesson(s.uid, projectId, words(await body(request)), await linked(), by);
+      const given = words(await body(request));
+      const about = await linked();
+      if (!about) throw new HttpError(409, 'Connect a repository first. Every lesson belongs to one.');
+      const lesson = await store.addLesson(s.uid, projectId, given, about.link, about.repo, by);
       if (lesson === 'full') throw full();
-      if (lesson === 'linked') throw new HttpError(409, 'A repository was linked just now. Try again.');
+      if (lesson === 'moved') throw new HttpError(409, 'The repository was changed just now. Try again.');
       if (!lesson) throw new HttpError(404, 'No such project');
       return json({ lesson }, 201);
     }
@@ -893,14 +905,14 @@ export function createApp(deps: Deps) {
         throw new HttpError(400, 'answer must be yes, no, auto or amend');
       }
       const given: LessonAnswer = answer === 'amend' ? { answer, words: words(input) } : { answer };
-      const lesson = await store.answerLesson(s.uid, projectId, id, given, answer === 'amend' ? await linked() : null, by);
+      const lesson = await store.answerLesson(s.uid, projectId, id, given, answer === 'amend' ? ((await linked())?.repo ?? null) : null, by);
       if (lesson === 'full') throw full();
       if (!lesson) throw new HttpError(404, 'No lesson is waiting for this answer');
       return json({ lesson });
     }
     if (action) throw new HttpError(404, 'Not found');
     if (method === 'PUT') {
-      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), await linked(), by);
+      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), (await linked())?.repo ?? null, by);
       if (!lesson) throw new HttpError(404, 'No such lesson in force');
       return json({ lesson });
     }
@@ -1580,13 +1592,13 @@ export function createApp(deps: Deps) {
     return post(call.used ? NO_CREDITS : NONE_TODAY);
   }
 
-  /** Whether this person's answers teach the project. People who cannot push never do, whatever the setting. */
-  async function mayTeach(installationId: number, repo: string, projectId: string, login: string): Promise<boolean> {
-    const { teach, teachers } = await store.memorySettings(projectId);
-    if (teach === 'off') return false;
-    if (teach === 'named' && !teachers.includes(login.toLowerCase())) return false;
+  /** The person with GitHub's word on their access, or null when their answers do not teach the project. */
+  async function teacherFor(installationId: number, repo: string, projectId: string, login: string): Promise<Teacher | null> {
+    const settings = await store.memorySettings(projectId);
+    // Asks GitHub only when the setting leaves it open.
+    if (!letsTeach(settings, { login, permission: 'admin' })) return null;
     const permission = await github().permission(installationId, repo, login);
-    return teach === 'admin' ? permission === 'admin' : permission !== 'none';
+    return letsTeach(settings, { login, permission }) ? { login, permission, installationId, repo } : null;
   }
 
   /** Learns from an answer to one of Versimo's own review comments, and says in the thread what it noted. */
@@ -1597,7 +1609,8 @@ export function createApp(deps: Deps) {
     const repo = String(payload.repository.full_name);
     const login = String(comment.user.login);
     const point = await app.ownComment(installationId, repo, comment.in_reply_to_id);
-    if (!point || !(await mayTeach(installationId, repo, link.projectId, login))) return;
+    const asked = point && (await teacherFor(installationId, repo, link.projectId, login));
+    if (!asked) return;
     const reply = ownWords(comment.body);
     const about = { id: Number(payload.repository.id), private: payload.repository.private !== false };
     const known = pickLessons(link.lessons ?? [], {
@@ -1606,19 +1619,20 @@ export function createApp(deps: Deps) {
       repo: about,
     });
     const input = { path: point.path, comment: point.body, reply, known };
-    // GitHub can deliver a reply twice, also at the same moment, and every model call costs the owner.
-    if (!(await store.claimAnswer(link.projectId, comment.id))) return;
+    // GitHub can deliver a reply twice, also at the same moment, and every model call costs the owner. This also reads
+    // the setting and the link again, in one step with the claim.
+    if (!(await store.claimAnswer(link.projectId, comment.id, asked))) return;
     // The comment can quote a private lesson, so a private thread never goes to the backup provider.
     const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent), !about.private);
     if (!('result' in call) || !call.result) return;
-    // The model took a while, and the owner may have unlinked the repository or changed who teaches since.
-    if (!(await store.projectsForRepo(installationId, repo)).includes(link.projectId)) return;
-    if (!(await mayTeach(installationId, repo, link.projectId, login))) return;
+    // The model took a while, so GitHub is asked again. The save itself checks the setting and the link once more.
+    const teacher = await teacherFor(installationId, repo, link.projectId, login);
+    if (!teacher) return;
     const lesson = await store.teachLesson(link.projectId, {
       ...call.result,
       source: { id: comment.id, url: String(comment.html_url), login },
       repo: about,
-    });
+    }, teacher);
     if (!lesson || typeof lesson === 'string') return;
     await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson));
   }
@@ -1846,8 +1860,7 @@ export function createApp(deps: Deps) {
       const linked = await store.getGithub(s.uid, state.project);
       const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
       const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
-      if (repo) await linkRepo(s.uid, state.project, { installationId, repo });
-      else await store.setGithub(s.uid, state.project, { installationId, repo });
+      await store.setGithub(s.uid, state.project, { installationId, repo });
       const person = [await githubPersonCookie({ uid: s.uid, project: state.project, installation: installationId, token })];
       if (!repo) return back('choose', person);
       await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
@@ -1856,22 +1869,6 @@ export function createApp(deps: Deps) {
       logFailure('github_callback', error);
       return back('failed');
     }
-  }
-
-  /**
-   * Links a repository. Lessons typed in before belong to the first one, so the link fails when there are some and
-   * GitHub does not say which repository it is, or they would follow to the next one.
-   */
-  async function linkRepo(ownerId: string, projectId: string, link: { installationId: number; repo: string }): Promise<void> {
-    if ((await store.setGithub(ownerId, projectId, link)) !== 'untied') return;
-    let id: number;
-    try {
-      ({ id } = await github().repository(link.installationId, link.repo));
-    } catch (error) {
-      logFailure('ai_review_memory_repo', error);
-      throw new HttpError(502, 'Could not read the repository from GitHub. Try again later.');
-    }
-    await store.setGithub(ownerId, projectId, link, id);
   }
 
   async function githubProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1920,7 +1917,7 @@ export function createApp(deps: Deps) {
         throw new HttpError(502, 'Could not read the repository tags from GitHub. Try again later.');
       }
       const next = { installationId: link.installationId, repo };
-      await linkRepo(s.uid, projectId, next);
+      await store.setGithub(s.uid, projectId, next);
       const imported = await importModules(projectId, versions, s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }
@@ -1988,7 +1985,7 @@ export function createApp(deps: Deps) {
       const repo = String(payload.repository?.full_name ?? '');
       const answers =
         comment?.user?.type === 'User' && typeof comment.body === 'string' && [comment.id, comment.in_reply_to_id, payload.repository?.id, payload.pull_request?.number].every(Number.isSafeInteger);
-      if (!REPO.test(repo) || !answers || tooShortToTeach(ownWords(comment.body))) return json({ ignored: true }, 202);
+      if (!config.reviewMemory || !REPO.test(repo) || !answers || tooShortToTeach(ownWords(comment.body))) return json({ ignored: true }, 202);
       const link = await reviewKey(await store.projectsForRepo(installationId, repo));
       if (!link) return json({ ignored: true }, 202);
       const work = learnFrom(installationId, payload, link).catch((error) => logFailure('ai_review_learn', error));

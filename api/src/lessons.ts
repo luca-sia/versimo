@@ -1,4 +1,5 @@
 import { gitPath } from './review-points.js';
+import type { GithubLink } from './store.js';
 
 /**
  * The memory of AI reviews: short lessons a team taught, private to one project. A lesson counts only once
@@ -25,8 +26,8 @@ export interface Lesson {
   replaces: string | null;
   /** The review comment that taught it, or null when the owner typed it in. */
   source: { url: string; login: string } | null;
-  /** The repository it is about, or null when none was linked to the project then. */
-  repo: LessonRepo | null;
+  /** The repository it is about. */
+  repo: LessonRepo;
   approvedBy: string | null;
   createdAt: string;
   endedAt: string | null;
@@ -42,8 +43,10 @@ export interface TaughtLesson extends LessonWords {
 }
 
 /** The repository of a lesson that got new words from the owner. One that was ever private stays private. */
-export const repoAfterEdit = (old: LessonRepo | null, now: LessonRepo | null): LessonRepo | null =>
-  old ? { id: old.id, private: old.private || now?.private !== false } : now;
+export const repoAfterEdit = (old: LessonRepo, now: LessonRepo | null): LessonRepo => ({
+  id: old.id,
+  private: old.private || now?.id !== old.id || now.private,
+});
 
 export const TEACH = ['push', 'admin', 'named', 'off'] as const;
 export interface MemorySettings {
@@ -55,6 +58,22 @@ export interface MemorySettings {
 }
 /** Nobody teaches until the owner chooses, because an answer goes to the AI provider on the owner's key or credits. */
 export const DEFAULT_MEMORY_SETTINGS: MemorySettings = { teach: 'off', teachers: [], auto: [] };
+
+/** Who answered a review comment, with GitHub's word on their access, and the repository it was in. */
+export interface Teacher {
+  login: string;
+  permission: 'admin' | 'write' | 'none';
+  installationId: number;
+  repo: string;
+}
+
+/** Whether the owner lets this person teach. People who cannot push never do, whatever the setting. */
+export const letsTeach = ({ teach, teachers }: MemorySettings, { login, permission }: Pick<Teacher, 'login' | 'permission'>): boolean =>
+  teach !== 'off' && permission !== 'none' && (teach !== 'admin' || permission === 'admin') && (teach !== 'named' || teachers.includes(login.toLowerCase()));
+
+/** Whether the project is still linked to this repository. */
+export const linkedTo = (link: GithubLink | null | undefined, { installationId, repo }: { installationId: number; repo: string }): boolean =>
+  link?.installationId === installationId && link.repo?.toLowerCase() === repo.toLowerCase();
 
 export type LessonAnswer = { answer: 'yes' | 'no' | 'auto' } | { answer: 'amend'; words: LessonWords };
 
@@ -138,7 +157,7 @@ export function pickLessons(lessons: readonly Lesson[], change: { title: string;
   const changed = change.diff.split('\n').filter((row) => /^[+-]/.test(row));
   const seen = wordsOf([change.title, ...files, ...changed].join('\n'));
   return lessons
-    .filter((l) => l.status === 'live' && (!l.repo || l.repo.id === change.repo.id) && (change.repo.private || l.repo?.private === false))
+    .filter((l) => l.status === 'live' && l.repo.id === change.repo.id && (change.repo.private || !l.repo.private))
     .map((lesson) => {
       const about = lesson.path !== null && files.some((f) => f === lesson.path || f.startsWith(`${lesson.path}/`));
       const shared = [...wordsOf(lesson.text)].filter((w) => seen.has(w)).length;

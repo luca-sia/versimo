@@ -1,4 +1,4 @@
-import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, TaughtLesson } from './lessons.js';
+import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, TaughtLesson, Teacher } from './lessons.js';
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
@@ -111,6 +111,9 @@ export interface ArchivedHistoryRef {
 }
 
 /** The repository a project is connected to through the GitHub app. */
+/** A link that has a repository. */
+export type LinkedRepo = GithubLink & { repo: string };
+
 export interface GithubLink {
   installationId: number;
   /** owner/name, or null while the person still has to pick a repository. */
@@ -177,12 +180,7 @@ export interface Store {
   /** Null when the project is not connected, does not exist or belongs to someone else. */
   getGithub(ownerId: string, projectId: string): Promise<GithubLink | null>;
   /** Connects or, with null, disconnects a repository. False when the project is not the owner's. */
-  /**
-   * Saves the link. A repository also gets every lesson typed in before one was linked, in the same step and by
-   * GitHub's id, so none can follow the project to the next one. They count as private. When there are such
-   * lessons and no `repoId` is given, nothing is saved and it answers `untied`.
-   */
-  setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'>;
+  setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean>;
   /** Ids of every project connected to this repository through this installation. */
   projectsForRepo(installationId: number, repo: string): Promise<string[]>;
   /** Disconnects every project from an installation that was removed. Returns how many. */
@@ -219,15 +217,23 @@ export interface Store {
   listLessons(ownerId: string, projectId: string): Promise<Lesson[]>;
   /** The lessons in force, for a review that no person is signed in for. Deletes those past their 90 days. */
   liveLessons(projectId: string): Promise<Lesson[]>;
-  /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. `linked` when a repository was linked while `repo` was read as none. Null when the project is not the owner's. */
-  addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null>;
-  /** Marks a reply as sent to a model. False when it was before, or the project is gone, so nobody pays for one twice. */
-  claimAnswer(projectId: string, sourceId: number): Promise<boolean>;
+  /**
+   * Saves what the owner typed in, in force at once. `link` is the repository that was linked when GitHub said
+   * `repo` about it, and it answers `moved` when the project is linked to another one, or none, by now. Null when
+   * the project is not the owner's.
+   */
+  addLesson(ownerId: string, projectId: string, words: LessonWords, link: LinkedRepo, repo: LessonRepo, by: string | null): Promise<Lesson | 'full' | 'moved' | null>;
+  /**
+   * Marks a reply as sent to a model. False when nobody should pay for it: it was sent before, the owner does not
+   * let this person teach, the repository is no longer linked, or there is no room for another lesson.
+   */
+  claimAnswer(projectId: string, sourceId: number, teacher: Teacher): Promise<boolean>;
   /**
    * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
-   * the comment taught before, `full` when there is no room. Null when the project is gone.
+   * the comment taught before, `full` when there is no room. Null when the project is gone, or the owner stopped this
+   * person from teaching or unlinked the repository since: both are checked in the same step as the save.
    */
-  teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null>;
+  teachLesson(projectId: string, taught: TaughtLesson, teacher: Teacher): Promise<Lesson | 'seen' | 'full' | null>;
   /** Answers a held lesson. Null when there is no such held lesson in the owner's project. */
   answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
   /** Puts new words in force in place of a live lesson, which stays as history. Null when there is no such live lesson. */

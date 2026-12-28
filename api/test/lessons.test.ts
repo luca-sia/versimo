@@ -13,7 +13,7 @@ const lesson = (text: string, over: Partial<Lesson> = {}): Lesson => ({
   status: 'live',
   replaces: null,
   source: null,
-  repo: null,
+  repo: { id: 77, private: true },
   approvedBy: null,
   createdAt: new Date().toISOString(),
   endedAt: null,
@@ -113,15 +113,14 @@ describe('the lessons a review reads', () => {
     );
   });
 
-  it('gives a public repository only lessons known to be from a public one, and none of another repository', () => {
+  it('gives a public repository only lessons from a public one, and none of another repository', () => {
     const lessons = [
       lesson('gateway private', { repo: repo(true) }),
       lesson('gateway public', { repo: repo(false) }),
-      lesson('gateway unknown'),
       lesson('gateway elsewhere', { repo: repo(false, 78) }),
     ];
     assert.deepEqual(pick(lessons, true), ['gateway public']);
-    assert.deepEqual(pick(lessons).sort(), ['gateway private', 'gateway public', 'gateway unknown']);
+    assert.deepEqual(pick(lessons).sort(), ['gateway private', 'gateway public']);
   });
 
   it('takes ten at most', () => {

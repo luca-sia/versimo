@@ -9,6 +9,7 @@ import type {
   AuditDetail,
   AuditEntry,
   GithubLink,
+  LinkedRepo,
   HistoryEntry,
   Identity,
   KeyKind,
@@ -23,7 +24,7 @@ import type {
   User,
 } from './store.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
-import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, repoAfterEdit } from './lessons.js';
+import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -64,7 +65,7 @@ export class MemoryStore implements Store {
   })[] = [];
   private lessons: (Lesson & { projectId: string; sourceId: number | null })[] = [];
   private memory = new Map<string, MemorySettings>();
-  private answersRead = new Set<string>();
+  private answersRead = new Map<string, number>();
   private credits = new Map<string, Map<string, number>>();
   private creditDays = new Map<string, number>();
   private ids = 0;
@@ -168,12 +169,9 @@ export class MemoryStore implements Store {
     return row && row.ownerId === ownerId && row.github ? { ...row.github } : null;
   }
 
-  async setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'> {
+  async setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean> {
     const row = this.projects.get(projectId);
     if (!row || row.ownerId !== ownerId) return false;
-    const loose = link?.repo ? this.lessonsOf(projectId).filter((l) => !l.repo) : [];
-    if (loose.length && repoId === undefined) return 'untied';
-    for (const lesson of loose) lesson.repo = { id: repoId!, private: true };
     row.github = link ? { ...link } : null;
     row.updatedAt = new Date().toISOString();
     return true;
@@ -489,6 +487,7 @@ export class MemoryStore implements Store {
     for (const key of [...this.slotTimes.keys()]) if (key.startsWith(`${projectId}\0`)) this.slotTimes.delete(key);
     this.lessons = this.lessons.filter((l) => l.projectId !== projectId);
     this.memory.delete(projectId);
+    for (const key of [...this.answersRead.keys()]) if (key.startsWith(`${projectId} `)) this.answersRead.delete(key);
     this.erased.add(projectId);
   }
 
@@ -598,13 +597,12 @@ export class MemoryStore implements Store {
     return this.lessons.filter((l) => l.projectId === projectId && (!status || l.status === status));
   }
 
-  private newLesson(projectId: string, words: LessonWords, over: Partial<Lesson> & Pick<Lesson, 'status'>, sourceId: number | null = null): Lesson {
+  private newLesson(projectId: string, words: LessonWords, over: Partial<Lesson> & Pick<Lesson, 'status' | 'repo'>, sourceId: number | null = null): Lesson {
     const lesson = {
       id: this.id(),
       ...pickWords(words),
       replaces: null,
       source: null,
-      repo: null,
       approvedBy: null,
       createdAt: new Date().toISOString(),
       endedAt: null,
@@ -633,22 +631,30 @@ export class MemoryStore implements Store {
     return this.lessonsOf(projectId, 'live').map(bare);
   }
 
-  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null> {
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, link: LinkedRepo, repo: LessonRepo, by: string | null): Promise<Lesson | 'full' | 'moved' | null> {
     if (!this.owns(ownerId, projectId)) return null;
-    if (!repo && this.projects.get(projectId)?.github?.repo) return 'linked';
+    if (!linkedTo(this.projects.get(projectId)?.github, link)) return 'moved';
     if (this.lessonsOf(projectId, 'live').length >= MAX_LIVE_LESSONS) return 'full';
     return this.newLesson(projectId, words, { status: 'live', repo, approvedBy: by });
   }
 
-  async claimAnswer(projectId: string, sourceId: number): Promise<boolean> {
+  private lets(projectId: string, teacher: Teacher): boolean {
+    return linkedTo(this.projects.get(projectId)?.github, teacher) && letsTeach(this.settingsOf(projectId), teacher);
+  }
+
+  async claimAnswer(projectId: string, sourceId: number, teacher: Teacher): Promise<boolean> {
+    if (!this.lets(projectId, teacher)) return false;
+    if (this.settingsOf(projectId).auto.length === 0 && this.lessonsOf(projectId, 'held').length >= MAX_HELD_LESSONS) return false;
+    const cutoff = Date.now() - LESSON_KEEP_DAYS * 86_400_000;
+    for (const [key, at] of this.answersRead) if (at <= cutoff) this.answersRead.delete(key);
     const key = `${projectId} ${sourceId}`;
-    if (!this.projects.has(projectId) || this.answersRead.has(key)) return false;
-    this.answersRead.add(key);
+    if (this.answersRead.has(key)) return false;
+    this.answersRead.set(key, Date.now());
     return true;
   }
 
-  async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
-    if (!this.projects.has(projectId)) return null;
+  async teachLesson(projectId: string, taught: TaughtLesson, teacher: Teacher): Promise<Lesson | 'seen' | 'full' | null> {
+    if (!this.lets(projectId, teacher)) return null;
     if (this.lessonsOf(projectId).some((l) => l.sourceId === taught.source.id)) return 'seen';
     const live = this.lessonsOf(projectId, 'live');
     // It may have been replaced while the model was reading, so this follows it to the one in force now.

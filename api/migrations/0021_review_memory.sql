@@ -25,16 +25,15 @@ create table if not exists review.lessons (
   source_url    text,
   taught_by     text,
   -- GitHub's id of the repository it is about, and whether that was private then. A name can be used again and a
-  -- project can be linked to another repository, but the id stays. Null when no repository was linked.
-  repo_id       bigint,
-  repo_private  boolean,
+  -- project can be linked to another repository, but the id stays.
+  repo_id       bigint not null,
+  repo_private  boolean not null,
   approved_by   text,
   created_at    timestamptz not null default now(),
   -- When it was replaced or refused. The row is deleted 90 days later.
   ended_at      timestamptz,
   check ((status in ('replaced', 'refused')) = (ended_at is not null)),
   -- GitHub sends an event again when it got no answer, so one comment teaches once.
-  check ((repo_id is null) = (repo_private is null)),
   unique (project_id, source_id)
 );
 
