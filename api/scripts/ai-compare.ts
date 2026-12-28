@@ -6,13 +6,13 @@
  * It stops before a round that could take it over MAX_NEURONS. Those come from the same 10,000 free
  * neurons a day as the app's free reviews, so do not run it twice on one day with a full budget.
  *
- *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-checked 3
+ *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-medium 3
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { reviewPrompt, SYSTEM } from '../src/ai.js';
-import { FREE_TIMEOUT_MS, WORKERS_AI_MODEL, type WorkersAiBinding } from '../src/free-ai.js';
+import { FREE_SYSTEM, reviewPrompt, SYSTEM } from '../src/ai.js';
+import { answerText, FREE_TIMEOUT_MS, PATCH_MODEL, REVIEW_MODEL, type WorkersAiBinding } from '../src/free-ai.js';
 import { namesFinding, restBinding, REVIEW_CASES, verdictOf, type ReviewCase } from './ai-check.js';
 
 /** With what users may spend in a day (8,000), this stays inside the 10,000 that are free. */
@@ -181,15 +181,6 @@ Review the diff as a careful second reader. Go through every changed function an
 
 Write in plain British English. Start with one line: "Looks good" or "Needs changes". Then list every finding, most serious first, each with the file and line and a concrete fix. If there is nothing worth raising, say so in one line.`;
 
-/** Asks for proof before a finding is reported. */
-const STRICT = `${INTRO}
-
-Review the diff as a careful second reader. First go through every changed function without writing anything. Check that the code does what its own comment, name and description say, for ordinary input and for edge inputs such as an empty list, zero, the first and last item, and the error path. Look for security problems, data loss, broken backwards compatibility and anything that would make a rollback to last unsafe (for example a migration that last cannot read).
-
-Then test each problem before you report it. Follow one real input through the changed lines to a wrong result. Drop the problem when you cannot, when the code already handles it, when the types or checks do not allow that input, or when the description says the change is intended. Drop style, taste, and code you cannot see. Many changes have nothing wrong, and then "Looks good" is the right answer. A made up problem is worse than none.
-
-Write in plain British English. Start with one line: "Looks good" or "Needs changes". After "Looks good", stop. After "Needs changes", list every problem that is left, most serious first, each with the file and line, the input that goes wrong, what happens, and a concrete fix.`;
-
 /** Second call, given the first answer. It may only take findings away. */
 const CHECK = `${INTRO}
 
@@ -209,20 +200,21 @@ interface Variant {
   extra?: Record<string, unknown>;
 }
 
-const GLM = { model: WORKERS_AI_MODEL, rates: [5_500, 36_400] } as const;
-const quiet = { chat_template_kwargs: { enable_thinking: false } };
+const GLM = { model: PATCH_MODEL.id, rates: PATCH_MODEL.rates };
+const quiet = PATCH_MODEL.extra;
+const NOW = { model: REVIEW_MODEL.id, rates: REVIEW_MODEL.rates, system: FREE_SYSTEM, extra: REVIEW_MODEL.extra };
 
 export const VARIANTS: Readonly<Record<string, Variant>> = {
-  now: { ...GLM, system: SYSTEM, extra: quiet },
-  'now-checked': { ...GLM, system: SYSTEM, check: CHECK, extra: quiet },
+  now: NOW,
+  'now-medium': { ...NOW, extra: { reasoning_effort: 'medium' } },
+  glm: { ...GLM, system: SYSTEM, extra: quiet },
+  'glm-checked': { ...GLM, system: SYSTEM, check: CHECK, extra: quiet },
   'every-function': { ...GLM, system: EVERY_FUNCTION, extra: quiet },
-  strict: { ...GLM, system: STRICT, extra: quiet },
-  'strict-cool': { ...GLM, system: STRICT, extra: { ...quiet, temperature: 0.2 } },
-  'strict-thinking': { ...GLM, system: STRICT, extra: { chat_template_kwargs: { enable_thinking: true } } },
-  gemma: { model: '@cf/google/gemma-4-26b-a4b-it', rates: [9_091, 27_273], system: STRICT },
-  'gpt-oss-20b': { model: '@cf/openai/gpt-oss-20b', rates: [18_182, 27_273], system: STRICT },
-  'gpt-oss-120b-low': { model: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182], system: STRICT, extra: { reasoning_effort: 'low' } },
-  'gpt-oss-120b': { model: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182], system: STRICT },
+  strict: { ...GLM, system: FREE_SYSTEM, extra: quiet },
+  'strict-cool': { ...GLM, system: FREE_SYSTEM, extra: { ...quiet, temperature: 0.2 } },
+  'strict-thinking': { ...GLM, system: FREE_SYSTEM, extra: { chat_template_kwargs: { enable_thinking: true } } },
+  gemma: { model: '@cf/google/gemma-4-26b-a4b-it', rates: [9_091, 27_273], system: FREE_SYSTEM },
+  'gpt-oss-20b': { model: '@cf/openai/gpt-oss-20b', rates: [18_182, 27_273], system: FREE_SYSTEM },
 };
 
 interface Answer {
@@ -231,14 +223,11 @@ interface Answer {
   tokensOut: number;
 }
 
-/** Models on Workers AI answer in the chat, the responses or the older plain shape. */
 export function readAnswer(raw: any): Answer {
-  const parts = Array.isArray(raw?.output) ? raw.output.filter((o: any) => o?.type === 'message').flatMap((o: any) => o.content ?? []) : [];
-  const text = raw?.choices?.[0]?.message?.content ?? raw?.response ?? parts.map((p: any) => p?.text ?? '').join('');
   const tokensIn = raw?.usage?.prompt_tokens ?? raw?.usage?.input_tokens;
   const tokensOut = raw?.usage?.completion_tokens ?? raw?.usage?.output_tokens;
   if (typeof tokensIn !== 'number' || typeof tokensOut !== 'number') throw new Error('The answer carried no token counts.');
-  return { text: typeof text === 'string' ? text.trim() : '', tokensIn, tokensOut };
+  return { text: answerText(raw), tokensIn, tokensOut };
 }
 
 interface Score {
@@ -356,7 +345,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
-  const [names = 'now,now-checked', runs = '3'] = process.argv.slice(2);
+  const [names = 'now,now-medium', runs = '3'] = process.argv.slice(2);
   // A slow answer is still counted, and reported as over the limit. A stuck one ends the call.
   const patient: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(60_000) });
   const work =

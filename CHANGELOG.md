@@ -5,6 +5,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 ## Unreleased
 
 - AI reviews put each point that names a changed line in its own comment on that line, up to 20 on a pull request, or 5 on free credits. The other points stay in the review itself, and so does a point on a line or quoted code that an earlier review commented on. See [api/README.md](api/README.md#ai-review-on-your-own-key)
+- Free AI reviews run on gpt-oss-120b with a prompt that asks for proof, and with little thinking so a change of ordinary size ends in time. On a long change they say that no problems were found and that a person should read it too, never `Looks good`. See [api/README.md](api/README.md#free-ai-credits)
 
 ## 0.6.1
 

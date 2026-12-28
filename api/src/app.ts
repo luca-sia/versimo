@@ -94,7 +94,7 @@ export interface Config {
   /** Where saved issue chat reports are sent on. Without it they stay in the database. */
   issueForward?: IssueForward;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
-  aiCredits?: { model: FreeModel; dailyCap: number; backup?: FreeModel };
+  aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
 
 export interface Deps {
@@ -1342,9 +1342,9 @@ export function createApp(deps: Deps) {
 
   /**
    * The own key of the first connected project that has one, otherwise free credits for the first that
-   * asked for them. Read before answering.
+   * asked for them. Read before answering. Patch drafts can run on a free model of their own.
    */
-  async function reviewKey(projectIds: string[]): Promise<AiLink | null> {
+  async function reviewKey(projectIds: string[], use: 'review' | 'patch' = 'review'): Promise<AiLink | null> {
     let free: AiLink | null = null;
     for (const id of projectIds) {
       const stored = await store.aiForProject(id);
@@ -1353,7 +1353,8 @@ export function createApp(deps: Deps) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
         if (apiKey) return withInstructions({ quality: stored.quality, apiKey }, id);
       } else if (config.aiCredits) {
-        free ??= await withInstructions({ quality: 'fast', free: { ownerId: stored.ownerId, model: config.aiCredits.model } }, id);
+        const model = (use === 'patch' && config.aiCredits.patchModel) || config.aiCredits.model;
+        free ??= await withInstructions({ quality: 'fast', free: { ownerId: stored.ownerId, model } }, id);
       }
     }
     return free;
@@ -1487,7 +1488,7 @@ export function createApp(deps: Deps) {
     if (!config.github) return null;
     const gh = await store.getGithub(uid, projectId);
     if (!gh?.repo) return null;
-    const link = await reviewKey([projectId]);
+    const link = await reviewKey([projectId], 'patch');
     if (!link) return null;
     const entry = await store.lastRollback(projectId, module);
     if (!entry?.from || !entry.to) return null;

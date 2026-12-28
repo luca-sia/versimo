@@ -92,6 +92,15 @@ function settle(point: string, named: number, lines: Map<number, string>): numbe
   return lines.has(named) ? named : null;
 }
 
+/**
+ * Where the text after the last list item starts, or -1. As in Markdown, a paragraph at the edge after a blank row is
+ * not part of the item. When an earlier item has one too, the model explains its points that way, so it all stays.
+ */
+function closing(blocks: readonly { point: boolean; rows: string[]; prose?: number }[]): number {
+  const points = blocks.filter((b) => b.point);
+  return points.slice(0, -1).some((b) => b.prose) ? -1 : (points.at(-1)?.prose ?? -1);
+}
+
 /** The text of a list item without its marker, with what hung under it moved to the left. */
 function unlist(rows: string[]): string {
   const marker = /^\s*(?:[-*+•]|\d+[.)])\s+/.exec(rows[0]!)?.[0].length ?? 0;
@@ -133,7 +142,7 @@ export function splitReview(
   if (!place) return whole;
 
   // Blocks of the review: a point, or the text around the points.
-  const blocks: { point: boolean; rows: string[] }[] = [];
+  const blocks: { point: boolean; rows: string[]; item?: boolean; prose?: number }[] = [];
   let fence = '';
   let indent: number | undefined;
   for (const row of text.split(/\r?\n/)) {
@@ -152,9 +161,17 @@ export function splitReview(
     const led = !item && depth === 0 && opens !== null && /^[\s*_`"'[(]*$/.test(row.slice(0, opens.index));
     if (item || led) {
       indent = depth;
-      blocks.push({ point: true, rows: [row] });
+      blocks.push({ point: true, rows: [row], item });
     } else if (!last || /^#{1,6}\s/.test(row)) blocks.push({ point: false, rows: [row] });
-    else last.rows.push(row);
+    else {
+      if (last.item && depth === 0 && row && !last.rows.at(-1)!.trim()) last.prose ??= last.rows.length;
+      last.rows.push(row);
+    }
+  }
+  const end = closing(blocks);
+  if (end > 0) {
+    const at = blocks.map((b) => b.point).lastIndexOf(true);
+    blocks.splice(at + 1, 0, { point: false, rows: blocks[at]!.rows.splice(end) });
   }
 
   const comments: LineComment[] = [];
@@ -165,7 +182,7 @@ export function splitReview(
     const path = found && fileNamed(found[1]!, files);
     const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
     const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
-    if (comment && comments.length < room && !commentedOn(comment, files, earlier)) comments.push(comment);
+    if (comment && comments.length < room && !comments.some((c) => c.path === comment.path && c.line === comment.line) && !commentedOn(comment, files, earlier)) comments.push(comment);
     else kept.push(rows.join('\n').trimEnd());
   }
   if (comments.length === 0) return whole;
