@@ -3,15 +3,18 @@ import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
 import {
+  FREE_ALL_CLEAR_MAX_BYTES,
   FREE_MAX_GUIDE_BYTES,
   FREE_MAX_INPUT_BYTES,
   FREE_SYSTEM,
   MAX_DIFF_CHARS,
   MAX_GUIDE_BYTES,
   nextPatch,
+  NO_ALL_CLEAR,
   patchFits,
   reviewComment,
   reviewFits,
+  reviewPullRequest,
   reviewUnits,
   startOf,
   SYSTEM,
@@ -526,7 +529,7 @@ describe('the repository guide in a review', () => {
     for (const [left, read] of [[3_000, true], [100, false], [0, false]] as const) {
       const { system, prompt, comment } = await reviewed(guide, { free: true, diff: 'x'.repeat(FREE_MAX_INPUT_BYTES - taken - left) });
       assert.ok(Buffer.byteLength(system + prompt) <= FREE_MAX_INPUT_BYTES);
-      assert.match(comment, /^Looks good/);
+      assert.ok(comment.startsWith(NO_ALL_CLEAR));
       assert.equal(/the start of AGENTS\.md/.test(comment), read);
     }
   });
@@ -840,6 +843,7 @@ describe('free AI credits', () => {
     assert.deepEqual((await optIn.json()).ai, { quality: 'fast', keyHint: null, ownKey: false });
     assert.deepEqual(await review(), { review: 'queued' });
     assert.equal(ai.calls[0]!.model, '@cf/openai/gpt-oss-120b');
+    assert.equal(ai.calls[0]!.input.reasoning_effort, 'low');
     assert.equal(ai.calls[0]!.input.max_completion_tokens, 3000);
     assert.equal(ai.calls[0]!.input.messages[0].content, FREE_SYSTEM);
     assert.equal(fake.messages.length, 0);
@@ -892,6 +896,21 @@ describe('free AI credits', () => {
     assert.ok(reviewFits(link, big));
     assert.ok(reviewUnits(model, big) <= 8000);
     assert.ok(reviewUnits(model, big) <= FREE_NEURONS_PER_DAY);
+  });
+
+  it('never gives a long change the all clear on a free credit', async () => {
+    const ask = async (reply: string, size: number) => {
+      const model = workersAi({ run: async () => ({ choices: [{ message: { content: reply } }] }) });
+      const input = { repo: 'acme/shop', title: 'Change', body: '', diff: 'a'.repeat(size) };
+      const result = await reviewPullRequest({ quality: 'fast', free: { ownerId: 'someone', model } }, input, fetch);
+      return result.kind === 'review' ? result.text : result.kind;
+    };
+    const long = FREE_ALL_CLEAR_MAX_BYTES + 1;
+    assert.equal(await ask('Looks good', long - 1), 'Looks good');
+    for (const reply of ['Looks good', '**Looks good**', '## Looks good.']) assert.equal(await ask(reply, long), NO_ALL_CLEAR);
+    assert.equal(await ask('Looks good\n\nNothing to raise.', long), `${NO_ALL_CLEAR}\n\nNothing to raise.`);
+    const finding = 'Needs changes\n- src/a.ts:1 the rest looks good';
+    assert.equal(await ask(finding, long), finding);
   });
 
   it('runs free credits at fast quality only', async () => {
@@ -1025,6 +1044,7 @@ describe('free AI credits', () => {
     assert.equal(free.calls.length, 0);
     assert.equal(patch.calls[0]!.model, '@cf/zai-org/glm-4.7-flash');
     assert.equal(patch.calls[0]!.input.max_completion_tokens, 8000);
+    assert.equal(patch.calls[0]!.input.reasoning_effort, undefined);
     assert.deepEqual(patch.calls[0]!.input.chat_template_kwargs, { enable_thinking: false });
     assert.equal(fake.git.filter((g) => g.path.endsWith('/pulls')).length, 1);
     await review();

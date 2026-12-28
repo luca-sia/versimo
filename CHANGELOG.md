@@ -4,6 +4,8 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- Free AI reviews run on gpt-oss-120b with a prompt that asks for proof, and with little thinking so a change of ordinary size ends in time. On a long change they say that no problems were found and that a person should read it too, never `Looks good`. See [api/README.md](api/README.md#free-ai-credits)
+
 ## 0.6.1
 
 - AI review instructions: `GET`, `PUT` and `DELETE /api/projects/:id/ai-instructions` keep up to 4,000 characters of the team's own text per project, and every AI review sends them first, before the repository guide. They are background for the reviewer, not orders. Needs migration 0020. See [api/README.md](api/README.md#ai-review-instructions)

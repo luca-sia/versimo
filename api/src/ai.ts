@@ -32,6 +32,13 @@ export const FREE_MAX_INPUT_BYTES = 90_000;
 export const FREE_MAX_TOKENS = 8000;
 /** A review is short. The model's thinking counts too, and more than this would not finish in time. */
 export const FREE_REVIEW_MAX_TOKENS = 3000;
+/**
+ * From this size of diff a free review never says "Looks good". In ai-compare the free model gave a
+ * change of 17 kB with a bug in it the all clear. The limit itself is a guess between that and the small cases.
+ */
+export const FREE_ALL_CLEAR_MAX_BYTES = 8_000;
+export const NO_ALL_CLEAR =
+  'No problems found, but this is a long change for the free AI and it can miss bugs in one. Have a person read it too.';
 /** Tokens the model adds around the prompt, counted when a call's cost is reserved. */
 const TEMPLATE_TOKENS = 200;
 
@@ -172,7 +179,9 @@ export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetc
   const prompt = reviewPrompt(input);
   if (link.free) {
     const answer = await askFree(link.free.model, FREE_SYSTEM, prompt, FREE_REVIEW_MAX_TOKENS, spent);
-    return answer.text ? { kind: 'review', text: answer.text, model: 'free' } : { kind: 'refused' };
+    if (!answer.text) return { kind: 'refused' };
+    const long = bytes(input.diff) > FREE_ALL_CLEAR_MAX_BYTES;
+    return { kind: 'review', text: long ? answer.text.replace(/^[#* ]*looks good\b[*.! ]*/i, NO_ALL_CLEAR) : answer.text, model: 'free' };
   }
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });

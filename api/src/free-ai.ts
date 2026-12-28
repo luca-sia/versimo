@@ -47,8 +47,15 @@ export interface WorkersModel {
   extra?: Record<string, unknown>;
 }
 
-/** Reviews. Found more bugs than GLM with fewer false alarms in ai-compare, at a much higher cost in neurons. */
-export const REVIEW_MODEL: WorkersModel = { id: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182] };
+/**
+ * Reviews. Found more bugs than GLM with fewer false alarms in ai-compare, at a much higher cost in neurons.
+ * With its usual thinking it spent the whole answer on a change of ordinary size, and took 59 seconds.
+ */
+export const REVIEW_MODEL: WorkersModel = {
+  id: '@cf/openai/gpt-oss-120b',
+  rates: [31_818, 68_182],
+  extra: { reasoning_effort: 'low' },
+};
 /** Patch drafts, which can be too long for the slower model to finish in time. */
 export const PATCH_MODEL: WorkersModel = {
   id: '@cf/zai-org/glm-4.7-flash',
