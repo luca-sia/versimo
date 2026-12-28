@@ -33,12 +33,15 @@ export const FREE_MAX_TOKENS = 8000;
 /** A review is short. The model's thinking counts too, and more than this would not finish in time. */
 export const FREE_REVIEW_MAX_TOKENS = 3000;
 /**
- * From this size of diff a free review never says "Looks good". In ai-compare the free model gave a
- * change of 17 kB with a bug in it the all clear. The limit itself is a guess between that and the small cases.
+ * Over this size of diff a free review gives no verdict and puts nothing on a line. On long changes the free
+ * model passed a bug in ai-compare, and in its first real review it raised three points that were all wrong.
+ * The limit itself is a guess between those and the small cases it does well on.
  */
-export const FREE_ALL_CLEAR_MAX_BYTES = 8_000;
-export const NO_ALL_CLEAR =
-  'No problems found, but this is a long change for the free AI and it can miss bugs in one. Have a person read it too.';
+export const FREE_VERDICT_MAX_BYTES = 8_000;
+export const POINTS_TO_CHECK =
+  '**Points to check.** This is a long change for the free AI. It can be wrong and it can miss bugs, so check each point and have a person read the change too.';
+export const NO_POINTS =
+  'No points to check, but this is a long change for the free AI and it can miss bugs in one. Have a person read it too.';
 /** Tokens the model adds around the prompt, counted when a call's cost is reserved. */
 const TEMPLATE_TOKENS = 200;
 
@@ -81,7 +84,8 @@ export const AGENT_GUIDE_PATHS = ['AGENTS.md', 'AGENT.md', 'CLAUDE.md'] as const
 export const MAX_GUIDE_BYTES = 32_000;
 export const FREE_MAX_GUIDE_BYTES = 8_000;
 
-export type ReviewResult = { kind: 'review'; text: string; model: string } | { kind: 'too-big' } | { kind: 'refused' };
+/** `whole` keeps every point in one comment. */
+export type ReviewResult = { kind: 'review'; text: string; model: string; whole?: boolean } | { kind: 'too-big' } | { kind: 'refused' };
 
 export const SYSTEM = `You review pull requests for a team that ships with Versimo: every module has a last, current and next version, next goes to a share of users behind a flag, and a failing current rolls back to last on its own. Fixes ship as semver patches.
 
@@ -174,14 +178,21 @@ export function withGuide(link: AiLink, input: ReviewInput, files: Guide): Revie
 /** What to reserve from the daily cap before a free review. */
 export const reviewUnits = (model: FreeModel, input: ReviewInput): number => mostUnits(model, FREE_SYSTEM + reviewPrompt(input), FREE_REVIEW_MAX_TOKENS);
 
+/** The points of a review without its "Looks good" or "Needs changes", however the model dressed it. */
+function withoutVerdict(text: string): string {
+  const verdict = /^[\s`*_"'#>–—-]*(looks good|needs changes)(?![a-z])[`*_"'.:,! ]*/i.exec(text);
+  const rest = text.slice(verdict?.[0].length ?? 0).trim();
+  return [rest && verdict?.[1]!.toLowerCase() !== 'looks good' ? POINTS_TO_CHECK : NO_POINTS, rest].filter(Boolean).join('\n\n');
+}
+
 export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch, spent?: Spent): Promise<ReviewResult> {
   if (!reviewFits(link, input)) return { kind: 'too-big' };
   const prompt = reviewPrompt(input);
   if (link.free) {
     const answer = await askFree(link.free.model, FREE_SYSTEM, prompt, FREE_REVIEW_MAX_TOKENS, spent);
     if (!answer.text) return { kind: 'refused' };
-    const long = bytes(input.diff) > FREE_ALL_CLEAR_MAX_BYTES;
-    return { kind: 'review', text: long ? answer.text.replace(/^[\s`*_"'#>–—-]*looks good(?![a-z])[`*_"'.! ]*/i, NO_ALL_CLEAR) : answer.text, model: 'free' };
+    if (bytes(input.diff) <= FREE_VERDICT_MAX_BYTES) return { kind: 'review', text: answer.text, model: 'free' };
+    return { kind: 'review', text: withoutVerdict(answer.text), model: 'free', whole: true };
   }
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
