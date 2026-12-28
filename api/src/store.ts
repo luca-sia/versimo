@@ -177,7 +177,12 @@ export interface Store {
   /** Null when the project is not connected, does not exist or belongs to someone else. */
   getGithub(ownerId: string, projectId: string): Promise<GithubLink | null>;
   /** Connects or, with null, disconnects a repository. False when the project is not the owner's. */
-  setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean>;
+  /**
+   * Saves the link. A repository also gets every lesson typed in before one was linked, in the same step and by
+   * GitHub's id, so none can follow the project to the next one. They count as private. When there are such
+   * lessons and no `repoId` is given, nothing is saved and it answers `untied`.
+   */
+  setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'>;
   /** Ids of every project connected to this repository through this installation. */
   projectsForRepo(installationId: number, repo: string): Promise<string[]>;
   /** Disconnects every project from an installation that was removed. Returns how many. */
@@ -214,13 +219,8 @@ export interface Store {
   listLessons(ownerId: string, projectId: string): Promise<Lesson[]>;
   /** The lessons in force, for a review that no person is signed in for. Deletes those past their 90 days. */
   liveLessons(projectId: string): Promise<Lesson[]>;
-  /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. Null when the project is not the owner's. */
-  addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
-  /**
-   * Ties every lesson of no repository to this one, by GitHub's id, so it cannot follow the project to the next
-   * one. It was typed in without a repository to show it to, so it counts as private.
-   */
-  tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void>;
+  /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. `linked` when a repository was linked while `repo` was read as none. Null when the project is not the owner's. */
+  addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null>;
   /**
    * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
    * the comment taught before, `full` when there is no room. Null when the project is gone.

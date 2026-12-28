@@ -80,16 +80,26 @@ function quotes(point: string): string[] {
 /**
  * The line a point is about. Models often miscount lines, so the code a point quotes decides when the line
  * it names holds none of it: the first quote found in the file wins, at the place nearest to the named line.
- * A bare name is not enough, because it also matches where the function starts.
+ * A bare name is not enough, because it also matches where the function starts, and neither is the file's own name.
  */
-function settle(point: string, named: number, lines: Map<number, string>): number | null {
-  const quoted = quotes(point);
+function settle(point: string, path: string, named: number, lines: Map<number, string>): number | null {
+  const file = path.toLowerCase();
+  const quoted = quotes(point).filter((code) => code.toLowerCase().replace(/:L?\d+(?:-L?\d+)?$/i, '') !== file);
   if (quoted.some((code) => lines.get(named)?.includes(code))) return named;
   for (const code of quoted) {
     const holding = [...lines].filter(([, text]) => text.includes(code)).map(([line]) => line);
     if (holding.length) return holding.reduce((best, line) => (Math.abs(line - named) < Math.abs(best - named) ? line : best));
   }
   return lines.has(named) ? named : null;
+}
+
+/**
+ * Where the text after the last list item starts, or -1. As in Markdown, a paragraph at the edge after a blank row is
+ * not part of the item. When an earlier item has one too, the model explains its points that way, so it all stays.
+ */
+function closing(blocks: readonly { point: boolean; rows: string[]; prose?: number }[]): number {
+  const points = blocks.filter((b) => b.point);
+  return points.slice(0, -1).some((b) => b.prose) ? -1 : (points.at(-1)?.prose ?? -1);
 }
 
 /** The text of a list item without its marker, with what hung under it moved to the left. */
@@ -133,7 +143,7 @@ export function splitReview(
   if (!place) return whole;
 
   // Blocks of the review: a point, or the text around the points.
-  const blocks: { point: boolean; rows: string[] }[] = [];
+  const blocks: { point: boolean; rows: string[]; item?: boolean; prose?: number }[] = [];
   let fence = '';
   let indent: number | undefined;
   for (const row of text.split(/\r?\n/)) {
@@ -152,9 +162,17 @@ export function splitReview(
     const led = !item && depth === 0 && opens !== null && /^[\s*_`"'[(]*$/.test(row.slice(0, opens.index));
     if (item || led) {
       indent = depth;
-      blocks.push({ point: true, rows: [row] });
+      blocks.push({ point: true, rows: [row], item });
     } else if (!last || /^#{1,6}\s/.test(row)) blocks.push({ point: false, rows: [row] });
-    else last.rows.push(row);
+    else {
+      if (last.item && depth === 0 && row && !last.rows.at(-1)!.trim()) last.prose ??= last.rows.length;
+      last.rows.push(row);
+    }
+  }
+  const end = closing(blocks);
+  if (end > 0) {
+    const at = blocks.map((b) => b.point).lastIndexOf(true);
+    blocks.splice(at + 1, 0, { point: false, rows: blocks[at]!.rows.splice(end) });
   }
 
   const comments: LineComment[] = [];
@@ -163,9 +181,9 @@ export function splitReview(
   for (const { point, rows } of blocks) {
     const found = point ? place.exec(rows.join('\n')) : null;
     const path = found && fileNamed(found[1]!, files);
-    const line = path ? settle(rows.join('\n'), Number(found[2]), files.get(path)!) : null;
+    const line = path ? settle(rows.join('\n'), path, Number(found[2]), files.get(path)!) : null;
     const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
-    if (comment && comments.length < room && !commentedOn(comment, files, earlier)) comments.push(comment);
+    if (comment && comments.length < room && !comments.some((c) => c.path === comment.path && c.line === comment.line) && !commentedOn(comment, files, earlier)) comments.push(comment);
     else kept.push(rows.join('\n').trimEnd());
   }
   if (comments.length === 0) return whole;

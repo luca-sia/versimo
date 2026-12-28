@@ -198,13 +198,23 @@ export class PgStore implements Store {
     return row ? { installationId: Number(row.github_installation_id), repo: row.github_repo } : null;
   }
 
-  async setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean> {
-    const rows = await this.sql`
-      update projects set github_installation_id = ${link?.installationId ?? null},
-        github_repo = ${link?.repo ?? null}, updated_at = now()
-      where id = ${projectId} and owner_id = ${ownerId}
-      returning id`;
-    return rows.length > 0;
+  async setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'> {
+    const saved = await this.inMemory(projectId, ownerId, async (tx) => {
+      if (link?.repo) {
+        if (repoId === undefined) {
+          const [loose] = await tx`select 1 from review.lessons where project_id = ${projectId} and repo_id is null limit 1`;
+          if (loose) return 'untied' as const;
+        } else {
+          await tx`update review.lessons set repo_id = ${repoId}, repo_private = true where project_id = ${projectId} and repo_id is null`;
+        }
+      }
+      await tx`
+        update projects set github_installation_id = ${link?.installationId ?? null},
+          github_repo = ${link?.repo ?? null}, updated_at = now()
+        where id = ${projectId}`;
+      return true;
+    });
+    return saved ?? false;
   }
 
   async getPosthog(ownerId: string, projectId: string): Promise<PosthogStored | null> {
@@ -372,19 +382,18 @@ export class PgStore implements Store {
     }) as Promise<T | null>;
   }
 
-  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null> {
     return this.inMemory(projectId, ownerId, async (tx) => {
+      if (!repo) {
+        const [linked] = await tx`select 1 from projects where id = ${projectId} and github_repo is not null`;
+        if (linked) return 'linked' as const;
+      }
       if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
       const [row] = await tx`
         insert into review.lessons (project_id, kind, body, path, status, repo_id, repo_private, approved_by)
         values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo?.id ?? null}, ${repo?.private ?? null}, ${by}) returning *`;
       return toLesson(row!);
     });
-  }
-
-  async tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void> {
-    await this.inMemory(projectId, ownerId, (tx) => tx`
-      update review.lessons set repo_id = ${repoId}, repo_private = true where project_id = ${projectId} and repo_id is null`);
   }
 
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
@@ -405,7 +414,8 @@ export class PgStore implements Store {
         : [];
       const room = (await countLessons(tx, projectId, 'live')) - (old ? 1 : 0) < MAX_LIVE_LESSONS;
       const [on] = await tx`select 1 from review.settings where project_id = ${projectId} and auto_kinds ? ${taught.kind}`;
-      const auto = room && on !== undefined;
+      // The model never read words that came later, so those are replaced only on the owner's yes.
+      const auto = room && on !== undefined && (old?.id ?? null) === taught.replaces;
       if (!auto && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return 'full' as const;
       const [row] = await tx`
         insert into review.lessons

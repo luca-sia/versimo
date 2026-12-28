@@ -94,6 +94,22 @@ describe('points on their lines', () => {
     assert.equal(body, 'Needs changes\n\n1 point is on the line it is about.\n\nTwo things.\n## Summary\nFix it.');
   });
 
+  it('keeps a closing paragraph in the review, and an explanation with its point', () => {
+    const closed = splitReview('Needs changes\n- src/files.ts:6 not awaited\n  - fix: await it\n\nFix it.\nThen test it.', diff);
+    assert.equal(closed.comments[0]!.body, 'src/files.ts:6 not awaited\n- fix: await it');
+    assert.equal(closed.body, 'Needs changes\n\n1 point is on the line it is about.\n\nFix it.\nThen test it.');
+    // Text at the edge under every point is how this review explains them.
+    const { body, comments } = splitReview('Needs changes\n1. src/files.ts:6 a\n\nNot awaited.\n\n2. src/files.ts:7 b\n\nRuns early.', diff);
+    assert.deepEqual(comments.map((c) => c.body), ['src/files.ts:6 a\n\nNot awaited.', 'src/files.ts:7 b\n\nRuns early.']);
+    assert.equal(body, 'Needs changes\n\n2 points are on the lines they are about.');
+  });
+
+  it('puts one comment on a line and keeps a second point about it in the review', () => {
+    const { body, comments } = splitReview('Needs changes\n- src/files.ts:6 not awaited\n- src/files.ts:6 no return\n- src/reports.ts:6 wrong', diff);
+    assert.deepEqual(comments.map((c) => [c.path, c.line]), [['src/files.ts', 6], ['src/reports.ts', 6]]);
+    assert.match(body, /- src\/files\.ts:6 no return$/);
+  });
+
   it('finds a file whatever the case of its name, but never the wrong one of two', () => {
     const at = (name: string, change: string) => splitReview(`Needs changes\n- ${name}:1 is wrong`, change).comments.map((c) => c.path);
     const both = `${added('src/foo.ts', ['a'])}\n${added('src/Foo.ts', ['b'])}`;
@@ -114,10 +130,11 @@ describe('points on their lines', () => {
   });
 
   it(`puts at most ${MAX_LINE_COMMENTS} points on lines and keeps the rest in the review`, () => {
-    const many = Array.from({ length: MAX_LINE_COMMENTS + 2 }, (_, i) => `- src/reports.ts:${(i % 20) + 1} point ${i + 1}.`);
-    const { body, comments } = splitReview(['Needs changes', ...many].join('\n'), diff);
+    const many = Array.from({ length: MAX_LINE_COMMENTS + 2 }, (_, i) => `- src/reports.ts:${i + 1} point ${i + 1}.`);
+    const long = added('src/reports.ts', many);
+    const { body, comments } = splitReview(['Needs changes', ...many].join('\n'), long);
     assert.equal(comments.length, MAX_LINE_COMMENTS);
-    assert.match(body, /point 21\.\n- src\/reports\.ts:2 point 22\.$/);
+    assert.match(body, /point 21\.\n- src\/reports\.ts:22 point 22\.$/);
   });
 });
 
@@ -130,6 +147,13 @@ describe('points on code an earlier review commented on', () => {
       const { body, comments } = split('- src/files.ts:6 is not awaited\n- src/files.ts:5 is wrong', [before({ line })]);
       assert.deepEqual(comments.map((c) => c.line), [5]);
       assert.equal(body, 'Needs changes\n\n1 point is on the line it is about.\n\n- src/files.ts:6 is not awaited');
+    }
+  });
+
+  it('does not take the name of the file for quoted code', () => {
+    const readme = added('README.md', ['# Shop', 'See README.md for setup.', '', '[Install](./instal.md)']);
+    for (const name of ['`README.md` (line 4)', '`README.md:4`']) {
+      assert.deepEqual(splitReview(`Needs changes\n- ${name}: the install link is broken.`, readme).comments.map((c) => c.line), [4]);
     }
   });
 

@@ -129,7 +129,10 @@ function memoryContract(make: () => Promise<Store>) {
       }
       const waiting = is(await store.teachLesson(p.id, taught('Waiting', { replaces: late.id })));
       await store.setMemorySettings(a.id, p.id, { teach: 'push', teachers: [], auto: ['fact'] });
-      await store.teachLesson(p.id, taught('Auto', { replaces: first.id }));
+      // The words in force are not the ones the model read, so it asks even on auto.
+      assert.equal(is(await store.teachLesson(p.id, taught('Stale', { replaces: first.id }))).status, 'held');
+      assert.deepEqual(await live(store, p.id), ['Late']);
+      await store.teachLesson(p.id, taught('Auto', { replaces: late.id }));
       assert.deepEqual(await live(store, p.id), ['Auto']);
       await store.answerLesson(a.id, p.id, waiting.id, { answer: 'yes' }, null, null);
       assert.deepEqual(await live(store, p.id), ['Waiting']);
@@ -173,11 +176,15 @@ function memoryContract(make: () => Promise<Store>) {
       assert.deepEqual(amended.repo, { id: 77, private: true });
       const unlinked = is(await store.addLesson(a.id, p.id, words('No repository'), null, null));
       assert.equal(unlinked.repo, null);
-      await store.tieLessons(b.id, p.id, 88);
+      const link = { installationId: 42, repo: 'acme/shop' };
+      assert.equal(await store.setGithub(b.id, p.id, link, 88), false);
       const repoOf = async (id: string) => (await store.listLessons(a.id, p.id)).find((l) => l.id === id)?.repo;
       assert.equal(await repoOf(unlinked.id), null, 'only the owner ties lessons');
-      await store.tieLessons(a.id, p.id, 88);
-      await store.tieLessons(a.id, p.id, 99);
+      assert.equal(await store.setGithub(a.id, p.id, link), 'untied');
+      assert.equal(await store.getGithub(a.id, p.id), null, 'no link without its lessons');
+      assert.equal(await store.setGithub(a.id, p.id, link, 88), true);
+      assert.equal(await store.addLesson(a.id, p.id, words('Late'), null, null), 'linked');
+      assert.equal(await store.setGithub(a.id, p.id, { installationId: 42, repo: 'acme/blog' }, 99), true);
       assert.deepEqual(await repoOf(unlinked.id), { id: 88, private: true });
       assert.deepEqual(await repoOf(amended.id), { id: 77, private: true });
     });

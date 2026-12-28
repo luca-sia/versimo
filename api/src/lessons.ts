@@ -231,7 +231,9 @@ export const ownWords = (reply: string): string =>
     reply
       .slice(0, REPLY_CHARS)
       .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-      .replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gm, '')
+      // A block ends at a fence at least as long as the one that opened it, with nothing after it.
+      .replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*$|(?![\s\S]))/gm, '')
+      .replace(/^[ \t]*<pre\b[\s\S]*?(?:<\/pre>|(?![\s\S]))/gim, '')
       .replace(/^[ \t]*>.*$/gm, ''),
   ).trim();
 

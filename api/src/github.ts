@@ -21,6 +21,8 @@ export interface GithubConfig {
 
 /** A guide file is optional, so a slow answer is not waited for. */
 const GUIDE_TIMEOUT_MS = 4_000;
+/** Pages of 100 read from one list. */
+const MAX_PAGES = 50;
 
 /** The start of an answer as text, without downloading the rest. */
 async function readStart(res: Response, maxBytes: number): Promise<{ text: string; cut: boolean }> {
@@ -84,9 +86,10 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
 
   const isOwn = (user?: { login?: string; type?: string } | null) => user?.type === 'Bot' && user.login === `${config.slug}[bot]`;
 
+  /** Up to 5,000 entries. What is past them is left out. */
   async function pages<T>(token: string, path: string, pick: (body: any) => T[]): Promise<T[]> {
     const out: T[] = [];
-    for (let page = 1; page <= 50; page++) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
       const sep = path.includes('?') ? '&' : '?';
       const res = await doFetch(`${api}${path}${sep}per_page=100&page=${page}`, { headers: headers(token) });
       if (!res.ok) throw new GithubStatusError(res.status, `GitHub ${path}: ${res.status}`);
@@ -296,6 +299,8 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
             body?: string;
           }[],
       );
+      // With some of them left out, a point could be made again.
+      if (all.length >= MAX_PAGES * 100) throw new Error(`Too many comments on ${repo}#${number}`);
       return all
         .filter((c) => isOwn(c.user) && !c.in_reply_to_id)
         // The hunk ends with the line the comment is on, after its "+" or space.

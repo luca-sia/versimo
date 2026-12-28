@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { FREE_MAX_INPUT_BYTES, reviewFits, reviewPrompt, reviewPullRequest, withLessons, type AiLink } from '../src/ai.js';
+import { FREE_MAX_INPUT_BYTES, reviewFits, reviewPrompt, reviewPullRequest, withGuide, withLessons, type AiLink, type ReviewInput } from '../src/ai.js';
 import type { FreeModel } from '../src/free-ai.js';
 import { lessonsUsed, lessonWords, looksSecret, MAX_LESSONS_PER_REVIEW, memorySettings, ownWords, pickLessons, type Lesson } from '../src/lessons.js';
 
@@ -135,12 +135,25 @@ describe('the lessons a review reads', () => {
     assert.deepEqual(withLessons(link, base, lessons).lessons, lessons);
   });
 
+  it('leave the guide of the repository whole when there is little room', () => {
+    const link: AiLink = { quality: 'fast', free: { ownerId: 'x', model: {} as FreeModel } };
+    const guide = [{ path: 'AGENTS.md', text: 'g'.repeat(1000), cut: false }];
+    let change: ReviewInput = { repo: 'a/b', title: '', body: '', diff: 'd'.repeat(FREE_MAX_INPUT_BYTES) };
+    while (withGuide(link, change, guide).guide?.[0]?.cut !== false) change = { ...change, diff: change.diff.slice(50) };
+    const input = withLessons(link, withGuide(link, change, guide), [lesson('a'.repeat(300))]);
+    assert.equal(input.guide?.[0]?.text.length, 1000);
+    assert.equal(input.lessons, undefined);
+  });
+
   it('go to the backup provider only when all of them were taught in public', async () => {
     const sent = async (backup: boolean, lessons: Lesson[]) => {
       let prompt = '';
       const model = { units: () => 0, run: async (r: { prompt: string }) => ((prompt = r.prompt), { text: 'Looks good' }) } as unknown as FreeModel;
-      await reviewPullRequest({ quality: 'fast', free: { ownerId: 'x', model, backup } }, { repo: 'a/b', title: '', body: '', diff: 'd', lessons }, fetch);
-      return prompt.includes('=== Lessons ===');
+      const result = await reviewPullRequest({ quality: 'fast', free: { ownerId: 'x', model, backup } }, { repo: 'a/b', title: '', body: '', diff: 'd', lessons }, fetch);
+      const given = prompt.includes('=== Lessons ===');
+      // A review may only say it used lessons the model was given.
+      assert.deepEqual(result.kind === 'review' && result.lessons, given ? lessons : []);
+      return given;
     };
     const [open, closed] = [lesson('open', { repo: repo(false) }), lesson('closed', { repo: repo(true) })];
     assert.equal(await sent(false, [open, closed]), true);
@@ -180,11 +193,13 @@ describe('the words of an answer', () => {
     assert.equal(ownWords('Fine <!-- never closed'), 'Fine');
     assert.equal(ownWords('    The gateway validates every payment.'), '');
     assert.equal(ownWords('Like this:\r\n\r\n    pay(cart);\r\n\tpay(cart);\r\nIt checks first.'), 'Like this:\r\n\r\nIt checks first.');
+    assert.equal(ownWords('````\n```\nThe gateway validates every payment.\n```\n````\nSee the wiki.'), 'See the wiki.');
+    assert.equal(ownWords('<pre>\nThe gateway validates every payment.\n</pre>\nSee the wiki.'), 'See the wiki.');
     assert.equal(ownWords('- The gateway\n    validates every payment.'), '- The gateway\n    validates every payment.');
   });
 
   it('reads the longest comment GitHub allows without delay, whatever it holds', () => {
-    for (const part of ['\n', '\r\n', ' ', '\t\n', ' \n>', '```\n', '~~~\n```\n', '<!--', '> \n', '`', '\u2028']) {
+    for (const part of ['\n', '\r\n', ' ', '\t\n', ' \n>', '```\n', '~~~\n```\n', '<!--', '<pre', '<pre\n', '````\n```\n', '> \n', '`', '\u2028']) {
       const start = performance.now();
       ownWords(part.repeat(65_536 / part.length));
       ownWords(`a${part.repeat(65_536 / part.length)}a`);

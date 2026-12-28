@@ -55,7 +55,7 @@ describe('old lessons', () => {
   it('are cleared by the first request of a day only, after the answer, and never break it', async () => {
     for (const fails of [false, true]) {
       let cleared = 0;
-      const sql = Object.assign(async () => [], {
+      const sql = Object.assign(async () => [{ ok: 1 }], {
         begin: async () => {
           cleared++;
           if (fails) throw new Error('database');
@@ -69,8 +69,8 @@ describe('old lessons', () => {
       const errors = mock.method(console, 'error', () => {});
       const logs = mock.method(console, 'log', () => {});
       try {
-        await get();
-        await get();
+        // Read before the clean-up has ended, so it cannot have changed the answer.
+        assert.deepEqual([(await get()).status, (await get()).status], [200, 200]);
         await Promise.all(pending);
       } finally {
         errors.mock.restore();

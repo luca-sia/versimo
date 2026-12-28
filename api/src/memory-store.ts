@@ -167,9 +167,12 @@ export class MemoryStore implements Store {
     return row && row.ownerId === ownerId && row.github ? { ...row.github } : null;
   }
 
-  async setGithub(ownerId: string, projectId: string, link: GithubLink | null): Promise<boolean> {
+  async setGithub(ownerId: string, projectId: string, link: GithubLink | null, repoId?: number): Promise<boolean | 'untied'> {
     const row = this.projects.get(projectId);
     if (!row || row.ownerId !== ownerId) return false;
+    const loose = link?.repo ? this.lessonsOf(projectId).filter((l) => !l.repo) : [];
+    if (loose.length && repoId === undefined) return 'untied';
+    for (const lesson of loose) lesson.repo = { id: repoId!, private: true };
     row.github = link ? { ...link } : null;
     row.updatedAt = new Date().toISOString();
     return true;
@@ -629,15 +632,11 @@ export class MemoryStore implements Store {
     return this.lessonsOf(projectId, 'live').map(bare);
   }
 
-  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null> {
     if (!this.owns(ownerId, projectId)) return null;
+    if (!repo && this.projects.get(projectId)?.github?.repo) return 'linked';
     if (this.lessonsOf(projectId, 'live').length >= MAX_LIVE_LESSONS) return 'full';
     return this.newLesson(projectId, words, { status: 'live', repo, approvedBy: by });
-  }
-
-  async tieLessons(ownerId: string, projectId: string, repoId: number): Promise<void> {
-    if (!this.owns(ownerId, projectId)) return;
-    for (const lesson of this.lessonsOf(projectId)) lesson.repo ??= { id: repoId, private: true };
   }
 
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
@@ -650,7 +649,8 @@ export class MemoryStore implements Store {
       replaces = this.lessonsOf(projectId).find((l) => l.replaces === replaces && (l.status === 'live' || l.status === 'replaced'))?.id ?? null;
     }
     const room = live.length - (replaces ? 1 : 0) < MAX_LIVE_LESSONS;
-    const auto = room && this.settingsOf(projectId).auto.includes(taught.kind);
+    // The model never read words that came later, so those are replaced only on the owner's yes.
+    const auto = room && this.settingsOf(projectId).auto.includes(taught.kind) && replaces === taught.replaces;
     if (!auto && this.lessonsOf(projectId, 'held').length >= MAX_HELD_LESSONS) return 'full';
     const { id, ...source } = taught.source;
     const lesson = this.newLesson(projectId, taught, { status: auto ? 'live' : 'held', replaces, source, repo: taught.repo, approvedBy: auto ? 'auto' : null }, id);

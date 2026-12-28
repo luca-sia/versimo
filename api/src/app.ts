@@ -873,6 +873,7 @@ export function createApp(deps: Deps) {
       if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
       const lesson = await store.addLesson(s.uid, projectId, words(await body(request)), await linked(), by);
       if (lesson === 'full') throw full();
+      if (lesson === 'linked') throw new HttpError(409, 'A repository was linked just now. Try again.');
       if (!lesson) throw new HttpError(404, 'No such project');
       return json({ lesson }, 201);
     }
@@ -1546,7 +1547,7 @@ export function createApp(deps: Deps) {
       diff,
       repo: { id: Number(pull.base?.repo?.id), private: pull.base?.repo?.private === true },
     });
-    const input = withGuide(link, withLessons(link, change, lessons), files);
+    const input = withLessons(link, withGuide(link, change, files), lessons);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
@@ -1556,9 +1557,9 @@ export function createApp(deps: Deps) {
     );
     if ('result' in call) {
       const { result } = call;
-      const used = result.kind === 'review' ? lessonsUsed(result.text, input.lessons ?? []) : '';
+      const used = result.kind === 'review' ? lessonsUsed(result.text, result.lessons ?? []) : '';
       if (result.kind === 'review') {
-        if (splitReview(result.text, diff).comments.length) {
+        if (!result.whole && splitReview(result.text, diff).comments.length) {
           // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
           const earlier = await app.earlierComments(installationId, repo, number).catch((error: unknown) => {
             logFailure('ai_review_earlier', error);
@@ -1607,7 +1608,8 @@ export function createApp(deps: Deps) {
     // The comment can quote a private lesson, so a private thread never goes to the backup provider.
     const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent), !about.private);
     if (!('result' in call) || !call.result) return;
-    // The model took a while, and the owner may have changed who teaches since.
+    // The model took a while, and the owner may have unlinked the repository or changed who teaches since.
+    if (!(await store.projectsForRepo(installationId, repo)).includes(link.projectId)) return;
     if (!(await mayTeach(installationId, repo, link.projectId, login))) return;
     const lesson = await store.teachLesson(link.projectId, {
       ...call.result,
@@ -1841,8 +1843,8 @@ export function createApp(deps: Deps) {
       const linked = await store.getGithub(s.uid, state.project);
       const kept = linked?.installationId === installationId && linked.repo && repos.includes(linked.repo) ? linked.repo : null;
       const repo = kept ?? (repos.length === 1 ? repos[0]! : null);
-      if (repo) await tieLessons(s.uid, state.project, installationId, repo);
-      await store.setGithub(s.uid, state.project, { installationId, repo });
+      if (repo) await linkRepo(s.uid, state.project, { installationId, repo });
+      else await store.setGithub(s.uid, state.project, { installationId, repo });
       const person = [await githubPersonCookie({ uid: s.uid, project: state.project, installation: installationId, token })];
       if (!repo) return back('choose', person);
       await importModules(state.project, await app.moduleVersions(installationId, repo), s.name ?? s.email ?? 'GitHub', actorOf(s));
@@ -1854,13 +1856,19 @@ export function createApp(deps: Deps) {
   }
 
   /**
-   * Lessons typed in before a repository was linked belong to the first one. This runs before the link is
-   * saved and stops it when GitHub does not say which repository it is, or they would follow to the next one.
+   * Links a repository. Lessons typed in before belong to the first one, so the link fails when there are some and
+   * GitHub does not say which repository it is, or they would follow to the next one.
    */
-  async function tieLessons(ownerId: string, projectId: string, installationId: number, repo: string): Promise<void> {
-    const lessons = await store.listLessons(ownerId, projectId);
-    if (lessons.every((l) => l.repo)) return;
-    await store.tieLessons(ownerId, projectId, (await github().repository(installationId, repo)).id);
+  async function linkRepo(ownerId: string, projectId: string, link: { installationId: number; repo: string }): Promise<void> {
+    if ((await store.setGithub(ownerId, projectId, link)) !== 'untied') return;
+    let id: number;
+    try {
+      ({ id } = await github().repository(link.installationId, link.repo));
+    } catch (error) {
+      logFailure('ai_review_memory_repo', error);
+      throw new HttpError(502, 'Could not read the repository from GitHub. Try again later.');
+    }
+    await store.setGithub(ownerId, projectId, link, id);
   }
 
   async function githubProject(s: Session, projectId: string, request: Request): Promise<Response> {
@@ -1909,13 +1917,7 @@ export function createApp(deps: Deps) {
         throw new HttpError(502, 'Could not read the repository tags from GitHub. Try again later.');
       }
       const next = { installationId: link.installationId, repo };
-      try {
-        await tieLessons(s.uid, projectId, link.installationId, repo);
-      } catch (error) {
-        logFailure('ai_review_memory_repo', error);
-        throw new HttpError(502, 'Could not read the repository from GitHub. Try again later.');
-      }
-      await store.setGithub(s.uid, projectId, next);
+      await linkRepo(s.uid, projectId, next);
       const imported = await importModules(projectId, versions, s.name ?? s.email ?? 'GitHub', actorOf(s));
       return json({ github: next, imported });
     }
