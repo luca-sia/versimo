@@ -159,6 +159,29 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
 - Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, stops its keys, deletes them, and then deletes the rows, so a delete that fails part way can be asked for again. Without the bucket the update routes answer 503.
 
+## The memory of AI reviews
+
+Short lessons that a team taught, private to one project. Every review reads up to 10 that fit the change: first those about a changed file or folder, then those that share words with the change. They come after the instructions and the repository's own files, and those win when they disagree.
+
+- A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
+- What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project. A lesson on auto still waits when it would replace words the owner changed while the model was reading.
+- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, by the first API request of a day or any read of a memory, whichever project it is for, deleted ones at once. A reply is sent to a model once: GitHub's id of it is kept for the same 90 days, so a second delivery costs nothing.
+- A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. So a lesson can be typed in only once a repository is linked. A public repository gets only lessons from a public one, and one that was ever private stays private. Lessons go to the backup AI provider only when all of them were taught in public, and an answer in a private repository never does.
+- A project holds up to 200 lessons in force and 100 waiting.
+
+An answer to one of Versimo's own comments on a line can teach it, once the owner turns that on in the settings. It is off for every project until then, also one that already has AI reviews. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, nobody when it says `off`, and bots never do. With `off`, reviews still read the lessons in force and answers cost nothing. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events. The setting and the linked repository are checked before the model call and again in the same transaction as the save, so nothing is learned after the owner turned it off.
+
+The memory opens for changes with the var `REVIEW_MEMORY` set to `on` in `wrangler.jsonc`. Without it a memory can be read, exported and deleted, changes answer 503 and nothing is learned. Set it only in a deploy after one that already has the memory in it: then the version a rollback goes to also puts every lesson in the account export.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/projects/:id/memory` | `{ lessons, settings }`, newest first, with history |
+| `POST /api/projects/:id/memory` `{ text, kind, path? }` | Adds a lesson, in force at once. 409 when no repository is linked |
+| `PUT /api/projects/:id/memory/:lesson` `{ text, kind, path? }` | Puts new words in force in its place |
+| `DELETE /api/projects/:id/memory/:lesson` | Deletes it at once |
+| `POST /api/projects/:id/memory/:lesson/answer` `{ answer }` | `yes`, `no`, `auto`, or `amend` with the new words |
+| `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin`, `named` or `off` (the default), and `auto` holds the kinds that need no answer |
+
 ## AI review on your own key
 
 With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits, where a long change gets none. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
@@ -256,6 +279,8 @@ select created_at, app, client, page, message from issue_reports order by create
 `migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
 
 `migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
+
+`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons`, `answers` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). All go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
 ## Issue reports
 
@@ -395,6 +420,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0018_issue_report_forwarding.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0021_review_memory.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

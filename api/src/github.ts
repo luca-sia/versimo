@@ -84,6 +84,8 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
     return (await getInstallationToken({ jwt, installationId, fetch: fetchWithSignal, apiUrl: api })).token;
   }
 
+  const isOwn = (user?: { login?: string; type?: string } | null) => user?.type === 'Bot' && user.login === `${config.slug}[bot]`;
+
   /** Up to 5,000 entries. What is past them is left out. */
   async function pages<T>(token: string, path: string, pick: (body: any) => T[]): Promise<T[]> {
     const out: T[] = [];
@@ -158,13 +160,13 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return createGitHub({ token, fetch: doFetch, apiUrl: api }).moduleVersions(owner, name);
     },
 
-    /** True when this person can push to the repository. A public repo gives everyone else read. */
-    async canPush(installationId: number, repo: string, login: string): Promise<boolean> {
+    /** What this person may do in the repository. A public repo gives everyone read. */
+    async permission(installationId: number, repo: string, login: string): Promise<'admin' | 'write' | 'none'> {
       const token = await installationToken(installationId);
       const res = await doFetch(`${api}/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`, { headers: headers(token) });
       if (!res.ok) throw new Error(`GitHub permission ${repo}: ${res.status}`);
       const { permission } = (await res.json()) as { permission?: unknown };
-      return permission === 'admin' || permission === 'write';
+      return permission === 'admin' || permission === 'write' ? permission : 'none';
     },
 
     /** The pull request's diff, as GitHub renders it. */
@@ -250,6 +252,37 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return { number: pr.number, url: pr.url };
     },
 
+    /** GitHub's id of the repository and whether it is private. */
+    async repository(installationId: number, repo: string): Promise<{ id: number; private: boolean }> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}`, { headers: headers(token) });
+      if (!res.ok) throw new GithubStatusError(res.status, `GitHub repository ${repo}: ${res.status}`);
+      const found = (await res.json()) as { id: number; private?: boolean };
+      if (!Number.isSafeInteger(found.id)) throw new Error(`GitHub repository ${repo}: no id`);
+      return { id: found.id, private: found.private !== false };
+    },
+
+    /** One comment on a line of a pull request, when this app wrote it. */
+    async ownComment(installationId: number, repo: string, id: number): Promise<{ path: string; body: string } | null> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/comments/${id}`, { headers: headers(token) });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new GithubStatusError(res.status, `GitHub comment ${repo}: ${res.status}`);
+      const c = (await res.json()) as { user?: { login?: string; type?: string } | null; path: string; body?: string };
+      return isOwn(c.user) ? { path: c.path, body: c.body ?? '' } : null;
+    },
+
+    /** Answers in the thread of a comment on a line. */
+    async replyTo(installationId: number, repo: string, number: number, id: number, body: string): Promise<void> {
+      const token = await installationToken(installationId);
+      const res = await doFetch(`${api}/repos/${repo}/pulls/${number}/comments/${id}/replies`, {
+        method: 'POST',
+        headers: { ...headers(token), 'content-type': 'application/json' },
+        body: JSON.stringify({ body }),
+      });
+      if (!res.ok) throw new GithubStatusError(res.status, `GitHub reply ${repo}#${number}: ${res.status}`);
+    },
+
     /** The comments on lines that this app's earlier reviews left on the pull request, resolved ones too. */
     async earlierComments(installationId: number, repo: string, number: number): Promise<EarlierComment[]> {
       const token = await installationToken(installationId);
@@ -269,7 +302,7 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       // With some of them left out, a point could be made again.
       if (all.length >= MAX_PAGES * 100) throw new Error(`Too many comments on ${repo}#${number}`);
       return all
-        .filter((c) => c.user?.type === 'Bot' && c.user.login === `${config.slug}[bot]` && !c.in_reply_to_id)
+        .filter((c) => isOwn(c.user) && !c.in_reply_to_id)
         // The hunk ends with the line the comment is on, after its "+" or space.
         .map((c) => ({ path: c.path, line: c.line ?? null, code: (c.diff_hunk ?? '').split('\n').at(-1)!.slice(1), body: c.body ?? '' }));
     },

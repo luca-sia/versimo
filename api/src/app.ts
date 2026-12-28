@@ -47,6 +47,9 @@ import {
   TOO_SLOW,
   UNAVAILABLE,
   withGuide,
+  withLessons,
+  findLesson,
+  teachUnits,
   MAX_INSTRUCTIONS_CHARS,
   type AiLink,
   type Guide,
@@ -56,6 +59,21 @@ import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } fr
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
 import { MAX_FREE_LINE_COMMENTS, MAX_LINE_COMMENTS, splitReview } from './review-points.js';
+import {
+  lessonsUsed,
+  lessonWords,
+  ownWords,
+  MAX_LIVE_LESSONS,
+  memorySettings,
+  pickLessons,
+  taughtReply,
+  tooShortToTeach,
+  type LessonAnswer,
+  type LessonRepo,
+  letsTeach,
+  type Teacher,
+  type LessonWords,
+} from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
@@ -76,7 +94,7 @@ import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edg
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
-import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, PinChange, Project, Store, StoredModule } from './store.js';
+import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
 
 export interface Config {
   /** The OIDC issuer, https://lucasia.ai/api/auth. Its endpoints come from discovery. */
@@ -93,6 +111,11 @@ export interface Config {
   kms?: Kms;
   /** Where saved issue chat reports are sent on. Without it they stay in the database. */
   issueForward?: IssueForward;
+  /**
+   * Opens the review memory for changes. Without it a memory can only be read, exported and deleted. The version
+   * that opens it must come after one that already exports it, so a rollback never leaves lessons out of an export.
+   */
+  reviewMemory?: boolean;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -640,6 +663,7 @@ export function createApp(deps: Deps) {
         ai: ai && { quality: ai.quality },
         slack: (await store.getSlack(user.id, p.id)) !== null,
         aiInstructions: await store.getAiInstructions(user.id, p.id),
+        reviewMemory: { lessons: await store.listLessons(user.id, p.id), settings: await store.memorySettings(p.id) },
         keys: {
           read: (await store.hasKey(user.id, p.id, 'read')) === true,
           deploy: (await store.hasKey(user.id, p.id, 'deploy')) === true,
@@ -822,6 +846,79 @@ export function createApp(deps: Deps) {
       if ([...text.trim()].length > MAX_INSTRUCTIONS_CHARS) throw new HttpError(400, `instructions can be at most ${MAX_INSTRUCTIONS_CHARS} characters`);
       await store.setAiInstructions(s.uid, projectId, text.trim());
       return json({ instructions: text.trim() });
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  /**
+   * The memory of the project's AI reviews: GET all of it, POST a lesson, PUT the settings, and PUT, DELETE
+   * or POST an answer to one lesson.
+   */
+  async function memoryProject(s: Session, projectId: string, id: string | undefined, action: string | undefined, request: Request): Promise<Response> {
+    const method = request.method;
+    if (!config.reviewMemory && method !== 'GET' && method !== 'DELETE') throw new HttpError(503, 'The review memory is not open yet');
+    const by = s.name ?? s.email;
+    const words = (input: Record<string, unknown>): LessonWords => {
+      const read = lessonWords(input);
+      if ('error' in read) throw new HttpError(400, read.error);
+      return read;
+    };
+    // The linked repository, and what GitHub says about it now. Null when none is linked.
+    const linked = async (): Promise<{ link: LinkedRepo; repo: LessonRepo } | null> => {
+      const link = config.github ? await store.getGithub(s.uid, projectId) : null;
+      if (!link?.repo) return null;
+      try {
+        return { link: { ...link, repo: link.repo }, repo: await github().repository(link.installationId, link.repo) };
+      } catch (error) {
+        logFailure('ai_review_memory_repo', error);
+        throw new HttpError(502, 'Could not reach GitHub. Try again.');
+      }
+    };
+    const full = () => new HttpError(409, `The memory holds up to ${MAX_LIVE_LESSONS} lessons. Delete one first.`);
+    if (!id) {
+      if (method === 'GET') {
+        return json({ lessons: await store.listLessons(s.uid, projectId), settings: await store.memorySettings(projectId) });
+      }
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const given = words(await body(request));
+      const about = await linked();
+      if (!about) throw new HttpError(409, 'Connect a repository first. Every lesson belongs to one.');
+      const lesson = await store.addLesson(s.uid, projectId, given, about.link, about.repo, by);
+      if (lesson === 'full') throw full();
+      if (lesson === 'moved') throw new HttpError(409, 'The repository was changed just now. Try again.');
+      if (!lesson) throw new HttpError(404, 'No such project');
+      return json({ lesson }, 201);
+    }
+    if (id === 'settings' && !action) {
+      if (method !== 'PUT') throw new HttpError(405, 'Method not allowed');
+      const settings = memorySettings(await body(request));
+      if ('error' in settings) throw new HttpError(400, settings.error);
+      if (!(await store.setMemorySettings(s.uid, projectId, settings))) throw new HttpError(404, 'No such project');
+      return json({ settings });
+    }
+    if (!UUID.test(id)) throw new HttpError(404, 'No such lesson');
+    if (action === 'answer') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const input = await body(request);
+      const { answer } = input;
+      if (answer !== 'yes' && answer !== 'no' && answer !== 'auto' && answer !== 'amend') {
+        throw new HttpError(400, 'answer must be yes, no, auto or amend');
+      }
+      const given: LessonAnswer = answer === 'amend' ? { answer, words: words(input) } : { answer };
+      const lesson = await store.answerLesson(s.uid, projectId, id, given, answer === 'amend' ? ((await linked())?.repo ?? null) : null, by);
+      if (lesson === 'full') throw full();
+      if (!lesson) throw new HttpError(404, 'No lesson is waiting for this answer');
+      return json({ lesson });
+    }
+    if (action) throw new HttpError(404, 'Not found');
+    if (method === 'PUT') {
+      const lesson = await store.editLesson(s.uid, projectId, id, words(await body(request)), (await linked())?.repo ?? null, by);
+      if (!lesson) throw new HttpError(404, 'No such lesson in force');
+      return json({ lesson });
+    }
+    if (method === 'DELETE') {
+      if (!(await store.deleteLesson(s.uid, projectId, id))) throw new HttpError(404, 'No such lesson');
+      return new Response(null, { status: 204 });
     }
     throw new HttpError(405, 'Method not allowed');
   }
@@ -1334,27 +1431,32 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
-  /** Adds the project's saved review instructions to a link, when it has any. */
-  async function withInstructions(link: AiLink, projectId: string): Promise<AiLink> {
+  /** Adds the project's saved review instructions and its memory to a link. */
+  async function withProject(link: AiLink, projectId: string): Promise<AiLink & { projectId: string }> {
     const instructions = await store.aiInstructionsForProject(projectId);
-    return instructions ? { ...link, instructions } : link;
+    const lessons = await store.liveLessons(projectId).catch((error: unknown) => {
+      // A review without its memory is better than none.
+      logFailure('ai_review_memory', error);
+      return [];
+    });
+    return { ...link, projectId, ...(instructions ? { instructions } : {}), lessons };
   }
 
   /**
    * The own key of the first connected project that has one, otherwise free credits for the first that
    * asked for them. Read before answering. Patch drafts can run on a free model of their own.
    */
-  async function reviewKey(projectIds: string[], use: 'review' | 'patch' = 'review'): Promise<AiLink | null> {
-    let free: AiLink | null = null;
+  async function reviewKey(projectIds: string[], use: 'review' | 'patch' = 'review'): Promise<(AiLink & { projectId: string }) | null> {
+    let free: (AiLink & { projectId: string }) | null = null;
     for (const id of projectIds) {
       const stored = await store.aiForProject(id);
       if (!stored) continue;
       if (stored.sealedKey) {
         const apiKey = await unseal(stored.sealedKey, config.sessionSecret, AI_PURPOSE, config.kms);
-        if (apiKey) return withInstructions({ quality: stored.quality, apiKey }, id);
+        if (apiKey) return withProject({ quality: stored.quality, apiKey }, id);
       } else if (config.aiCredits) {
         const model = (use === 'patch' && config.aiCredits.patchModel) || config.aiCredits.model;
-        free ??= await withInstructions({ quality: 'fast', free: { ownerId: stored.ownerId, model } }, id);
+        free ??= await withProject({ quality: 'fast', free: { ownerId: stored.ownerId, model } }, id);
       }
     }
     return free;
@@ -1363,24 +1465,27 @@ export function createApp(deps: Deps) {
   /**
    * Makes one model call. A free call first takes a credit and reserves the most it can cost from today's
    * cap, then settles to what it did cost. A failed call gives the credit back and keeps the reservation.
-   * With none left, or on a timeout, it returns why instead of a result.
+   * With none left, or on a timeout, it returns why instead of a result. `mayUseBackup` false keeps the call
+   * from the backup provider.
    */
   async function onCredit<T>(
     link: AiLink,
     started: number,
     units: (model: FreeModel) => number,
     call: (link: AiLink, spent?: Spent) => Promise<T>,
+    mayUseBackup = true,
   ): Promise<{ result: T } | { used: boolean } | { slow: true } | { unavailable: true }> {
     if (!link.free || !config.aiCredits) return { result: await call(link) };
     const { ownerId, model } = link.free;
-    const { backup, dailyCap } = config.aiCredits;
+    const { dailyCap } = config.aiCredits;
+    const backup = mayUseBackup ? config.aiCredits.backup : undefined;
     const month = thisMonth();
     const day = today();
     const timeLeft = () => started + FREE_TIMEOUT_MS - Date.now();
     if (timeLeft() < MIN_CALL_MS) return { unavailable: true };
     const timed = (on: FreeModel): AiLink => ({
       quality: 'fast',
-      free: { ownerId, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
+      free: { ownerId, backup: on === backup, model: { units: on.units, run: (request) => on.run({ ...request, timeoutMs: Math.max(timeLeft(), 0) }) } },
     });
     const monthly = (await limitsOf(ownerId)).aiCreditsPerMonth;
     const take = (neurons: number, cap: number) => store.takeAiCredit(ownerId, month, monthly, day, neurons, cap);
@@ -1420,7 +1525,7 @@ export function createApp(deps: Deps) {
     const login = pull.user?.login;
     if (typeof login !== 'string' || !login) return false;
     try {
-      return await github().canPush(installationId, repo, login);
+      return (await github().permission(installationId, repo, login)) !== 'none';
     } catch (error) {
       logFailure('ai_review_author', error);
       return false;
@@ -1448,7 +1553,13 @@ export function createApp(deps: Deps) {
     const post = async (text: string) => {
       await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
     };
-    const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions }, files);
+    const change = { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions };
+    const lessons = pickLessons(link.lessons ?? [], {
+      title: change.title,
+      diff,
+      repo: { id: Number(pull.base?.repo?.id), private: pull.base?.repo?.private === true },
+    });
+    const input = withLessons(link, withGuide(link, change, files), lessons);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
       link,
@@ -1458,6 +1569,7 @@ export function createApp(deps: Deps) {
     );
     if ('result' in call) {
       const { result } = call;
+      const used = result.kind === 'review' ? lessonsUsed(result.text, result.lessons ?? []) : '';
       if (result.kind === 'review') {
         if (!result.whole && splitReview(result.text, diff).comments.length) {
           // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
@@ -1467,17 +1579,62 @@ export function createApp(deps: Deps) {
           });
           if (earlier) {
             const { body, comments } = splitReview(result.text, diff, { limit: link.free ? MAX_FREE_LINE_COMMENTS : MAX_LINE_COMMENTS, earlier });
-            const text = reviewComment({ ...result, text: body }, link, input.guide);
+            const text = reviewComment({ ...result, text: body + used }, link, input.guide);
             if (await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text, comments)) return;
           }
         }
       }
-      return post(reviewComment(result, link, input.guide));
+      return post(reviewComment(result.kind === 'review' ? { ...result, text: result.text + used } : result, link, input.guide));
     }
     if ('slow' in call) return post(TOO_SLOW);
     if (!CREDIT_NOTE_ACTIONS.has(action)) return;
     if ('unavailable' in call) return post(UNAVAILABLE);
     return post(call.used ? NO_CREDITS : NONE_TODAY);
+  }
+
+  /** The person with GitHub's word on their access, or null when their answers do not teach the project. */
+  async function teacherFor(installationId: number, repo: string, projectId: string, login: string): Promise<Teacher | null> {
+    const settings = await store.memorySettings(projectId);
+    // Asks GitHub only when the setting leaves it open.
+    if (!letsTeach(settings, { login, permission: 'admin' })) return null;
+    const permission = await github().permission(installationId, repo, login);
+    return letsTeach(settings, { login, permission }) ? { login, permission, installationId, repo } : null;
+  }
+
+  /** Learns from an answer to one of Versimo's own review comments, and says in the thread what it noted. */
+  async function learnFrom(installationId: number, payload: any, link: AiLink & { projectId: string }): Promise<void> {
+    const started = Date.now();
+    const app = github();
+    const { comment } = payload;
+    const repo = String(payload.repository.full_name);
+    const login = String(comment.user.login);
+    const point = await app.ownComment(installationId, repo, comment.in_reply_to_id);
+    const asked = point && (await teacherFor(installationId, repo, link.projectId, login));
+    if (!asked) return;
+    const reply = ownWords(comment.body);
+    const about = { id: Number(payload.repository.id), private: payload.repository.private !== false };
+    const known = pickLessons(link.lessons ?? [], {
+      title: reply,
+      diff: `diff --git a/${point.path} b/${point.path}\n+${point.body.replace(/\n/g, ' ')}`,
+      repo: about,
+    });
+    const input = { path: point.path, comment: point.body, reply, known };
+    // GitHub can deliver a reply twice, also at the same moment, and every model call costs the owner. This also reads
+    // the setting and the link again, in one step with the claim.
+    if (!(await store.claimAnswer(link.projectId, comment.id, asked))) return;
+    // The comment can quote a private lesson, so a private thread never goes to the backup provider.
+    const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent), !about.private);
+    if (!('result' in call) || !call.result) return;
+    // The model took a while, so GitHub is asked again. The save itself checks the setting and the link once more.
+    const teacher = await teacherFor(installationId, repo, link.projectId, login);
+    if (!teacher) return;
+    const lesson = await store.teachLesson(link.projectId, {
+      ...call.result,
+      source: { id: comment.id, url: String(comment.html_url), login },
+      repo: about,
+    }, teacher);
+    if (!lesson || typeof lesson === 'string') return;
+    await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson));
   }
 
   /**
@@ -1823,6 +1980,19 @@ export function createApp(deps: Deps) {
       else await work;
       return json({ review: 'queued' }, 202);
     }
+    if (event === 'pull_request_review_comment' && payload.action === 'created' && installationId !== null) {
+      const { comment } = payload;
+      const repo = String(payload.repository?.full_name ?? '');
+      const answers =
+        comment?.user?.type === 'User' && typeof comment.body === 'string' && [comment.id, comment.in_reply_to_id, payload.repository?.id, payload.pull_request?.number].every(Number.isSafeInteger);
+      if (!config.reviewMemory || !REPO.test(repo) || !answers || tooShortToTeach(ownWords(comment.body))) return json({ ignored: true }, 202);
+      const link = await reviewKey(await store.projectsForRepo(installationId, repo));
+      if (!link) return json({ ignored: true }, 202);
+      const work = learnFrom(installationId, payload, link).catch((error) => logFailure('ai_review_learn', error));
+      if (deps.waitUntil) deps.waitUntil(work);
+      else await work;
+      return json({ learning: 'queued' }, 202);
+    }
     return json({ ignored: true }, 202);
   }
 
@@ -1965,6 +2135,7 @@ export function createApp(deps: Deps) {
     if (sub === 'posthog' && !moduleName) return posthogProject(s, p.id, request);
     if (sub === 'ai' && !moduleName) return aiProject(s, p.id, request);
     if (sub === 'ai-instructions' && !moduleName) return aiInstructionsProject(s, p.id, request);
+    if (sub === 'memory' && !extra) return memoryProject(s, p.id, moduleName, action, request);
     if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);

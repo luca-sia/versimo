@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 
-import worker, { aiCreditsFrom, closeAfter, type Env } from '../src/worker.js';
+import type postgres from 'postgres';
+
+import worker, { aiCreditsFrom, closeAfter, createWorker, type Env } from '../src/worker.js';
 
 describe('worker', () => {
   it('follows a changed issuer in the same isolate', async () => {
@@ -46,6 +48,36 @@ describe('free AI credits setting', () => {
     assert.ok(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '8000', OPENROUTER_API_KEY: 'sk' })!.backup);
     assert.equal(aiCreditsFrom({ OPENROUTER_API_KEY: 'sk' }), undefined);
     assert.equal(aiCreditsFrom({ AI, AI_CREDITS_DAILY_NEURONS: '50000' })!.dailyCap, 10_000);
+  });
+});
+
+describe('old lessons', () => {
+  it('are cleared by the first request of a day only, after the answer, and never break it', async () => {
+    for (const fails of [false, true]) {
+      let cleared = 0;
+      const sql = Object.assign(async () => [{ ok: 1 }], {
+        begin: async () => {
+          cleared++;
+          if (fails) throw new Error('database');
+        },
+        end: async () => {},
+      }) as unknown as postgres.Sql;
+      const worker = createWorker(() => sql);
+      const pending: Promise<unknown>[] = [];
+      const env = { ISSUER: 'https://accounts.example/api/auth', HYPERDRIVE: { connectionString: '' } } as Env;
+      const get = () => worker.fetch(new Request('https://versimo.test/api/health'), env, { waitUntil: (p) => void pending.push(p) });
+      const errors = mock.method(console, 'error', () => {});
+      const logs = mock.method(console, 'log', () => {});
+      try {
+        // Read before the clean-up has ended, so it cannot have changed the answer.
+        assert.deepEqual([(await get()).status, (await get()).status], [200, 200]);
+        await Promise.all(pending);
+      } finally {
+        errors.mock.restore();
+        logs.mock.restore();
+      }
+      assert.equal(cleared, 1);
+    }
   });
 });
 

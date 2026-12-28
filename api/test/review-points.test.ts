@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { type EarlierComment, linesInDiff, MAX_LINE_COMMENTS, splitReview } from '../src/review-points.js';
+import { type EarlierComment, gitPath, linesInDiff, MAX_LINE_COMMENTS, splitReview } from '../src/review-points.js';
 
 const added = (path: string, lines: string[]) =>
   [`diff --git a/${path} b/${path}`, 'new file mode 100644', '--- /dev/null', `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
@@ -147,6 +147,31 @@ describe('points on code an earlier review commented on', () => {
       const { body, comments } = split('- src/files.ts:6 is not awaited\n- src/files.ts:5 is wrong', [before({ line })]);
       assert.deepEqual(comments.map((c) => c.line), [5]);
       assert.equal(body, 'Needs changes\n\n1 point is on the line it is about.\n\n- src/files.ts:6 is not awaited');
+    }
+  });
+
+  it('does not take the name of another file in the change for quoted code', () => {
+    const diff = `${files}\n${added('src/store.ts', ['export {};'])}`;
+    for (const name of ['src/store.ts', 'store.ts', 'store.ts:1']) {
+      const importing = diff.replace("'./store.js'", "'../src/store.ts'");
+      assert.equal(splitReview(`- src/files.ts:6 does not match \`${name}\``, importing).comments[0]?.line, 6, name);
+    }
+  });
+
+  it('reads file names that git writes in quotes', () => {
+    assert.equal(gitPath('"b/caf\\303\\251 \\"x\\"\\t.ts"'), 'b/café "x"\t.ts');
+    assert.equal(gitPath('b/plain.ts'), 'b/plain.ts');
+    const diff = added('src/x.ts', ['const total = 1;']).replaceAll(/([ab])\/src\/x\.ts/g, '"$1/src/caf\\303\\251.ts"');
+    assert.deepEqual([...linesInDiff(diff).keys()], ['src/café.ts']);
+    assert.equal(splitReview('- src/café.ts:1 is wrong', diff).comments[0]?.path, 'src/café.ts');
+  });
+
+  it('does not take the name of the file for quoted code', () => {
+    const readme = added('README.md', ['# Shop', 'See README.md for setup.', '', '[Install](./instal.md)']);
+    const nested = added('docs/README.md', ['# Shop', 'See README.md for setup.', '', '[Install](./instal.md)']);
+    assert.deepEqual(splitReview('Needs changes\n- `docs/README.md` (line 4): the link in `README.md` is broken.', nested).comments.map((c) => c.line), [4]);
+    for (const name of ['`README.md` (line 4)', '`README.md:4`']) {
+      assert.deepEqual(splitReview(`Needs changes\n- ${name}: the install link is broken.`, readme).comments.map((c) => c.line), [4]);
     }
   });
 

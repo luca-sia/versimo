@@ -1,3 +1,4 @@
+import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, TaughtLesson, Teacher } from './lessons.js';
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
@@ -110,6 +111,9 @@ export interface ArchivedHistoryRef {
 }
 
 /** The repository a project is connected to through the GitHub app. */
+/** A link that has a repository. */
+export type LinkedRepo = GithubLink & { repo: string };
+
 export interface GithubLink {
   installationId: number;
   /** owner/name, or null while the person still has to pick a repository. */
@@ -209,6 +213,37 @@ export interface Store {
   setAiInstructions(ownerId: string, projectId: string, text: string | null): Promise<boolean>;
   /** The same text by project id alone, for a review that no person is signed in for. */
   aiInstructionsForProject(projectId: string): Promise<string | null>;
+  /** Every lesson of the project, newest first. Empty when the project is not the owner's. */
+  listLessons(ownerId: string, projectId: string): Promise<Lesson[]>;
+  /** The lessons in force, for a review that no person is signed in for. Deletes those past their 90 days. */
+  liveLessons(projectId: string): Promise<Lesson[]>;
+  /**
+   * Saves what the owner typed in, in force at once. `link` is the repository that was linked when GitHub said
+   * `repo` about it, and it answers `moved` when the project is linked to another one, or none, by now. Null when
+   * the project is not the owner's.
+   */
+  addLesson(ownerId: string, projectId: string, words: LessonWords, link: LinkedRepo, repo: LessonRepo, by: string | null): Promise<Lesson | 'full' | 'moved' | null>;
+  /**
+   * Marks a reply as sent to a model. False when nobody should pay for it: it was sent before, the owner does not
+   * let this person teach, the repository is no longer linked, or there is no room for another lesson.
+   */
+  claimAnswer(projectId: string, sourceId: number, teacher: Teacher): Promise<boolean>;
+  /**
+   * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
+   * the comment taught before, `full` when there is no room. Null when the project is gone, or the owner stopped this
+   * person from teaching or unlinked the repository since: both are checked in the same step as the save.
+   */
+  teachLesson(projectId: string, taught: TaughtLesson, teacher: Teacher): Promise<Lesson | 'seen' | 'full' | null>;
+  /** Answers a held lesson. Null when there is no such held lesson in the owner's project. */
+  answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null>;
+  /** Puts new words in force in place of a live lesson, which stays as history. Null when there is no such live lesson. */
+  editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null>;
+  /** Deletes a lesson at once, whatever its status. False when there is none. */
+  deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean>;
+  /** The memory's settings by project id alone. */
+  memorySettings(projectId: string): Promise<MemorySettings>;
+  /** False when the project is not the owner's. */
+  setMemorySettings(ownerId: string, projectId: string, settings: MemorySettings): Promise<boolean>;
   /** Saves or, with null, removes the webhook. False when the project is not the owner's. */
   setSlack(ownerId: string, projectId: string, sealedUrl: string | null): Promise<boolean>;
   /** Whether the project has a key of this kind. Null when the project does not exist or belongs to someone else. */

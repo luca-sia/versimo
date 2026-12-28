@@ -140,6 +140,11 @@ describe('the account-data address', () => {
     await store.setPlanRecord(other.project.id, 'free', plan('not-yours'));
     await store.setAiInstructions(mine.user.id, mine.project.id, 'Check money maths first.');
     await store.setAiInstructions(other.user.id, other.project.id, 'Not yours.');
+    const link = { installationId: 42, repo: 'acme/shop' };
+    await store.setGithub(mine.user.id, mine.project.id, link);
+    await store.addLesson(mine.user.id, mine.project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: null }, link, { id: 77, private: true }, 'Test User');
+    await store.setGithub(other.user.id, other.project.id, link);
+    await store.addLesson(other.user.id, other.project.id, { kind: 'fact', text: 'Not yours.', path: null }, link, { id: 77, private: true }, null);
     const res = await post(app, await idp.accountDataToken('export'));
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -153,6 +158,8 @@ describe('the account-data address', () => {
     assert.equal(data.projects[0].modules[0].module, 'checkout');
     assert.equal(data.projects[0].history[0].action, 'create');
     assert.deepEqual(data.projects[0].planRecords, [{ plan: 'free', record: plan('checkout') }]);
+    assert.deepEqual(data.projects[0].reviewMemory.lessons.map((l: { text: string }) => l.text), ['The gateway checks sign-in.']);
+    assert.equal(data.projects[0].reviewMemory.settings.teach, 'off');
     assert.equal(data.projects[0].aiInstructions, 'Check money maths first.');
     const text = JSON.stringify(answer);
     assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours') && !text.includes('Not yours.'));

@@ -11,6 +11,7 @@ import type {
   AuditDetail,
   AuditEntry,
   GithubLink,
+  LinkedRepo,
   HistoryEntry,
   Identity,
   KeyKind,
@@ -25,6 +26,7 @@ import type {
   User,
 } from './store.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
+import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
 import type { RegistryRecord } from '../../src/index.js';
 
@@ -51,6 +53,20 @@ const toModule = (r: postgres.Row): StoredModule => ({
   updatedAt: iso(r.updated_at),
   neverStale: r.never_stale === true,
   neverStaleReason: r.never_stale_reason ?? null,
+});
+
+const toLesson = (r: postgres.Row): Lesson => ({
+  id: r.id,
+  kind: r.kind,
+  text: r.body,
+  path: r.path,
+  status: r.status,
+  replaces: r.replaces,
+  source: r.source_url === null ? null : { url: r.source_url, login: r.taught_by },
+  repo: { id: Number(r.repo_id), private: r.repo_private },
+  approvedBy: r.approved_by,
+  createdAt: iso(r.created_at),
+  endedAt: r.ended_at === null ? null : iso(r.ended_at),
 });
 
 const toEntry = (r: postgres.Row): HistoryEntry => ({
@@ -92,6 +108,26 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
 const ARCHIVE_LOCK_KEY = 760_402_685;
 const ISSUE_REPORT_LOCK = 760_402_686;
 const ISSUE_FORWARD_LOCK = 760_402_687;
+
+async function countLessons(tx: postgres.TransactionSql, projectId: string, status: Lesson['status']): Promise<number> {
+  const [row] = await tx`select count(*)::int as n from review.lessons where project_id = ${projectId} and status = ${status}`;
+  return row!.n;
+}
+
+async function settingsIn(tx: postgres.TransactionSql, projectId: string): Promise<MemorySettings> {
+  const [row] = await tx`select teach, teachers, auto_kinds from review.settings where project_id = ${projectId}`;
+  return row ? { teach: row.teach, teachers: row.teachers, auto: row.auto_kinds } : structuredClone(DEFAULT_MEMORY_SETTINGS);
+}
+
+/** Ends a live lesson that another one takes the place of. False when it is not live. */
+async function replaceLesson(tx: postgres.TransactionSql, projectId: string, id: string, by: string): Promise<boolean> {
+  const rows = await tx`
+    update review.lessons set status = 'replaced', ended_at = now()
+    where project_id = ${projectId} and id = ${id} and status = 'live' returning id`;
+  // Held lessons that were to replace the old one now replace the new one, so a later yes leaves one in force.
+  if (rows.length > 0) await tx`update review.lessons set replaces = ${by} where project_id = ${projectId} and replaces = ${id} and status = 'held' and id <> ${by}`;
+  return rows.length > 0;
+}
 
 /** The Store on Postgres 18, through Hyperdrive in the Worker or a plain URL in tests. */
 export class PgStore implements Store {
@@ -303,6 +339,170 @@ export class PgStore implements Store {
   async aiInstructionsForProject(projectId: string): Promise<string | null> {
     const [row] = await this.sql`select ai_instructions from projects where id = ${projectId} and ai_instructions is not null`;
     return row ? row.ai_instructions : null;
+  }
+
+  async listLessons(ownerId: string, projectId: string): Promise<Lesson[]> {
+    await this.dropOldLessons();
+    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
+      select * from review.lessons where project_id = ${projectId} order by created_at desc, id`);
+    return (rows ?? []).map(toLesson);
+  }
+
+  async liveLessons(projectId: string): Promise<Lesson[]> {
+    await this.dropOldLessons();
+    const rows = await this.inMemory(projectId, null, (tx) => tx`
+      select * from review.lessons where project_id = ${projectId} and status = 'live' order by created_at desc, id`);
+    return (rows ?? []).map(toLesson);
+  }
+
+  /** For every project, so a quiet one does not keep its history longer than it says. */
+  async dropOldLessons(): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`select set_config('review.clean_up', 'on', true)`;
+      await tx`delete from review.lessons where ended_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
+      await tx`delete from review.answers where read_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
+    });
+  }
+
+  /**
+   * Runs `work` with the project locked, so two changes at once cannot pass a limit, and named, because the
+   * tables show no rows of a project that the transaction has not named. `work` also gets the repository that is
+   * linked, which cannot change while it runs. Null when the project does not exist
+   * or, with an owner given, belongs to someone else.
+   */
+  private inMemory<T>(projectId: string, ownerId: string | null, work: (tx: postgres.TransactionSql, link: GithubLink | null) => Promise<T>): Promise<T | null> {
+    return this.sql.begin(async (tx): Promise<T | null> => {
+      const [project] = await tx`
+        select github_installation_id, github_repo from projects where id = ${projectId} and (${ownerId}::uuid is null or owner_id = ${ownerId}) for update`;
+      if (!project) return null;
+      await tx`select set_config('review.project', ${projectId}, true)`;
+      return work(tx, project.github_installation_id === null ? null : { installationId: Number(project.github_installation_id), repo: project.github_repo });
+    }) as Promise<T | null>;
+  }
+
+  async addLesson(ownerId: string, projectId: string, words: LessonWords, link: LinkedRepo, repo: LessonRepo, by: string | null): Promise<Lesson | 'full' | 'moved' | null> {
+    return this.inMemory(projectId, ownerId, async (tx, linked) => {
+      if (!linkedTo(linked, link)) return 'moved' as const;
+      if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
+      const [row] = await tx`
+        insert into review.lessons (project_id, kind, body, path, status, repo_id, repo_private, approved_by)
+        values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo.id}, ${repo.private}, ${by}) returning *`;
+      return toLesson(row!);
+    });
+  }
+
+  async claimAnswer(projectId: string, sourceId: number, teacher: Teacher): Promise<boolean> {
+    const claimed = await this.inMemory(projectId, null, async (tx, linked) => {
+      const settings = await settingsIn(tx, projectId);
+      if (!linkedTo(linked, teacher) || !letsTeach(settings, teacher)) return false;
+      if (settings.auto.length === 0 && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return false;
+      const rows = await tx`
+        insert into review.answers (project_id, source_id) values (${projectId}, ${sourceId}) on conflict do nothing returning source_id`;
+      return rows.length > 0;
+    });
+    return claimed ?? false;
+  }
+
+  async teachLesson(projectId: string, taught: TaughtLesson, teacher: Teacher): Promise<Lesson | 'seen' | 'full' | null> {
+    return this.inMemory(projectId, null, async (tx, linked) => {
+      const settings = await settingsIn(tx, projectId);
+      if (!linkedTo(linked, teacher) || !letsTeach(settings, teacher)) return null;
+      const { source } = taught;
+      const [seen] = await tx`select 1 from review.lessons where project_id = ${projectId} and source_id = ${source.id}`;
+      if (seen) return 'seen' as const;
+      const [old] = taught.replaces
+        ? // It may have been replaced while the model was reading, so this follows it to the one in force now.
+          await tx`
+            with recursive heirs as (
+              select id, status from review.lessons where project_id = ${projectId} and id = ${taught.replaces}
+              union
+              select l.id, l.status from review.lessons l join heirs h on l.replaces = h.id
+              where l.project_id = ${projectId} and l.status in ('live', 'replaced')
+            )
+            select id from heirs where status = 'live' limit 1`
+        : [];
+      const room = (await countLessons(tx, projectId, 'live')) - (old ? 1 : 0) < MAX_LIVE_LESSONS;
+      // The model never read words that came later, so those are replaced only on the owner's yes.
+      const auto = room && settings.auto.includes(taught.kind) && (old?.id ?? null) === taught.replaces;
+      if (!auto && (await countLessons(tx, projectId, 'held')) >= MAX_HELD_LESSONS) return 'full' as const;
+      const [row] = await tx`
+        insert into review.lessons
+          (project_id, kind, body, path, status, replaces, source_id, source_url, taught_by, repo_id, repo_private, approved_by)
+        values (${projectId}, ${taught.kind}, ${taught.text}, ${taught.path}, ${auto ? 'live' : 'held'}, ${old?.id ?? null},
+          ${source.id}, ${source.url}, ${source.login}, ${taught.repo.id}, ${taught.repo.private}, ${auto ? 'auto' : null})
+        returning *`;
+      if (auto && old) await replaceLesson(tx, projectId, old.id, row!.id);
+      return toLesson(row!);
+    });
+  }
+
+  async answerLesson(ownerId: string, projectId: string, id: string, answer: LessonAnswer, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | null> {
+    return this.inMemory(projectId, ownerId, async (tx) => {
+      const [held] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id} and status = 'held'`;
+      if (!held) return null;
+      if (answer.answer === 'no') {
+        const [row] = await tx`
+          update review.lessons set status = 'refused', ended_at = now() where project_id = ${projectId} and id = ${id} returning *`;
+        return toLesson(row!);
+      }
+      if (held.replaces) await replaceLesson(tx, projectId, held.replaces, id);
+      // Counted after the old one made room. Nothing was changed when there was no old one to replace.
+      if ((await countLessons(tx, projectId, 'live')) >= MAX_LIVE_LESSONS) return 'full' as const;
+      const about = answer.answer === 'amend' ? repoAfterEdit(toLesson(held).repo, repo) : toLesson(held).repo;
+      const words: LessonWords = answer.answer === 'amend' ? answer.words : { kind: held.kind, text: held.body, path: held.path };
+      if (answer.answer === 'auto') {
+        await tx`
+          insert into review.settings as s (project_id, auto_kinds) values (${projectId}, ${tx.json([words.kind])})
+          on conflict (project_id) do update set auto_kinds = s.auto_kinds || excluded.auto_kinds where not s.auto_kinds ? ${words.kind}`;
+      }
+      const [row] = await tx`
+        update review.lessons set status = 'live', approved_by = ${by}, kind = ${words.kind}, body = ${words.text}, path = ${words.path},
+          repo_id = ${about.id}, repo_private = ${about.private}
+        where project_id = ${projectId} and id = ${id} returning *`;
+      return toLesson(row!);
+    });
+  }
+
+  async editLesson(ownerId: string, projectId: string, id: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | null> {
+    return this.inMemory(projectId, ownerId, async (tx) => {
+      const [old] = await tx`select * from review.lessons where project_id = ${projectId} and id = ${id} and status = 'live'`;
+      if (!old) return null;
+      const about = repoAfterEdit(toLesson(old).repo, repo);
+      // source_id stays on the old row, so the comment still counts as seen while that row is kept.
+      const [row] = await tx`
+        insert into review.lessons (project_id, layer, stack, kind, body, path, status, replaces, source_url, taught_by, repo_id, repo_private, approved_by)
+        select project_id, layer, stack, ${words.kind}, ${words.text}, ${words.path}, 'live', id, source_url, taught_by,
+          ${about.id}::bigint, ${about.private}::boolean, ${by}
+        from review.lessons where project_id = ${projectId} and id = ${id}
+        returning *`;
+      await replaceLesson(tx, projectId, id, row!.id);
+      return toLesson(row!);
+    });
+  }
+
+  async deleteLesson(ownerId: string, projectId: string, id: string): Promise<boolean> {
+    const rows = await this.inMemory(projectId, ownerId, async (tx) => {
+      // The history closes up around it, so an older lesson still leads to the one in force.
+      await tx`
+        update review.lessons l set replaces = gone.replaces from review.lessons gone
+        where gone.project_id = ${projectId} and gone.id = ${id} and l.project_id = ${projectId} and l.replaces = gone.id and l.status <> 'held'`;
+      return tx`delete from review.lessons where project_id = ${projectId} and id = ${id} returning id`;
+    });
+    return (rows?.length ?? 0) > 0;
+  }
+
+  async memorySettings(projectId: string): Promise<MemorySettings> {
+    return (await this.inMemory(projectId, null, (tx) => settingsIn(tx, projectId))) ?? structuredClone(DEFAULT_MEMORY_SETTINGS);
+  }
+
+  async setMemorySettings(ownerId: string, projectId: string, { teach, teachers, auto }: MemorySettings): Promise<boolean> {
+    const rows = await this.inMemory(projectId, ownerId, (tx) => tx`
+      insert into review.settings (project_id, teach, teachers, auto_kinds)
+      values (${projectId}, ${teach}, ${tx.json(teachers)}, ${tx.json(auto)})
+      on conflict (project_id) do update
+        set teach = excluded.teach, teachers = excluded.teachers, auto_kinds = excluded.auto_kinds
+      returning project_id`);
+    return (rows?.length ?? 0) > 0;
   }
 
   async hasKey(ownerId: string, projectId: string, kind: KeyKind): Promise<boolean | null> {

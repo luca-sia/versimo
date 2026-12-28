@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 import type { FreeAnswer, FreeModel } from './free-ai.js';
+import { lessonsText, taughtIn, TEACH_MAX_TOKENS, TEACH_SYSTEM, teachPrompt, type Lesson, type TeachInput } from './lessons.js';
 
 /**
  * AI review and patch drafts (V5), on the customer's own Anthropic key or on free
@@ -47,8 +48,14 @@ const TEMPLATE_TOKENS = 200;
 
 /** A call on the customer's own key, or a free one for the person named. */
 export type AiLink =
-  | { quality: Quality; apiKey: string; free?: undefined; instructions?: string }
-  | { quality: 'fast'; free: { ownerId: string; model: FreeModel }; instructions?: string };
+  | { quality: Quality; apiKey: string; free?: undefined; instructions?: string; lessons?: readonly Lesson[] }
+  | {
+      quality: 'fast';
+      /** `backup` is true when another provider answers in place of the usual one. */
+      free: { ownerId: string; model: FreeModel; backup?: boolean };
+      instructions?: string;
+      lessons?: readonly Lesson[];
+    };
 
 /** Told what a free call cost, when the provider says. */
 export type Spent = (units: number) => void;
@@ -62,6 +69,8 @@ export interface ReviewInput {
   guide?: Guide;
   /** The project's own instructions from Versimo, sent before everything else. */
   instructions?: string;
+  /** The lessons from the project's memory that fit the change. */
+  lessons?: readonly Lesson[];
 }
 
 /** The most characters of AI review instructions a project can save. */
@@ -84,8 +93,14 @@ export const AGENT_GUIDE_PATHS = ['AGENTS.md', 'AGENT.md', 'CLAUDE.md'] as const
 export const MAX_GUIDE_BYTES = 32_000;
 export const FREE_MAX_GUIDE_BYTES = 8_000;
 
-/** `whole` keeps every point in one comment. */
-export type ReviewResult = { kind: 'review'; text: string; model: string; whole?: boolean } | { kind: 'too-big' } | { kind: 'refused' };
+/**
+ * `lessons` are the ones the model was given, which on the backup provider can be none. `whole` keeps every
+ * point in one comment.
+ */
+export type ReviewResult =
+  | { kind: 'review'; text: string; model: string; lessons?: readonly Lesson[]; whole?: boolean }
+  | { kind: 'too-big' }
+  | { kind: 'refused' };
 
 export const SYSTEM = `You review pull requests for a team that ships with Versimo: every module has a last, current and next version, next goes to a share of users behind a flag, and a failing current rolls back to last on its own. Fixes ship as semver patches.
 
@@ -137,8 +152,8 @@ const INSTRUCTIONS_INTRO = `The team's own instructions for reviews of this proj
 const instructionsText = (instructions?: string): string =>
   instructions?.trim() ? `${INSTRUCTIONS_INTRO}\n\n=== Instructions ===\n${instructions.trim()}\n=== End of the instructions ===\n\n` : '';
 
-export const reviewPrompt = ({ repo, title, body, diff, guide = [], instructions }: ReviewInput): string =>
-  `${instructionsText(instructions)}${guideText(guide)}Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
+export const reviewPrompt = ({ repo, title, body, diff, guide = [], instructions, lessons = [] }: ReviewInput): string =>
+  `${instructionsText(instructions)}${guideText(guide)}${lessonsText(lessons)}Repository: ${repo}\nTitle: ${title}\n\nDescription:\n${body || '(none)'}\n\nDiff:\n${diff}`;
 
 export const reviewFits = (link: AiLink, input: ReviewInput): boolean =>
   link.free ? bytes(FREE_SYSTEM + reviewPrompt(input)) <= FREE_MAX_INPUT_BYTES : input.diff.length <= MAX_DIFF_CHARS;
@@ -175,6 +190,19 @@ export function withGuide(link: AiLink, input: ReviewInput, files: Guide): Revie
   return { ...input, guide };
 }
 
+/** Adds the lessons, best first, that still leave the review small enough. They get the room the guide leaves, because the guide wins. */
+export function withLessons(link: AiLink, input: ReviewInput, lessons: readonly Lesson[]): ReviewInput {
+  for (let n = lessons.length; n > 0; n--) {
+    const more = { ...input, lessons: lessons.slice(0, n) };
+    if (reviewFits(link, more)) return more;
+  }
+  return input;
+}
+
+/** Lessons go to the backup provider only when all of them were taught in public. */
+const lessonsFor = (link: AiLink, lessons: readonly Lesson[] = []): readonly Lesson[] =>
+  link.free?.backup && !lessons.every((l) => !l.repo.private) ? [] : lessons;
+
 /** What to reserve from the daily cap before a free review. */
 export const reviewUnits = (model: FreeModel, input: ReviewInput): number => mostUnits(model, FREE_SYSTEM + reviewPrompt(input), FREE_REVIEW_MAX_TOKENS);
 
@@ -187,12 +215,13 @@ function withoutVerdict(text: string): string {
 
 export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetch: typeof fetch, spent?: Spent): Promise<ReviewResult> {
   if (!reviewFits(link, input)) return { kind: 'too-big' };
-  const prompt = reviewPrompt(input);
+  const lessons = lessonsFor(link, input.lessons);
+  const prompt = reviewPrompt({ ...input, lessons });
   if (link.free) {
     const answer = await askFree(link.free.model, FREE_SYSTEM, prompt, FREE_REVIEW_MAX_TOKENS, spent);
     if (!answer.text) return { kind: 'refused' };
-    if (bytes(input.diff) <= FREE_VERDICT_MAX_BYTES) return { kind: 'review', text: answer.text, model: 'free' };
-    return { kind: 'review', text: withoutVerdict(answer.text), model: 'free', whole: true };
+    if (bytes(input.diff) <= FREE_VERDICT_MAX_BYTES) return { kind: 'review', text: answer.text, model: 'free', lessons };
+    return { kind: 'review', text: withoutVerdict(answer.text), model: 'free', lessons, whole: true };
   }
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
@@ -210,7 +239,28 @@ export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetc
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join('')
     .trim();
-  return text ? { kind: 'review', text, model: message.model } : { kind: 'refused' };
+  return text ? { kind: 'review', text, model: message.model, lessons } : { kind: 'refused' };
+}
+
+export const teachUnits = (model: FreeModel, input: TeachInput): number => mostUnits(model, TEACH_SYSTEM + teachPrompt(input), TEACH_MAX_TOKENS);
+
+/** Asks the model for the lesson in an answer to a review comment. On an own key the cheapest model is enough. */
+export async function findLesson(link: AiLink, input: TeachInput, doFetch: typeof fetch, spent?: Spent): Promise<ReturnType<typeof taughtIn>> {
+  const known = lessonsFor(link, input.known);
+  const prompt = teachPrompt({ ...input, known });
+  if (link.free) {
+    const answer = await askFree(link.free.model, TEACH_SYSTEM, prompt, TEACH_MAX_TOKENS, spent);
+    return taughtIn(answer.text, known);
+  }
+  const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });
+  const message = await client.beta.messages.create({
+    model: QUALITIES.fast.model,
+    max_tokens: TEACH_MAX_TOKENS,
+    system: TEACH_SYSTEM,
+    output_config: { effort: 'low' },
+    messages: [{ role: 'user', content: prompt }],
+  });
+  return taughtIn(message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join(''), known);
 }
 
 /** The comment Versimo posts on the pull request. */

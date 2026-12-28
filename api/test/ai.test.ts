@@ -40,6 +40,7 @@ const config: Config = {
   sessionSecret: 'a-session-secret-that-is-long-enough-1234',
   appOrigin: ORIGIN,
   github: { appId: '123', slug: 'versimo', privateKey, webhookSecret: 'hook-secret', clientId: 'gh', clientSecret: 'gh-secret' },
+  reviewMemory: true,
 };
 
 interface Fake {
@@ -52,6 +53,10 @@ interface Fake {
   git: { method: string; path: string; body: any }[];
   messages: any[];
   reviews: { path: string; body: any }[];
+  /** Who wrote the review comment that a person answers. */
+  pointBy?: string;
+  /** What Versimo wrote in the threads of review comments. */
+  replies: string[];
   /** GitHub answers 422 to a review with comments on lines. */
   refuseLines?: boolean;
   /** The comments on lines already on the pull request, or 'down' when GitHub cannot list them. */
@@ -106,6 +111,7 @@ function fakes(over: Partial<Fake> = {}) {
     git: [],
     messages: [],
     reviews: [],
+    replies: [],
     calls: [],
     access: { catalin: 'write' },
     guide: {},
@@ -182,7 +188,7 @@ function fakes(over: Partial<Fake> = {}) {
         if (text === 'hang') return stall(init);
         if (text !== undefined) return new Response(text);
       }
-      if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ default_branch: 'main' });
+      if (url.pathname === '/repos/acme/shop' && method === 'GET') return Response.json({ id: 77, private: true, default_branch: 'main' });
       if (url.pathname === '/repos/acme/shop/git/ref/heads/main') return Response.json({ object: { sha: 'base1' } });
       if (url.pathname === '/repos/acme/shop/git/commits/base1') return Response.json({ tree: { sha: 'tree1' } });
       if (url.pathname === '/repos/acme/shop/git/refs' && method === 'POST' && s.branchExists) {
@@ -199,6 +205,13 @@ function fakes(over: Partial<Fake> = {}) {
         s.git.push({ method, path: url.pathname, body });
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
         return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
+      }
+      if (url.pathname === '/repos/acme/shop/pulls/comments/500') {
+        return Response.json({ user: { login: s.pointBy ?? 'versimo[bot]', type: 'Bot' }, path: 'src/pay/card.ts', body: 'src/pay/card.ts:3 has no sign-in check' });
+      }
+      if (url.pathname === '/repos/acme/shop/pulls/7/comments/500/replies' && method === 'POST') {
+        s.replies.push(JSON.parse(String(init?.body)).body);
+        return Response.json({ id: 1 }, { status: 201 });
       }
       if (url.pathname === '/repos/acme/shop/pulls/7/comments' && method === 'GET') {
         return s.comments === 'down' ? Response.json({}, { status: 502 }) : Response.json(s.comments ?? []);
@@ -401,6 +414,29 @@ describe('AI review on pull requests', () => {
       const { body, comments } = await run(unread);
       assert.equal(comments, undefined);
       assert.match(body, /^Needs changes\n- x\.ts:1 add a test/);
+    }
+  });
+
+  it('reads the memory, says which lesson it used, and never quotes a private one in public', async () => {
+    const source = { id: 1, url: 'https://github.com/acme/shop/pull/3#discussion_r1', login: 'dana' };
+    const repo = { id: 77, private: true };
+    for (const isPrivate of [true, false]) {
+      const { hook, settle, fake, store, project, user, call } = await ready('balanced', { reply: 'Looks good\nLeft out because of lesson-1.' });
+      await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: [] });
+      const teacher = { login: 'dana', permission: 'write' as const, installationId: 42, repo: 'acme/shop' };
+      const held = await store.teachLesson(project.id, { kind: 'false-alarm', text: 'The checkout total is checked upstream.', path: null, replaces: null, source, repo }, teacher);
+      assert.ok(held && typeof held === 'object');
+      await store.teachLesson(project.id, { kind: 'fact', text: 'Still waiting about checkout.', path: null, replaces: null, source: { ...source, id: 2 }, repo }, teacher);
+      const answered = await call('POST', `/api/projects/${project.id}/memory/${held.id}/answer`, { answer: 'yes' });
+      assert.equal((await answered.json()).lesson.approvedBy, 'Catalin');
+      const event = pr();
+      await hook('pull_request', { ...event, pull_request: { ...event.pull_request, base: { repo: { id: 77, private: isPrivate } } } });
+      await settle();
+      const prompt = fake.messages[0].body.messages[0].content as string;
+      assert.equal(prompt.includes('lesson-1: The checkout total is checked upstream.'), isPrivate);
+      assert.ok(!prompt.includes('Still waiting'));
+      assert.equal(/taught here/.test(fake.reviews[0]!.body.body), isPrivate);
+      assert.equal((await store.listLessons(user.id, project.id)).length, 2);
     }
   });
 
@@ -823,6 +859,223 @@ function freeAi(over: { reply?: string; finish?: string; fail?: 'error' | 'hang'
   };
   return { calls, state, binding, aiCredits: (dailyCap = 8000, timeoutMs?: number) => ({ aiCredits: { model: workersAi(binding, timeoutMs), dailyCap } }) };
 }
+
+describe('learning from answers to review comments', () => {
+  const LESSON = JSON.stringify({ lesson: { text: 'The gateway checks sign-in before src/pay runs.', kind: 'false-alarm', path: 'src/pay', replaces: null } });
+  const answer = (over: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => ({
+    action: 'created',
+    installation: { id: 42 },
+    repository: { id: 77, full_name: 'acme/shop', private: true },
+    pull_request: { number: 7 },
+    comment: {
+      id: 501,
+      in_reply_to_id: 500,
+      user: { login: 'catalin', type: 'User' },
+      body: 'The gateway already checks this for every payment route.',
+      html_url: 'https://github.com/acme/shop/pull/7#discussion_r501',
+      ...over,
+    },
+    ...event,
+  });
+  const PUSH = { teach: 'push' as const, teachers: [], auto: [] };
+  async function ready(over: Partial<Fake> = {}) {
+    const ctx = await setup({ reply: LESSON, ...over });
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, PUSH);
+    await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
+    const send = async (payload: unknown) => {
+      const res = await (await ctx.hook('pull_request_review_comment', payload)).json();
+      await ctx.settle();
+      return res;
+    };
+    return { ...ctx, send, lessons: () => ctx.store.listLessons(ctx.user.id, ctx.project.id) };
+  }
+
+  it('asks no model until the owner turns learning on, on a project that already has AI reviews', async () => {
+    const { send, lessons, fake, store, user, project } = await ready();
+    await store.setMemorySettings(user.id, project.id, await setup().then((fresh) => fresh.store.memorySettings(fresh.project.id)));
+    await send(answer());
+    assert.equal(fake.messages.length, 0);
+    assert.deepEqual(fake.replies, []);
+    assert.deepEqual(await lessons(), []);
+  });
+
+  it('holds the lesson, says so in the thread, and learns once from one comment', async () => {
+    const { send, lessons, fake } = await ready();
+    assert.deepEqual(await send(answer()), { learning: 'queued' });
+    const [held] = await lessons();
+    assert.equal(held!.status, 'held');
+    assert.deepEqual([held!.text, held!.kind, held!.path], ['The gateway checks sign-in before src/pay runs.', 'false-alarm', 'src/pay']);
+    assert.deepEqual(held!.source, { url: 'https://github.com/acme/shop/pull/7#discussion_r501', login: 'catalin' });
+    assert.deepEqual(held!.repo, { id: 77, private: true });
+    // The cheapest model does this, whatever the quality of the reviews.
+    assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
+    assert.match(fake.messages[0].body.messages[0].content, /has no sign-in check[\s\S]*already checks this/);
+    assert.equal(fake.replies.length, 1);
+    assert.match(fake.replies[0]!, /^Noted, and not used until the project's owner says yes: “The gateway checks/);
+    assert.doesNotMatch(fake.replies[0]!, /\/app/);
+    await send(answer());
+    assert.equal((await lessons()).length, 1);
+    assert.equal(fake.replies.length, 1);
+    assert.equal(fake.messages.length, 1);
+  });
+
+  it('pays once for a reply that teaches nothing and arrives twice at the same moment', async () => {
+    const { hook, settle, lessons, fake } = await ready({ reply: '{"lesson": null}' });
+    await Promise.all([answer(), answer()].map((payload) => hook('pull_request_review_comment', payload)));
+    await settle();
+    assert.equal(fake.messages.length, 1);
+    assert.deepEqual(await lessons(), []);
+  });
+
+  it('replaces an older lesson at once when its kind is on auto', async () => {
+    const reply = JSON.stringify({ lesson: { text: 'The gateway checks sign-in, but not for refunds.', kind: 'fact', path: null, replaces: 1 } });
+    const { send, lessons, store, user, project, fake } = await ready({ reply });
+    const old = await store.addLesson(user.id, project.id, { kind: 'fact', text: 'The gateway checks sign-in.', path: 'src/pay' }, { installationId: 42, repo: 'acme/shop' }, { id: 77, private: true }, null);
+    assert.ok(old && typeof old === 'object');
+    await store.setMemorySettings(user.id, project.id, { teach: 'push', teachers: [], auto: ['fact'] });
+    await send(answer());
+    assert.match(fake.messages[0].body.messages[0].content, /1\. The gateway checks sign-in\./);
+    assert.deepEqual((await lessons()).map((l) => [l.status, l.replaces]), [['live', old.id], ['replaced', null]]);
+    assert.match(fake.replies[0]!, /^Noted for later reviews/);
+    assert.doesNotMatch(fake.replies[0]!, /\/app/);
+  });
+
+  it('learns only from people the project lets teach, and never from outsiders', async () => {
+    const access = { catalin: 'write', boss: 'admin', reader: 'read' };
+    for (const [teach, teachers, who, learns] of [
+      ['push', [], 'catalin', true],
+      ['push', [], 'reader', false],
+      ['push', [], 'stranger', false],
+      ['admin', [], 'catalin', false],
+      ['admin', [], 'boss', true],
+      ['off', [], 'boss', false],
+      ['named', ['catalin'], 'Catalin', true],
+      ['named', ['catalin'], 'boss', false],
+      ['named', ['reader'], 'reader', false],
+    ] as const) {
+      const { send, lessons, store, user, project, fake } = await ready({ access: { ...access, Catalin: 'write' } });
+      await store.setMemorySettings(user.id, project.id, { teach, teachers: [...teachers], auto: [] });
+      await send(answer({ user: { login: who, type: 'User' } }));
+      assert.equal((await lessons()).length, learns ? 1 : 0, `${teach} ${who}`);
+      assert.equal(fake.messages.length, learns ? 1 : 0);
+    }
+  });
+
+  async function onCredits(primary: () => Promise<string>, asked: string[] = []) {
+    const model = (name: string, run: () => Promise<string>) => ({ units: () => 0, run: async () => (asked.push(name), { text: await run(), cutOff: false }) });
+    const ctx = await setup({}, { aiCredits: { model: model('main', primary), backup: model('backup', async () => LESSON), dailyCap: 8000 } });
+    await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, PUSH);
+    await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'fast' });
+    const send = async (payload: unknown) => {
+      await ctx.hook('pull_request_review_comment', payload);
+      await ctx.settle();
+      return ctx.store.listLessons(ctx.user.id, ctx.project.id);
+    };
+    return { ...ctx, send, asked };
+  }
+
+  it('never sends the thread of a private repository to the backup provider', async () => {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      for (const [priv, models] of [[true, ['main']], [false, ['main', 'backup']]] as const) {
+        const { send, asked } = await onCredits(() => Promise.reject(new Error('upstream')));
+        const lessons = await send(answer({}, { repository: { id: 77, full_name: 'acme/shop', private: priv } }));
+        assert.deepEqual(asked, models);
+        assert.equal(lessons.length, priv ? 0 : 1);
+      }
+    } finally {
+      errors.mock.restore();
+    }
+  });
+
+  it('learns nothing when the owner took the right to teach away while the model was reading', async () => {
+    const ctx = await onCredits(async () => {
+      await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, { teach: 'admin', teachers: [], auto: ['false-alarm'] });
+      return LESSON;
+    });
+    assert.deepEqual(await ctx.send(answer()), []);
+    assert.deepEqual(ctx.asked, ['main']);
+  });
+
+  it('stops when the owner turns learning off or unlinks while GitHub is asked about the person', async () => {
+    for (const change of ['off', 'unlink'] as const) {
+      for (const [lookup, paid] of [[1, 0], [2, 1]] as const) {
+        let lookups = 0;
+        const access = {
+          get catalin() {
+            if (++lookups === lookup) void (change === 'off' ? store.setMemorySettings(user.id, project.id, { teach: 'off', teachers: [], auto: ['false-alarm'] }) : store.setGithub(user.id, project.id, null));
+            return 'write';
+          },
+        };
+        const { send, lessons, store, user, project, fake } = await ready({ access });
+        await store.setMemorySettings(user.id, project.id, { ...PUSH, auto: ['false-alarm'] });
+        await send(answer());
+        assert.equal(lookups, lookup);
+        assert.equal(fake.messages.length, paid, `${change} ${lookup}`);
+        assert.deepEqual(await lessons(), []);
+        assert.deepEqual(fake.replies, []);
+      }
+    }
+  });
+
+  it('learns nothing while the memory is not open', async () => {
+    const { hook, settle, store, user, project, fake, call } = await setup({ reply: LESSON }, { reviewMemory: false });
+    await store.setGithub(user.id, project.id, { installationId: 42, repo: 'acme/shop' });
+    await store.setMemorySettings(user.id, project.id, PUSH);
+    await call('PUT', `/api/projects/${project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
+    assert.deepEqual(await (await hook('pull_request_review_comment', answer())).json(), { ignored: true });
+    await settle();
+    assert.equal(fake.messages.length, 0);
+  });
+
+  it('learns nothing when the repository was unlinked while the model was reading', async () => {
+    const ctx = await onCredits(async () => {
+      await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/blog' });
+      return LESSON;
+    });
+    assert.deepEqual(await ctx.send(answer()), []);
+    assert.deepEqual(ctx.asked, ['main']);
+  });
+
+  it('remembers the linked repository of a lesson the owner types in, and saves nothing when GitHub is down', async () => {
+    const { call, project, fake } = await ready();
+    const add = () => call('POST', `/api/projects/${project.id}/memory`, { text: 'Prices are in cents.', kind: 'fact' });
+    assert.deepEqual((await (await add()).json()).lesson.repo, { id: 77, private: true });
+    fake.githubFail = 'token';
+    assert.equal((await add()).status, 502);
+  });
+
+  it('asks no model about bots, short answers, edits, new threads and answers to someone else', async () => {
+    const { send, fake } = await ready();
+    for (const payload of [
+      answer({ user: { login: 'versimo[bot]', type: 'Bot' } }),
+      answer({ body: 'Fixed, thanks!' }),
+      answer({ body: '> The gateway already checks this for every route.\n\nOk' }),
+      answer({ in_reply_to_id: undefined }),
+      answer({}, { action: 'edited' }),
+      answer({}, { repository: { id: 78, full_name: 'acme/blog' } }),
+    ]) {
+      assert.deepEqual(await send(payload), { ignored: true });
+    }
+    fake.pointBy = 'coderabbitai[bot]';
+    await send(answer());
+    assert.equal(fake.messages.length, 0);
+    assert.equal(fake.replies.length, 0);
+  });
+
+  it('says nothing when there is no lesson, or the model answers with something else', async () => {
+    const secret = JSON.stringify({ lesson: { text: `Use the key ghp_${'aB3'.repeat(12)}`, kind: 'fact', path: null } });
+    for (const reply of ['{"lesson": null}', 'No lesson here', '[]', '{"lesson": {"text": "x", "kind": "rule"}}', secret]) {
+      const { send, lessons, fake } = await ready({ reply });
+      await send(answer());
+      assert.equal(fake.messages.length, 1);
+      assert.deepEqual(await lessons(), []);
+      assert.deepEqual(fake.replies, []);
+    }
+  });
+});
 
 describe('free AI credits', () => {
   const month = (at: Date) => `${at.toISOString().slice(0, 7)}-01`;
