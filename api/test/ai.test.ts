@@ -907,7 +907,7 @@ describe('free AI credits', () => {
     };
     const long = FREE_ALL_CLEAR_MAX_BYTES + 1;
     assert.equal(await ask('Looks good', long - 1), 'Looks good');
-    for (const reply of ['Looks good', '**Looks good**', '## Looks good.']) assert.equal(await ask(reply, long), NO_ALL_CLEAR);
+    for (const reply of ['Looks good', '**Looks good**', '## Looks good.', '_Looks good_', '`Looks good`', '> Looks good', '"Looks good"', '- Looks good']) assert.equal(await ask(reply, long), NO_ALL_CLEAR);
     assert.equal(await ask('Looks good\n\nNothing to raise.', long), `${NO_ALL_CLEAR}\n\nNothing to raise.`);
     const finding = 'Needs changes\n- src/a.ts:1 the rest looks good';
     assert.equal(await ask(finding, long), finding);
@@ -1060,8 +1060,8 @@ describe('free AI credits', () => {
     const ask = (status: string, out: unknown[] = output) =>
       workersAi({ run: async () => ({ output: out, status, usage: { input_tokens: 5, output_tokens: 2 } }) }).run({ system: 's', prompt: 'p', maxTokens: 9 });
     assert.deepEqual(await ask('completed'), { text: 'Looks good', cutOff: false, inputTokens: 5, outputTokens: 2 });
-    assert.deepEqual(await ask('incomplete', output.slice(0, 1)), { text: '', cutOff: true, inputTokens: 5, outputTokens: 2 });
-    await assert.rejects(ask('completed', output.slice(0, 1)), /no answer/);
+    assert.equal((await ask('incomplete')).cutOff, true);
+    for (const status of ['completed', 'incomplete']) await assert.rejects(ask(status, output.slice(0, 1)), /no answer/);
   });
 
   it('stops a backup call whose answer starts and then stalls', async () => {

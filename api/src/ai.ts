@@ -181,7 +181,7 @@ export async function reviewPullRequest(link: AiLink, input: ReviewInput, doFetc
     const answer = await askFree(link.free.model, FREE_SYSTEM, prompt, FREE_REVIEW_MAX_TOKENS, spent);
     if (!answer.text) return { kind: 'refused' };
     const long = bytes(input.diff) > FREE_ALL_CLEAR_MAX_BYTES;
-    return { kind: 'review', text: long ? answer.text.replace(/^[#* ]*looks good\b[*.! ]*/i, NO_ALL_CLEAR) : answer.text, model: 'free' };
+    return { kind: 'review', text: long ? answer.text.replace(/^[\s`*_"'#>–—-]*looks good(?![a-z])[`*_"'.! ]*/i, NO_ALL_CLEAR) : answer.text, model: 'free' };
   }
   const q = QUALITIES[link.quality];
   const client = new Anthropic({ apiKey: link.apiKey, baseURL: BASE_URL, fetch: doFetch });

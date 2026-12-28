@@ -98,7 +98,8 @@ export function workersAi(ai: WorkersAiBinding, timeoutMs = FREE_TIMEOUT_MS, mod
         const count = (n: unknown) => (typeof n === 'number' && n >= 0 ? n : undefined);
         const text = answerText(answer);
         const cutOff = answer?.choices?.[0]?.finish_reason === 'length' || answer?.status === 'incomplete';
-        if (!text && !cutOff) throw new Error('Workers AI gave no answer');
+        // All thinking and no answer counts as a failure, so the backup is tried or the credit goes back.
+        if (!text) throw new Error('Workers AI gave no answer');
         return {
           text,
           cutOff,
