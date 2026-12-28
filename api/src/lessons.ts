@@ -239,7 +239,7 @@ export const ownWords = (reply: string): string =>
 export const tooShortToTeach = (reply: string): boolean => (reply.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;
 
 /** What Versimo answers in the thread. */
-export const taughtReply = (lesson: Lesson, where: string): string =>
+export const taughtReply = (lesson: Lesson): string =>
   lesson.status === 'live'
-    ? `Noted for later reviews: “${plain(lesson.text)}” You can change or delete it [in Versimo](${where}).`
-    : `Noted, and not used until the project's owner says yes [in Versimo](${where}): “${plain(lesson.text)}”`;
+    ? `Noted for later reviews: “${plain(lesson.text)}”`
+    : `Noted, and not used until the project's owner says yes: “${plain(lesson.text)}”`;

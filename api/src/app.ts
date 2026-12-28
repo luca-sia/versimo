@@ -1615,7 +1615,7 @@ export function createApp(deps: Deps) {
       repo: about,
     });
     if (!lesson || typeof lesson === 'string') return;
-    await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson, `${config.appOrigin}/app`));
+    await app.replyTo(installationId, repo, Number(payload.pull_request.number), comment.in_reply_to_id, taughtReply(lesson));
   }
 
   /**

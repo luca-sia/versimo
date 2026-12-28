@@ -895,7 +895,8 @@ describe('learning from answers to review comments', () => {
     assert.equal(fake.messages[0].body.model, 'claude-haiku-5-5');
     assert.match(fake.messages[0].body.messages[0].content, /has no sign-in check[\s\S]*already checks this/);
     assert.equal(fake.replies.length, 1);
-    assert.match(fake.replies[0]!, /^Noted, and not used until the project's owner says yes \[in Versimo\]\(https:\/\/versimo\.\S+\/app\): “The gateway checks/);
+    assert.match(fake.replies[0]!, /^Noted, and not used until the project's owner says yes: “The gateway checks/);
+    assert.doesNotMatch(fake.replies[0]!, /\/app/);
     await send(answer());
     assert.equal((await lessons()).length, 1);
     assert.equal(fake.replies.length, 1);
@@ -911,6 +912,7 @@ describe('learning from answers to review comments', () => {
     assert.match(fake.messages[0].body.messages[0].content, /1\. The gateway checks sign-in\./);
     assert.deepEqual((await lessons()).map((l) => [l.status, l.replaces]), [['live', old.id], ['replaced', null]]);
     assert.match(fake.replies[0]!, /^Noted for later reviews/);
+    assert.doesNotMatch(fake.replies[0]!, /\/app/);
   });
 
   it('learns only from people the project lets teach, and never from outsiders', async () => {
