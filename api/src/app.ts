@@ -1583,6 +1583,7 @@ export function createApp(deps: Deps) {
   /** Whether this person's answers teach the project. People who cannot push never do, whatever the setting. */
   async function mayTeach(installationId: number, repo: string, projectId: string, login: string): Promise<boolean> {
     const { teach, teachers } = await store.memorySettings(projectId);
+    if (teach === 'off') return false;
     if (teach === 'named' && !teachers.includes(login.toLowerCase())) return false;
     const permission = await github().permission(installationId, repo, login);
     return teach === 'admin' ? permission === 'admin' : permission !== 'none';
@@ -1605,6 +1606,8 @@ export function createApp(deps: Deps) {
       repo: about,
     });
     const input = { path: point.path, comment: point.body, reply, known };
+    // GitHub can deliver a reply twice, also at the same moment, and every model call costs the owner.
+    if (!(await store.claimAnswer(link.projectId, comment.id))) return;
     // The comment can quote a private lesson, so a private thread never goes to the backup provider.
     const call = await onCredit(link, started, (model) => teachUnits(model, input), (on, spent) => findLesson(on, input, doFetch, spent), !about.private);
     if (!('result' in call) || !call.result) return;

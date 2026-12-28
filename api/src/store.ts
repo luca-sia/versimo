@@ -221,6 +221,8 @@ export interface Store {
   liveLessons(projectId: string): Promise<Lesson[]>;
   /** Saves what the owner typed in, in force at once. `repo` is the linked repository, here and below. `linked` when a repository was linked while `repo` was read as none. Null when the project is not the owner's. */
   addLesson(ownerId: string, projectId: string, words: LessonWords, repo: LessonRepo | null, by: string | null): Promise<Lesson | 'full' | 'linked' | null>;
+  /** Marks a reply as sent to a model. False when it was before, or the project is gone, so nobody pays for one twice. */
+  claimAnswer(projectId: string, sourceId: number): Promise<boolean>;
   /**
    * Saves what a review comment taught: held for an answer, or in force when its kind is on auto. `seen` when
    * the comment taught before, `full` when there is no room. Null when the project is gone.

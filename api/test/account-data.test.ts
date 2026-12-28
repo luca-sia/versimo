@@ -156,7 +156,7 @@ describe('the account-data address', () => {
     assert.equal(data.projects[0].history[0].action, 'create');
     assert.deepEqual(data.projects[0].planRecords, [{ plan: 'free', record: plan('checkout') }]);
     assert.deepEqual(data.projects[0].reviewMemory.lessons.map((l: { text: string }) => l.text), ['The gateway checks sign-in.']);
-    assert.equal(data.projects[0].reviewMemory.settings.teach, 'push');
+    assert.equal(data.projects[0].reviewMemory.settings.teach, 'off');
     assert.equal(data.projects[0].aiInstructions, 'Check money maths first.');
     const text = JSON.stringify(answer);
     assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours') && !text.includes('Not yours.'));

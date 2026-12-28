@@ -165,11 +165,11 @@ Short lessons that a team taught, private to one project. Every review reads up 
 
 - A lesson is at most 300 characters and has a kind: `false-alarm`, `convention` or `fact`. Code, diffs and comment text are not kept, and anything that looks like a key or password is refused.
 - What a comment teaches is `held` until the owner answers. Yes puts it in force, no refuses it, amend changes the words first, and auto also stops asking about that kind in this project. A lesson on auto still waits when it would replace words the owner changed while the model was reading.
-- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, by the first API request of a day or any read of a memory, whichever project it is for, deleted ones at once.
+- One version is in force. An edit puts new words in its place and keeps the old ones as history. Replaced and refused lessons are deleted after 90 days, by the first API request of a day or any read of a memory, whichever project it is for, deleted ones at once. A reply is sent to a model once: GitHub's id of it is kept for the same 90 days, so a second delivery costs nothing.
 - A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. One typed in before a repository was linked belongs to the first one, as private, and that link is refused until GitHub says which repository it is. A public repository gets only lessons known to be from a public one, and unknown counts as private. Lessons go to the backup AI provider only when all of them were taught in public, and an answer in a private repository never does.
 - A project holds up to 200 lessons in force and 100 waiting.
 
-An answer to one of Versimo's own comments on a line can teach it. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, and bots never do. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events.
+An answer to one of Versimo's own comments on a line can teach it, once the owner turns that on in the settings. It is off for every project until then, also one that already has AI reviews. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, nobody when it says `off`, and bots never do. With `off`, reviews still read the lessons in force and answers cost nothing. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events.
 
 | Route | What it does |
 | --- | --- |
@@ -178,7 +178,7 @@ An answer to one of Versimo's own comments on a line can teach it. Only people w
 | `PUT /api/projects/:id/memory/:lesson` `{ text, kind, path? }` | Puts new words in force in its place |
 | `DELETE /api/projects/:id/memory/:lesson` | Deletes it at once |
 | `POST /api/projects/:id/memory/:lesson/answer` `{ answer }` | `yes`, `no`, `auto`, or `amend` with the new words |
-| `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin` or `named`, and `auto` holds the kinds that need no answer |
+| `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin`, `named` or `off` (the default), and `auto` holds the kinds that need no answer |
 
 ## AI review on your own key
 

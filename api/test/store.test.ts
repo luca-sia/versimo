@@ -88,7 +88,7 @@ function memoryContract(make: () => Promise<Store>) {
       await store.answerLesson(a.id, p.id, amend.id, { answer: 'amend', words: words('Two, better', { kind: 'convention', path: 'src' }) }, null, 'Cat');
       await store.answerLesson(a.id, p.id, auto.id, { answer: 'auto' }, null, 'Cat');
       assert.deepEqual(await live(store, p.id), ['Three', 'Two, better']);
-      assert.deepEqual((await store.memorySettings(p.id)).auto, ['fact']);
+      assert.deepEqual(await store.memorySettings(p.id), { teach: 'off', teachers: [], auto: ['fact'] }, 'auto turns no teaching on');
       const next = is(await store.teachLesson(p.id, taught('Four')));
       assert.equal(next.status, 'live');
       assert.equal(next.approvedBy, 'auto');
@@ -148,6 +148,15 @@ function memoryContract(make: () => Promise<Store>) {
       assert.equal(late.replaces, third.id);
       assert.equal(await store.deleteLesson(a.id, p.id, third.id), true);
       assert.equal((await store.listLessons(a.id, p.id)).find((l) => l.id === late.id)?.replaces, null);
+    });
+
+    it('lets one reply be read once, by each project', async () => {
+      const { store, p } = await people('claims');
+      const other = await people('claims-other');
+      assert.deepEqual((await Promise.all([1, 2, 3].map(() => store.claimAnswer(p.id, 900)))).filter(Boolean), [true]);
+      assert.equal(await store.claimAnswer(p.id, 901), true);
+      assert.equal(await other.store.claimAnswer(other.p.id, 900), true);
+      assert.equal(await store.claimAnswer('00000000-0000-4000-8000-000000000000', 900), false);
     });
 
     it('keeps every change when several arrive at once', async () => {
@@ -217,14 +226,17 @@ function memoryContract(make: () => Promise<Store>) {
 
     it('keeps the settings, and deletes everything with the project', async () => {
       const { store, a, p } = await people('settings');
-      assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
+      assert.deepEqual(await store.memorySettings(p.id), { teach: 'off', teachers: [], auto: [] });
+      const off = { teach: 'off' as const, teachers: [], auto: [] };
+      assert.equal(await store.setMemorySettings(a.id, p.id, off), true);
+      assert.deepEqual(await store.memorySettings(p.id), off);
       const settings = { teach: 'named' as const, teachers: ['dana', 'cat'], auto: ['false-alarm' as const] };
       assert.equal(await store.setMemorySettings(a.id, p.id, settings), true);
       assert.deepEqual(await store.memorySettings(p.id), settings);
       await store.addLesson(a.id, p.id, words('Mine'), null, null);
       await store.deleteProject(a.id, p.id);
       assert.deepEqual(await store.liveLessons(p.id), []);
-      assert.deepEqual(await store.memorySettings(p.id), { teach: 'push', teachers: [], auto: [] });
+      assert.deepEqual(await store.memorySettings(p.id), { teach: 'off', teachers: [], auto: [] });
       assert.equal(await store.teachLesson(p.id, taught('Late')), null);
     });
 
@@ -1177,6 +1189,7 @@ if (url) {
         grant all on all tables in schema public to ${owner};
         alter schema review owner to ${owner};
         alter table review.lessons owner to ${owner};
+        alter table review.answers owner to ${owner};
         alter table review.settings owner to ${owner};`).simple();
     });
     after(() => asOwner.end());
@@ -1220,9 +1233,12 @@ if (url) {
           insert into review.lessons (project_id, kind, body, status, ended_at)
           values (${quiet.id}, 'fact', ${text}, 'replaced', now() - make_interval(days => ${days}))`;
       }
+      for (const days of [89, 91]) await sql`insert into review.answers values (${quiet.id}, ${days}, now() - make_interval(days => ${days}))`;
       await store.liveLessons(busy.id);
       const left = await sql`select body from review.lessons where project_id = ${quiet.id}`;
       assert.deepEqual(left.map((r) => r.body), ['Kept']);
+      const answers = await sql`select source_id::int as id from review.answers where project_id = ${quiet.id}`;
+      assert.deepEqual(answers.map((r) => r.id), [89]);
     });
   });
 

@@ -202,7 +202,8 @@ export class PgStore implements Store {
     const saved = await this.inMemory(projectId, ownerId, async (tx) => {
       if (link?.repo) {
         if (repoId === undefined) {
-          const [loose] = await tx`select 1 from review.lessons where project_id = ${projectId} and repo_id is null limit 1`;
+          const [loose] = await tx`select 1 from review.lessons where project_id = ${projectId} and repo_id is null
+            and (ended_at is null or ended_at > now() - make_interval(days => ${LESSON_KEEP_DAYS})) limit 1`;
           if (loose) return 'untied' as const;
         } else {
           await tx`update review.lessons set repo_id = ${repoId}, repo_private = true where project_id = ${projectId} and repo_id is null`;
@@ -364,6 +365,7 @@ export class PgStore implements Store {
     await this.sql.begin(async (tx) => {
       await tx`select set_config('review.clean_up', 'on', true)`;
       await tx`delete from review.lessons where ended_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
+      await tx`delete from review.answers where read_at <= now() - make_interval(days => ${LESSON_KEEP_DAYS})`;
     });
   }
 
@@ -394,6 +396,15 @@ export class PgStore implements Store {
         values (${projectId}, ${words.kind}, ${words.text}, ${words.path}, 'live', ${repo?.id ?? null}, ${repo?.private ?? null}, ${by}) returning *`;
       return toLesson(row!);
     });
+  }
+
+  async claimAnswer(projectId: string, sourceId: number): Promise<boolean> {
+    const claimed = await this.inMemory(projectId, null, async (tx) => {
+      const rows = await tx`
+        insert into review.answers (project_id, source_id) values (${projectId}, ${sourceId}) on conflict do nothing returning source_id`;
+      return rows.length > 0;
+    });
+    return claimed ?? false;
   }
 
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {

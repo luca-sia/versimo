@@ -1,3 +1,5 @@
+import { gitPath } from './review-points.js';
+
 /**
  * The memory of AI reviews: short lessons a team taught, private to one project. A lesson counts only once
  * the owner said yes to it, or answered A (auto) to its kind before.
@@ -43,15 +45,16 @@ export interface TaughtLesson extends LessonWords {
 export const repoAfterEdit = (old: LessonRepo | null, now: LessonRepo | null): LessonRepo | null =>
   old ? { id: old.id, private: old.private || now?.private !== false } : now;
 
-export const TEACH = ['push', 'admin', 'named'] as const;
+export const TEACH = ['push', 'admin', 'named', 'off'] as const;
 export interface MemorySettings {
-  /** Whose replies teach: everyone who can push, admins only, or the people in `teachers`. */
+  /** Whose replies teach: everyone who can push, admins only, the people in `teachers`, or nobody. */
   teach: (typeof TEACH)[number];
   teachers: string[];
   /** Kinds that go live without asking. */
   auto: LessonKind[];
 }
-export const DEFAULT_MEMORY_SETTINGS: MemorySettings = { teach: 'push', teachers: [], auto: [] };
+/** Nobody teaches until the owner chooses, because an answer goes to the AI provider on the owner's key or credits. */
+export const DEFAULT_MEMORY_SETTINGS: MemorySettings = { teach: 'off', teachers: [], auto: [] };
 
 export type LessonAnswer = { answer: 'yes' | 'no' | 'auto' } | { answer: 'amend'; words: LessonWords };
 
@@ -131,7 +134,7 @@ const wordsOf = (text: string): Set<string> =>
  * public one. A lesson about another repository is never used.
  */
 export function pickLessons(lessons: readonly Lesson[], change: { title: string; diff: string; repo: LessonRepo }): Lesson[] {
-  const files = [...change.diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].flatMap((m) => [m[1]!, m[2]!]);
+  const files = [...change.diff.matchAll(/^diff --git ("a\/(?:[^"\\\n]|\\.)*"|a\/.+?) ("b\/(?:[^"\\\n]|\\.)*"|b\/.+)$/gm)].flatMap((m) => [m[1]!, m[2]!].map((name) => gitPath(name).slice(2)));
   const changed = change.diff.split('\n').filter((row) => /^[+-]/.test(row));
   const seen = wordsOf([change.title, ...files, ...changed].join('\n'));
   return lessons

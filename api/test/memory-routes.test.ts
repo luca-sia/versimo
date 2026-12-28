@@ -45,7 +45,7 @@ async function setup() {
 describe('the review memory routes', () => {
   it('adds, lists, edits and deletes a lesson', async () => {
     const { call } = await setup();
-    assert.deepEqual((await call('GET')).body, { lessons: [], settings: { teach: 'push', teachers: [], auto: [] } });
+    assert.deepEqual((await call('GET')).body, { lessons: [], settings: { teach: 'off', teachers: [], auto: [] } });
     const added = await call('POST', '', { text: ' Prices are in cents. ', kind: 'fact', path: 'src/pay/' });
     assert.equal(added.status, 201);
     const { lesson } = added.body;

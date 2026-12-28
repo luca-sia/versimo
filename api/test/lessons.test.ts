@@ -75,6 +75,7 @@ describe('the words of a lesson', () => {
 
 describe('memory settings', () => {
   it('takes known values only', () => {
+    assert.deepEqual(memorySettings({ teach: 'off', teachers: [], auto: [] }), { teach: 'off', teachers: [], auto: [] });
     assert.deepEqual(memorySettings({ teach: 'named', teachers: ['Dana', 'dana'], auto: ['fact', 'fact'] }), { teach: 'named', teachers: ['dana'], auto: ['fact'] });
     for (const bad of [
       { teach: 'all', teachers: [], auto: [] },
@@ -90,6 +91,13 @@ describe('memory settings', () => {
 
 describe('the lessons a review reads', () => {
   const pick = (lessons: Lesson[], isPublic = false) => pickLessons(lessons, { title: 'Round totals', diff, repo: repo(!isPublic) }).map((l) => l.text);
+
+  it('finds the lessons about a file whose name git writes in quotes', () => {
+    const about = lesson('Prices are in cents.', { path: 'src/café.ts', repo: repo(true) });
+    for (const header of ['"a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"', 'a/src/cafe.ts "b/src/caf\\303\\251.ts"', '"a/src/caf\\303\\251.ts" b/src/cafe.ts']) {
+      assert.equal(pickLessons([about], { title: '', diff: `diff --git ${header}`, repo: repo(true) }).length, 1, header);
+    }
+  });
 
   it('takes those about a changed folder first, then those that share words, and no others', () => {
     assert.deepEqual(

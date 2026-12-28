@@ -874,9 +874,11 @@ describe('learning from answers to review comments', () => {
     },
     ...event,
   });
+  const PUSH = { teach: 'push' as const, teachers: [], auto: [] };
   async function ready(over: Partial<Fake> = {}) {
     const ctx = await setup({ reply: LESSON, ...over });
     await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
+    await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, PUSH);
     await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'best', apiKey: GOOD_KEY });
     const send = async (payload: unknown) => {
       const res = await (await ctx.hook('pull_request_review_comment', payload)).json();
@@ -885,6 +887,15 @@ describe('learning from answers to review comments', () => {
     };
     return { ...ctx, send, lessons: () => ctx.store.listLessons(ctx.user.id, ctx.project.id) };
   }
+
+  it('asks no model until the owner turns learning on, on a project that already has AI reviews', async () => {
+    const { send, lessons, fake, store, user, project } = await ready();
+    await store.setMemorySettings(user.id, project.id, await setup().then((fresh) => fresh.store.memorySettings(fresh.project.id)));
+    await send(answer());
+    assert.equal(fake.messages.length, 0);
+    assert.deepEqual(fake.replies, []);
+    assert.deepEqual(await lessons(), []);
+  });
 
   it('holds the lesson, says so in the thread, and learns once from one comment', async () => {
     const { send, lessons, fake } = await ready();
@@ -903,6 +914,15 @@ describe('learning from answers to review comments', () => {
     await send(answer());
     assert.equal((await lessons()).length, 1);
     assert.equal(fake.replies.length, 1);
+    assert.equal(fake.messages.length, 1);
+  });
+
+  it('pays once for a reply that teaches nothing and arrives twice at the same moment', async () => {
+    const { hook, settle, lessons, fake } = await ready({ reply: '{"lesson": null}' });
+    await Promise.all([answer(), answer()].map((payload) => hook('pull_request_review_comment', payload)));
+    await settle();
+    assert.equal(fake.messages.length, 1);
+    assert.deepEqual(await lessons(), []);
   });
 
   it('replaces an older lesson at once when its kind is on auto', async () => {
@@ -926,6 +946,7 @@ describe('learning from answers to review comments', () => {
       ['push', [], 'stranger', false],
       ['admin', [], 'catalin', false],
       ['admin', [], 'boss', true],
+      ['off', [], 'boss', false],
       ['named', ['catalin'], 'Catalin', true],
       ['named', ['catalin'], 'boss', false],
       ['named', ['reader'], 'reader', false],
@@ -941,6 +962,7 @@ describe('learning from answers to review comments', () => {
   async function onCredits(primary: () => Promise<string>, asked: string[] = []) {
     const model = (name: string, run: () => Promise<string>) => ({ units: () => 0, run: async () => (asked.push(name), { text: await run(), cutOff: false }) });
     const ctx = await setup({}, { aiCredits: { model: model('main', primary), backup: model('backup', async () => LESSON), dailyCap: 8000 } });
+    await ctx.store.setMemorySettings(ctx.user.id, ctx.project.id, PUSH);
     await ctx.store.setGithub(ctx.user.id, ctx.project.id, { installationId: 42, repo: 'acme/shop' });
     await ctx.call('PUT', `/api/projects/${ctx.project.id}/ai`, { quality: 'fast' });
     const send = async (payload: unknown) => {

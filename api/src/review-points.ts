@@ -23,6 +23,17 @@ export const MAX_LINE_COMMENTS = 20;
 /** Free reviews raise more false alarms, so they get fewer. */
 export const MAX_FREE_LINE_COMMENTS = 5;
 
+const ESCAPES: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+
+/** A file name as git writes it in a diff. One with accents or quotes stands in quotes, each byte outside ASCII as an octal number. */
+export function gitPath(name: string): string {
+  if (!/^".*"$/.test(name)) return name;
+  const bytes = [...name.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/g)].map(([, octal, escaped, text]) =>
+    octal ? Buffer.of(parseInt(octal, 8)) : Buffer.from(text ?? ESCAPES[escaped!] ?? escaped!),
+  );
+  return Buffer.concat(bytes).toString('utf8');
+}
+
 /** The lines of the new version that a diff shows, by file. GitHub takes comments only on these. */
 export function linesInDiff(diff: string): Map<string, Map<number, string>> {
   const files = new Map<string, Map<number, string>>();
@@ -48,7 +59,10 @@ export function linesInDiff(diff: string): Map<string, Map<number, string>> {
       at = Number(hunk[2]);
       after = Number(hunk[3] ?? 1);
     } else if (row.startsWith('diff --git ')) lines = undefined;
-    else if (row.startsWith('+++ b/')) files.set(row.slice(6).trimEnd(), (lines = new Map()));
+    else if (row.startsWith('+++ ')) {
+      const name = gitPath(row.slice(4).trimEnd());
+      if (name.startsWith('b/')) files.set(name.slice(2), (lines = new Map()));
+    }
   }
   return files;
 }
@@ -80,11 +94,13 @@ function quotes(point: string): string[] {
 /**
  * The line a point is about. Models often miscount lines, so the code a point quotes decides when the line
  * it names holds none of it: the first quote found in the file wins, at the place nearest to the named line.
- * A bare name is not enough, because it also matches where the function starts, and neither is the file's own name.
+ * A bare name is not enough, because it also matches where the function starts, and neither is the name of a file
+ * in the change, because it also matches where that file is imported.
  */
-function settle(point: string, path: string, named: number, lines: Map<number, string>): number | null {
-  const file = path.toLowerCase();
-  const quoted = quotes(point).filter((code) => code.toLowerCase().replace(/:L?\d+(?:-L?\d+)?$/i, '') !== file);
+function settle(point: string, path: string, named: number, files: Map<string, Map<number, string>>): number | null {
+  const lines = files.get(path)!;
+  const names = [...files.keys()].map((f) => f.toLowerCase()).flatMap((f) => [f, f.slice(f.lastIndexOf('/') + 1)]);
+  const quoted = quotes(point).filter((code) => !names.includes(code.toLowerCase().replace(/:L?\d+(?:-L?\d+)?$/i, '')));
   if (quoted.some((code) => lines.get(named)?.includes(code))) return named;
   for (const code of quoted) {
     const holding = [...lines].filter(([, text]) => text.includes(code)).map(([line]) => line);
@@ -181,7 +197,7 @@ export function splitReview(
   for (const { point, rows } of blocks) {
     const found = point ? place.exec(rows.join('\n')) : null;
     const path = found && fileNamed(found[1]!, files);
-    const line = path ? settle(rows.join('\n'), path, Number(found[2]), files.get(path)!) : null;
+    const line = path ? settle(rows.join('\n'), path, Number(found[2]), files) : null;
     const comment = path && line !== null ? { path, line, body: unlist(rows) } : null;
     if (comment && comments.length < room && !comments.some((c) => c.path === comment.path && c.line === comment.line) && !commentedOn(comment, files, earlier)) comments.push(comment);
     else kept.push(rows.join('\n').trimEnd());

@@ -64,6 +64,7 @@ export class MemoryStore implements Store {
   })[] = [];
   private lessons: (Lesson & { projectId: string; sourceId: number | null })[] = [];
   private memory = new Map<string, MemorySettings>();
+  private answersRead = new Set<string>();
   private credits = new Map<string, Map<string, number>>();
   private creditDays = new Map<string, number>();
   private ids = 0;
@@ -607,7 +608,7 @@ export class MemoryStore implements Store {
       approvedBy: null,
       createdAt: new Date().toISOString(),
       endedAt: null,
-      ...over,
+      ...structuredClone(over),
       projectId,
       sourceId,
     };
@@ -637,6 +638,13 @@ export class MemoryStore implements Store {
     if (!repo && this.projects.get(projectId)?.github?.repo) return 'linked';
     if (this.lessonsOf(projectId, 'live').length >= MAX_LIVE_LESSONS) return 'full';
     return this.newLesson(projectId, words, { status: 'live', repo, approvedBy: by });
+  }
+
+  async claimAnswer(projectId: string, sourceId: number): Promise<boolean> {
+    const key = `${projectId} ${sourceId}`;
+    if (!this.projects.has(projectId) || this.answersRead.has(key)) return false;
+    this.answersRead.add(key);
+    return true;
   }
 
   async teachLesson(projectId: string, taught: TaughtLesson): Promise<Lesson | 'seen' | 'full' | null> {
