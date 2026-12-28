@@ -1459,7 +1459,7 @@ export function createApp(deps: Deps) {
     if ('result' in call) {
       const { result } = call;
       if (result.kind === 'review') {
-        if (splitReview(result.text, diff).comments.length) {
+        if (!result.whole && splitReview(result.text, diff).comments.length) {
           // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
           const earlier = await app.earlierComments(installationId, repo, number).catch((error: unknown) => {
             logFailure('ai_review_earlier', error);

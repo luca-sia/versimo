@@ -3,15 +3,16 @@ import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
 import {
-  FREE_ALL_CLEAR_MAX_BYTES,
   FREE_MAX_GUIDE_BYTES,
   FREE_MAX_INPUT_BYTES,
   FREE_SYSTEM,
+  FREE_VERDICT_MAX_BYTES,
   MAX_DIFF_CHARS,
   MAX_GUIDE_BYTES,
   nextPatch,
-  NO_ALL_CLEAR,
+  NO_POINTS,
   patchFits,
+  POINTS_TO_CHECK,
   reviewComment,
   reviewFits,
   reviewPullRequest,
@@ -583,7 +584,7 @@ describe('the repository guide in a review', () => {
     for (const [left, read] of [[3_000, true], [100, false], [0, false]] as const) {
       const { system, prompt, comment } = await reviewed(guide, { free: true, diff: 'x'.repeat(FREE_MAX_INPUT_BYTES - taken - left) });
       assert.ok(Buffer.byteLength(system + prompt) <= FREE_MAX_INPUT_BYTES);
-      assert.ok(comment.startsWith(NO_ALL_CLEAR));
+      assert.ok(comment.startsWith(NO_POINTS));
       assert.equal(/the start of AGENTS\.md/.test(comment), read);
     }
   });
@@ -890,6 +891,17 @@ describe('free AI credits', () => {
     }
   });
 
+  it('puts nothing on a line of a long change on free credits', async () => {
+    const rows = Array.from({ length: 400 }, (_, i) => `+const row${i + 1} = ${i + 1};`);
+    const diff = `diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1,400 @@\n${rows.join('\n')}\n`;
+    const { review, fake } = await ready(undefined, { diff }, freeAi({ reply: 'Needs changes\n- x.ts:1 point 1.' }));
+    await review();
+    assert.equal(fake.reviews.length, 1);
+    const { body, comments } = fake.reviews[0]!.body;
+    assert.equal(comments, undefined);
+    assert.ok(body.startsWith(`${POINTS_TO_CHECK}\n\n- x.ts:1 point 1.`));
+  });
+
   it('stops using a saved opt in once switched off', async () => {
     const { store, user, project, hook, call, path, fake } = await ready({});
     await store.setAi(user.id, project.id, { quality: 'fast', sealedKey: null });
@@ -966,19 +978,22 @@ describe('free AI credits', () => {
     assert.ok(reviewUnits(model, big) <= FREE_NEURONS_PER_DAY);
   });
 
-  it('never gives a long change the all clear on a free credit', async () => {
+  it('gives a long change no verdict on a free credit', async () => {
     const ask = async (reply: string, size: number) => {
       const model = workersAi({ run: async () => ({ choices: [{ message: { content: reply } }] }) });
       const input = { repo: 'acme/shop', title: 'Change', body: '', diff: 'a'.repeat(size) };
       const result = await reviewPullRequest({ quality: 'fast', free: { ownerId: 'someone', model } }, input, fetch);
       return result.kind === 'review' ? result.text : result.kind;
     };
-    const long = FREE_ALL_CLEAR_MAX_BYTES + 1;
+    const long = FREE_VERDICT_MAX_BYTES + 1;
     assert.equal(await ask('Looks good', long - 1), 'Looks good');
-    for (const reply of ['Looks good', '**Looks good**', '## Looks good.', '_Looks good_', '`Looks good`', '> Looks good', '"Looks good"', '- Looks good']) assert.equal(await ask(reply, long), NO_ALL_CLEAR);
-    assert.equal(await ask('Looks good\n\nNothing to raise.', long), `${NO_ALL_CLEAR}\n\nNothing to raise.`);
-    const finding = 'Needs changes\n- src/a.ts:1 the rest looks good';
-    assert.equal(await ask(finding, long), finding);
+    for (const reply of ['Looks good', '**Looks good**', '## Looks good.', '_Looks good_', '`Looks good`', '> Looks good', '"Looks good"', '- Looks good']) assert.equal(await ask(reply, long), NO_POINTS);
+    assert.equal(await ask('Looks good\n\nNothing to raise.', long), `${NO_POINTS}\n\nNothing to raise.`);
+    const point = '- src/a.ts:1 the rest looks good';
+    assert.equal(await ask(`Needs changes\n${point}`, long - 1), `Needs changes\n${point}`);
+    for (const first of ['Needs changes\n', '**Needs changes**\n\n', '## Needs changes.\n', 'Needs changes: ', '']) {
+      assert.equal(await ask(`${first}${point}`, long), `${POINTS_TO_CHECK}\n\n${point}`);
+    }
   });
 
   it('runs free credits at fast quality only', async () => {
