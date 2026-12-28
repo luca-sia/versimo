@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Variants to compare, such as now,now-low. Empty runs the usual check
+        description: Variants to compare, such as now,now-medium. Empty runs the usual check
         type: string
         default: ''
       runs:

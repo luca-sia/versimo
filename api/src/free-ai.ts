@@ -47,8 +47,15 @@ export interface WorkersModel {
   extra?: Record<string, unknown>;
 }
 
-/** Reviews. Found more bugs than GLM with fewer false alarms in ai-compare, at a much higher cost in neurons. */
-export const REVIEW_MODEL: WorkersModel = { id: '@cf/openai/gpt-oss-120b', rates: [31_818, 68_182] };
+/**
+ * Reviews. Found more bugs than GLM with fewer false alarms in ai-compare, at a much higher cost in neurons.
+ * With its usual thinking it spent the whole answer on a change of ordinary size, and took 59 seconds.
+ */
+export const REVIEW_MODEL: WorkersModel = {
+  id: '@cf/openai/gpt-oss-120b',
+  rates: [31_818, 68_182],
+  extra: { reasoning_effort: 'low' },
+};
 /** Patch drafts, which can be too long for the slower model to finish in time. */
 export const PATCH_MODEL: WorkersModel = {
   id: '@cf/zai-org/glm-4.7-flash',
@@ -91,7 +98,8 @@ export function workersAi(ai: WorkersAiBinding, timeoutMs = FREE_TIMEOUT_MS, mod
         const count = (n: unknown) => (typeof n === 'number' && n >= 0 ? n : undefined);
         const text = answerText(answer);
         const cutOff = answer?.choices?.[0]?.finish_reason === 'length' || answer?.status === 'incomplete';
-        if (!text && !cutOff) throw new Error('Workers AI gave no answer');
+        // All thinking and no answer counts as a failure, so the backup is tried or the credit goes back.
+        if (!text) throw new Error('Workers AI gave no answer');
         return {
           text,
           cutOff,

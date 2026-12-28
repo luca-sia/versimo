@@ -6,7 +6,7 @@
  * It stops before a round that could take it over MAX_NEURONS. Those come from the same 10,000 free
  * neurons a day as the app's free reviews, so do not run it twice on one day with a full budget.
  *
- *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-low 3
+ *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run ai-compare -- now,now-medium 3
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -202,11 +202,11 @@ interface Variant {
 
 const GLM = { model: PATCH_MODEL.id, rates: PATCH_MODEL.rates };
 const quiet = PATCH_MODEL.extra;
-const NOW = { model: REVIEW_MODEL.id, rates: REVIEW_MODEL.rates, system: FREE_SYSTEM };
+const NOW = { model: REVIEW_MODEL.id, rates: REVIEW_MODEL.rates, system: FREE_SYSTEM, extra: REVIEW_MODEL.extra };
 
 export const VARIANTS: Readonly<Record<string, Variant>> = {
   now: NOW,
-  'now-low': { ...NOW, extra: { reasoning_effort: 'low' } },
+  'now-medium': { ...NOW, extra: { reasoning_effort: 'medium' } },
   glm: { ...GLM, system: SYSTEM, extra: quiet },
   'glm-checked': { ...GLM, system: SYSTEM, check: CHECK, extra: quiet },
   'every-function': { ...GLM, system: EVERY_FUNCTION, extra: quiet },
@@ -345,7 +345,7 @@ export async function compare(binding: WorkersAiBinding, names: readonly string[
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
-  const [names = 'now,now-low', runs = '3'] = process.argv.slice(2);
+  const [names = 'now,now-medium', runs = '3'] = process.argv.slice(2);
   // A slow answer is still counted, and reported as over the limit. A stuck one ends the call.
   const patient: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(60_000) });
   const work =

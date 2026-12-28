@@ -46,10 +46,10 @@ describe('comparing review prompts', () => {
     assert.ok(large!.input.diff.includes(`+      ${LARGE_BUG.wrong}`));
     assert.ok(!large!.input.diff.includes(LARGE_BUG.right));
     const ai = fake(ideal);
-    const report = await compare(ai, ['now', 'now-low'], 1);
+    const report = await compare(ai, ['now', 'now-medium'], 1);
     assert.equal(ai.calls.length, 18);
     assert.doesNotMatch(report, /Stopped/);
-    assert.deepEqual(ai.calls.slice(0, 2).map((c) => c.input.reasoning_effort), [undefined, 'low']);
+    assert.deepEqual(ai.calls.slice(0, 2).map((c) => c.input.reasoning_effort), ['low', 'medium']);
   });
 
   it('counts bugs found and false alarms apart', async () => {
