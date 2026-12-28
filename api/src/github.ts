@@ -1,5 +1,7 @@
 import { createAppJwt, createGitHub, getInstallationToken, type FileChange } from '../../src/github/index.js';
 
+import type { EarlierComment, LineComment } from './review-points.js';
+
 export interface GithubConfig {
   /** The GitHub App id. */
   appId: string;
@@ -19,6 +21,8 @@ export interface GithubConfig {
 
 /** A guide file is optional, so a slow answer is not waited for. */
 const GUIDE_TIMEOUT_MS = 4_000;
+/** Pages of 100 read from one list. */
+const MAX_PAGES = 50;
 
 /** The start of an answer as text, without downloading the rest. */
 async function readStart(res: Response, maxBytes: number): Promise<{ text: string; cut: boolean }> {
@@ -80,9 +84,10 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
     return (await getInstallationToken({ jwt, installationId, fetch: fetchWithSignal, apiUrl: api })).token;
   }
 
+  /** Up to 5,000 entries. What is past them is left out. */
   async function pages<T>(token: string, path: string, pick: (body: any) => T[]): Promise<T[]> {
     const out: T[] = [];
-    for (let page = 1; page <= 50; page++) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
       const sep = path.includes('?') ? '&' : '?';
       const res = await doFetch(`${api}${path}${sep}per_page=100&page=${page}`, { headers: headers(token) });
       if (!res.ok) throw new GithubStatusError(res.status, `GitHub ${path}: ${res.status}`);
@@ -245,15 +250,51 @@ export function githubApp(config: GithubConfig, doFetch: typeof fetch) {
       return { number: pr.number, url: pr.url };
     },
 
-    /** Posts a review comment that neither approves nor blocks. */
-    async commentReview(installationId: number, repo: string, number: number, commitId: string, body: string): Promise<void> {
+    /** The comments on lines that this app's earlier reviews left on the pull request, resolved ones too. */
+    async earlierComments(installationId: number, repo: string, number: number): Promise<EarlierComment[]> {
+      const token = await installationToken(installationId);
+      const all = await pages(
+        token,
+        `/repos/${repo}/pulls/${number}/comments`,
+        (b) =>
+          (b ?? []) as {
+            user?: { login?: string; type?: string } | null;
+            in_reply_to_id?: number;
+            path: string;
+            line?: number | null;
+            diff_hunk?: string;
+            body?: string;
+          }[],
+      );
+      // With some of them left out, a point could be made again.
+      if (all.length >= MAX_PAGES * 100) throw new Error(`Too many comments on ${repo}#${number}`);
+      return all
+        .filter((c) => c.user?.type === 'Bot' && c.user.login === `${config.slug}[bot]` && !c.in_reply_to_id)
+        // The hunk ends with the line the comment is on, after its "+" or space.
+        .map((c) => ({ path: c.path, line: c.line ?? null, code: (c.diff_hunk ?? '').split('\n').at(-1)!.slice(1), body: c.body ?? '' }));
+    },
+
+    /**
+     * Posts a review that neither approves nor blocks, with its comments on their lines. False when GitHub
+     * refuses the lines, for example because the branch has moved. Then nothing was posted.
+     */
+    async commentReview(
+      installationId: number,
+      repo: string,
+      number: number,
+      commitId: string,
+      body: string,
+      comments: readonly LineComment[] = [],
+    ): Promise<boolean> {
       const token = await installationToken(installationId);
       const res = await doFetch(`${api}/repos/${repo}/pulls/${number}/reviews`, {
         method: 'POST',
         headers: { ...headers(token), 'content-type': 'application/json' },
-        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body }),
+        body: JSON.stringify({ commit_id: commitId, event: 'COMMENT', body, ...(comments.length ? { comments: comments.map((c) => ({ ...c, side: 'RIGHT' })) } : {}) }),
       });
+      if (res.status === 422 && comments.length) return false;
       if (!res.ok) throw new Error(`GitHub review ${repo}#${number}: ${res.status}`);
+      return true;
     },
   };
 }

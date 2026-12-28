@@ -55,6 +55,7 @@ import {
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
+import { MAX_FREE_LINE_COMMENTS, MAX_LINE_COMMENTS, splitReview } from './review-points.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
@@ -1444,7 +1445,9 @@ export function createApp(deps: Deps) {
     const app = github();
     const number = Number(pull.number);
     const [diff, files] = await Promise.all([app.pullDiff(installationId, repo, number), repoGuide(installationId, repo)]);
-    const post = (text: string) => app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
+    const post = async (text: string) => {
+      await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text);
+    };
     const input = withGuide(link, { repo, title: String(pull.title ?? ''), body: String(pull.body ?? ''), diff, instructions: link.instructions }, files);
     if (!reviewFits(link, input)) return post(reviewComment({ kind: 'too-big' }, link));
     const call = await onCredit(
@@ -1453,7 +1456,24 @@ export function createApp(deps: Deps) {
       (model) => reviewUnits(model, input),
       (on, spent) => reviewPullRequest(on, input, doFetch, spent),
     );
-    if ('result' in call) return post(reviewComment(call.result, link, input.guide));
+    if ('result' in call) {
+      const { result } = call;
+      if (result.kind === 'review') {
+        if (splitReview(result.text, diff).comments.length) {
+          // Without the earlier comments a point could be made again on every push, so then it all goes in one comment.
+          const earlier = await app.earlierComments(installationId, repo, number).catch((error: unknown) => {
+            logFailure('ai_review_earlier', error);
+            return null;
+          });
+          if (earlier) {
+            const { body, comments } = splitReview(result.text, diff, { limit: link.free ? MAX_FREE_LINE_COMMENTS : MAX_LINE_COMMENTS, earlier });
+            const text = reviewComment({ ...result, text: body }, link, input.guide);
+            if (await app.commentReview(installationId, repo, number, String(pull.head?.sha ?? ''), text, comments)) return;
+          }
+        }
+      }
+      return post(reviewComment(result, link, input.guide));
+    }
     if ('slow' in call) return post(TOO_SLOW);
     if (!CREDIT_NOTE_ACTIONS.has(action)) return;
     if ('unavailable' in call) return post(UNAVAILABLE);

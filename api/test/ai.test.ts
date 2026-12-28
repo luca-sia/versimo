@@ -51,6 +51,10 @@ interface Fake {
   git: { method: string; path: string; body: any }[];
   messages: any[];
   reviews: { path: string; body: any }[];
+  /** GitHub answers 422 to a review with comments on lines. */
+  refuseLines?: boolean;
+  /** The comments on lines already on the pull request, or 'down' when GitHub cannot list them. */
+  comments?: object[] | 'down';
   calls: string[];
   /** What each person may do in acme/shop. Anyone else can read, as in a public repo. */
   access: Record<string, string>;
@@ -195,8 +199,13 @@ function fakes(over: Partial<Fake> = {}) {
         if (url.pathname.endsWith('/pulls')) return Response.json({ number: 9, html_url: 'https://github.com/acme/shop/pull/9', node_id: 'PR_9' }, { status: 201 });
         return Response.json({ sha: `sha${s.git.length}` }, { status: 201 });
       }
+      if (url.pathname === '/repos/acme/shop/pulls/7/comments' && method === 'GET') {
+        return s.comments === 'down' ? Response.json({}, { status: 502 }) : Response.json(s.comments ?? []);
+      }
       if (url.pathname === '/repos/acme/shop/pulls/7/reviews' && method === 'POST') {
-        s.reviews.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
+        const body = JSON.parse(String(init?.body));
+        if (s.refuseLines && body.comments) return Response.json({ message: 'Unprocessable Entity' }, { status: 422 });
+        s.reviews.push({ path: url.pathname, body });
         return Response.json({ id: 1 });
       }
     }
@@ -349,6 +358,51 @@ describe('AI review on pull requests', () => {
   });
 
   // Push access decides who is on the team, not author_association.
+  it('puts a point on the line it names, and posts it all as one comment when GitHub refuses the lines', async () => {
+    const diff = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n';
+    for (const refuseLines of [false, true]) {
+      const { hook, settle, fake } = await ready('balanced', { diff, refuseLines });
+      await hook('pull_request', pr());
+      await settle();
+      assert.equal(fake.reviews.length, 1);
+      const { body, comments, event, commit_id } = fake.reviews[0]!.body;
+      assert.equal(event, 'COMMENT');
+      assert.equal(commit_id, 'abc123');
+      assert.match(body, /balanced quality, on your own Anthropic key/);
+      if (refuseLines) {
+        assert.equal(comments, undefined);
+        assert.match(body, /^Needs changes\n- x\.ts:1 add a test/);
+      } else {
+        assert.deepEqual(comments, [{ path: 'x.ts', line: 1, side: 'RIGHT', body: 'x.ts:1 add a test' }]);
+        assert.match(body, /^Needs changes\n\n1 point is on the line it is about\./);
+      }
+    }
+  });
+
+  it('keeps a point in the review when its own earlier review commented on the line', async () => {
+    const diff = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const a = 1;\n';
+    const mine = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: null, diff_hunk: '@@ -0,0 +1 @@\n+const a = 1;', body: 'No test' };
+    const run = async (comments: Fake['comments']) => {
+      const { hook, settle, fake } = await ready('balanced', { diff, comments });
+      await hook('pull_request', pr());
+      await settle();
+      assert.equal(fake.reviews.length, 1);
+      return fake.reviews[0]!.body;
+    };
+    const again = await run([mine]);
+    assert.equal(again.comments, undefined);
+    assert.match(again.body, /^Needs changes\n- x\.ts:1 add a test/);
+    // A person's comment, a reply and a person who took the name do not count.
+    const others = [{ ...mine, user: { login: 'dana', type: 'User' } }, { ...mine, in_reply_to_id: 1 }, { ...mine, user: { login: 'versimo[bot]', type: 'User' } }];
+    assert.equal((await run(others)).comments.length, 1);
+    // When GitHub cannot list them, or every page of 50 is full, it all goes in one comment.
+    for (const unread of ['down', Array.from({ length: 100 }, () => others[0]!)] as const) {
+      const { body, comments } = await run(unread);
+      assert.equal(comments, undefined);
+      assert.match(body, /^Needs changes\n- x\.ts:1 add a test/);
+    }
+  });
+
   it('reviews a pull request when the author can push, whatever their association', async () => {
     for (const [association, permission] of [
       ['OWNER', 'admin'],
@@ -820,6 +874,20 @@ describe('free AI credits', () => {
     assert.deepEqual(await review(), { ignored: true });
     assert.deepEqual(fake.calls, []);
     assert.equal(ai.calls.length, 0);
+  });
+
+  it('puts at most 5 points of a free review on lines, counting those of earlier reviews', async () => {
+    const lines = Array.from({ length: 8 }, (_, i) => `const row${i + 1} = ${i + 1};`);
+    const diff = `diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1,8 @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+    const reply = `Needs changes\n${lines.map((_, i) => `- x.ts:${i + 1} point ${i + 1}.`).join('\n')}`;
+    const earlier = { user: { login: 'versimo[bot]', type: 'Bot' }, path: 'x.ts', line: 1, diff_hunk: `@@ -0,0 +1,8 @@\n+${lines[0]}`, body: 'Wrong' };
+    for (const [comments, on] of [[[], [1, 2, 3, 4, 5]], [[earlier], [2, 3, 4, 5]]] as const) {
+      const { review, fake } = await ready(undefined, { diff, comments: [...comments] }, freeAi({ reply }));
+      await review();
+      const { body, comments: posted } = fake.reviews[0]!.body;
+      assert.deepEqual(posted.map((c: { line: number }) => c.line), on);
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) assert.equal(body.includes(`point ${n}.`), !(on as readonly number[]).includes(n), `point ${n}`);
+    }
   });
 
   it('stops using a saved opt in once switched off', async () => {
