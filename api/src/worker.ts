@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 import { createApp, type ProductEventName } from './app.js';
-import { FREE_NEURONS_PER_DAY, openRouter, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
+import { FREE_NEURONS_PER_DAY, openRouter, PATCH_MODEL, workersAi, type FreeModel, type WorkersAiBinding } from './free-ai.js';
 import { healthBody, pingDb, readAppPath, type Ping, type Read } from './health.js';
 import { ISSUE_CHAT_INTAKE, type IssueForward } from './issue-forward.js';
 import { createOidc, type Oidc } from './oidc.js';
@@ -84,12 +84,12 @@ export function issueForwardFrom(
 /** Free AI credits when the binding and a whole number cap are both set, otherwise none. */
 export function aiCreditsFrom(
   env: Pick<Env, 'AI' | 'AI_CREDITS_DAILY_NEURONS' | 'OPENROUTER_API_KEY'>,
-): { model: FreeModel; dailyCap: number; backup?: FreeModel } | undefined {
+): { model: FreeModel; patchModel: FreeModel; dailyCap: number; backup?: FreeModel } | undefined {
   const cap = Number(env.AI_CREDITS_DAILY_NEURONS);
   if (!env.AI || !Number.isSafeInteger(cap) || cap < 1) return undefined;
   const key = env.OPENROUTER_API_KEY;
   const backup = key ? openRouter(key, (input, init) => fetch(input, init)) : undefined;
-  return { model: workersAi(env.AI), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY), backup };
+  return { model: workersAi(env.AI), patchModel: workersAi(env.AI, undefined, PATCH_MODEL), dailyCap: Math.min(cap, FREE_NEURONS_PER_DAY), backup };
 }
 
 /** The record edge cache: the Workers cache, signed with the update key, purged globally when the zone settings are set. */

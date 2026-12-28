@@ -6,8 +6,8 @@
  * repository's own guide. Each bug case checks that the answer names every
  * planted bug, not just "Needs changes".
  *
- * Cost: 4 calls and at most 1,216 neurons in total (under 13% of the 10,000 free
- * neurons a day), from the input size, FREE_MAX_TOKENS (8,000) and the rates in
+ * Cost: 4 calls and at most 1,186 neurons in total (under 12% of the 10,000 free
+ * neurons a day), from the input size, FREE_REVIEW_MAX_TOKENS (3,000) and the rates in
  * src/free-ai.ts. A normal run uses far less because short answers stay well
  * below the output limit.
  *
@@ -230,7 +230,7 @@ export const REVIEW_CASES: readonly ReviewCase[] = [
   },
 ];
 
-/** The most neurons a run can cost, from the input size, FREE_MAX_TOKENS and the rates in src/free-ai.ts. */
+/** The most neurons a run can cost, from the input size, FREE_REVIEW_MAX_TOKENS and the rates in src/free-ai.ts. */
 export const MAX_RUN_NEURONS = REVIEW_CASES.reduce(
   (sum, item) => sum + reviewUnits(workersAi({ run: async () => ({}) }), item.input),
   0,
