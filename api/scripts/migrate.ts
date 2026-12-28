@@ -65,11 +65,11 @@ export function baseline(files: Migration[], applied: Applied[], through: string
 }
 
 /** What the acting role may do, for the log. It only reads, names no role but its own and never stops the run. */
-async function report(sql: postgres.Sql): Promise<void> {
+export async function report(sql: postgres.Sql): Promise<void> {
   try {
     const [row] = await sql<{ role: string; owner: boolean; create: boolean; same: number; others: number }[]>`
       select current_user as role,
-        (select datdba = current_user::regrole from pg_database where datname = current_database()) as owner,
+        (select pg_get_userbyid(datdba) = current_user from pg_database where datname = current_database()) as owner,
         has_database_privilege(current_database(), 'CREATE') as create,
         count(*) filter (where usename = current_user)::int as same,
         count(*) filter (where usename <> current_user)::int as others
