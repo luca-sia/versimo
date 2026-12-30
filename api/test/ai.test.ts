@@ -735,6 +735,8 @@ describe('AI patch drafts after a rollback', () => {
     const body = await res.json();
     assert.match(body.error, /versimo\/patch-billing-v2\.5\.1/);
     assert.match(body.error, /already exists/);
+    assert.match(body.error, /Closing the old pull request does not delete its branch/);
+    assert.match(body.error, /delete its branch before retrying/);
     assert.doesNotMatch(body.error, /Could not reach GitHub/);
   });
 

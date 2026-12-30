@@ -221,7 +221,7 @@ When a module rolls back, from the app or from CI with the deploy key, and the p
 - More than 20 changed files or over 200,000 characters of input (or 90,000 bytes on free credits) is not sent.
 - A good draft opens a pull request from `versimo/patch-<module>-v<next patch>`, titled `<module> v<next patch>: <summary>`. Auto merge stays off, so a person reviews it.
 - A `note` on the rollback goes to the model as what went wrong.
-- `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none. When the draft branch already exists it answers 400 and names the branch, so the old pull request or branch can be cleared first.
+- `POST /api/projects/:id/modules/:module/ai-patch` with an optional `note` asks again by hand and answers with the pull request, or why there is none. When the draft branch already exists it answers 400 and names the branch. Closing the old pull request does not delete its branch. Close the old pull request if needed and delete its branch before retrying.
 
 ## Free AI credits
 
