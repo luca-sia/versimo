@@ -4,7 +4,7 @@
 
 Please report security issues by email to **security@lucasia.ai**. Do not open a public issue for them.
 
-Include what you found, how to reproduce it, and which version you used. We will reply within five working days and keep you informed until it is fixed.
+Include what you found, how to reproduce it, and which version you used. We will reply within two working days and keep you informed until it is fixed.
 
 ## Supported versions
 
