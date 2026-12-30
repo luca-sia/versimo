@@ -1,0 +1,492 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Versimo app map",
+    "locale": "en",
+    "subtitle": "Drawn from main 8e5b43fb77, 30 December 2026",
+    "output": "map.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/luca-sia/versimo",
+      "revision": "8e5b43fb77b5d8e3ad9cd65266a27ba920e445c2"
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "components": [
+    {
+      "id": "lib",
+      "type": "frontend",
+      "label": "TS library",
+      "sublabel": "npm versimo",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "src/client.ts",
+          "line": 57,
+          "label": "createClient"
+        },
+        {
+          "path": "src/runtime.ts",
+          "line": 125,
+          "label": "createRuntime"
+        }
+      ]
+    },
+    {
+      "id": "ota",
+      "type": "frontend",
+      "label": "Phone apps",
+      "sublabel": "expo-updates OTA",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "api/src/updates.ts",
+          "line": 282,
+          "label": "update server"
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "type": "frontend",
+      "label": "CLI and MCP",
+      "sublabel": "deploy key",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "src/cli.ts",
+          "line": 9,
+          "label": "VERSIMO_DEPLOY_KEY"
+        },
+        {
+          "path": "src/mcp-server.ts",
+          "line": 40,
+          "label": "MCP server"
+        },
+        {
+          "path": "src/deploy.ts",
+          "line": 83,
+          "label": "deploy client"
+        }
+      ]
+    },
+    {
+      "id": "site",
+      "type": "external",
+      "label": "versimo.dev site",
+      "sublabel": "own repo",
+      "row": 0,
+      "col": 3,
+      "sources": [
+        {
+          "path": "api/README.md",
+          "line": 3,
+          "label": "two Workers"
+        }
+      ]
+    },
+    {
+      "id": "ports",
+      "type": "frontend",
+      "label": "Language ports",
+      "sublabel": "Go Python Kotlin Swift",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "packages/go/registry.go",
+          "line": 368,
+          "label": "Go registry resolve"
+        },
+        {
+          "path": "packages/go/runtime.go",
+          "line": 233,
+          "label": "Go runtime"
+        },
+        {
+          "path": "packages/swift/Sources/Versimo/Runtime.swift",
+          "line": 71,
+          "label": "Swift runtime"
+        }
+      ]
+    },
+    {
+      "id": "vectors",
+      "type": "database",
+      "label": "Shared vectors",
+      "sublabel": "spec/vectors.json",
+      "row": 2,
+      "col": 0,
+      "sources": [
+        {
+          "path": "spec/vectors.json",
+          "line": 1,
+          "label": "test data"
+        },
+        {
+          "path": "test/vectors.test.ts",
+          "line": 1,
+          "label": "TS tests"
+        },
+        {
+          "path": "packages/go/vectors_test.go",
+          "line": 1,
+          "label": "Go tests"
+        }
+      ]
+    },
+    {
+      "id": "edge",
+      "type": "cloud",
+      "label": "Edge cache",
+      "sublabel": "records, purge",
+      "row": 1,
+      "col": 3,
+      "sources": [
+        {
+          "path": "api/src/records-edge.ts",
+          "line": 26,
+          "label": "purge API"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "versimo-api",
+      "sublabel": "Cloudflare Worker",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "api/src/worker.ts",
+          "line": 193,
+          "label": "createApp"
+        },
+        {
+          "path": "api/src/app.ts",
+          "line": 2028,
+          "label": "route table"
+        },
+        {
+          "path": "api/src/app.ts",
+          "line": 973,
+          "label": "deploy routes"
+        }
+      ]
+    },
+    {
+      "id": "lucasiaid",
+      "type": "security",
+      "label": "Lucasia ID",
+      "sublabel": "OIDC sign in",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "api/src/app.ts",
+          "line": 523,
+          "label": "callback"
+        },
+        {
+          "path": "api/src/oidc.ts",
+          "line": 10,
+          "label": "account data"
+        }
+      ]
+    },
+    {
+      "id": "github",
+      "type": "external",
+      "label": "GitHub app",
+      "sublabel": "tags, PR reviews",
+      "row": 3,
+      "col": 0,
+      "sources": [
+        {
+          "path": "api/src/app.ts",
+          "line": 1927,
+          "label": "webhook"
+        },
+        {
+          "path": "api/src/app.ts",
+          "line": 1548,
+          "label": "PR review"
+        }
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "via Hyperdrive",
+      "row": 3,
+      "col": 1,
+      "sources": [
+        {
+          "path": "api/src/worker.ts",
+          "line": 173,
+          "label": "connect"
+        },
+        {
+          "path": "api/wrangler.jsonc",
+          "line": 36,
+          "label": "Hyperdrive"
+        }
+      ]
+    },
+    {
+      "id": "r2",
+      "type": "database",
+      "label": "R2 bundles",
+      "sublabel": "versimo-updates",
+      "row": 3,
+      "col": 2,
+      "sources": [
+        {
+          "path": "api/wrangler.jsonc",
+          "line": 41,
+          "label": "bucket"
+        },
+        {
+          "path": "api/src/worker.ts",
+          "line": 202,
+          "label": "updates deps"
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "type": "external",
+      "label": "AI providers",
+      "sublabel": "review and patch",
+      "row": 2,
+      "col": 3,
+      "sources": [
+        {
+          "path": "api/src/ai.ts",
+          "line": 21,
+          "label": "Anthropic"
+        },
+        {
+          "path": "api/src/free-ai.ts",
+          "line": 116,
+          "label": "OpenRouter backup"
+        }
+      ]
+    },
+    {
+      "id": "alerts",
+      "type": "external",
+      "label": "PostHog, Slack",
+      "sublabel": "flags and alerts",
+      "row": 3,
+      "col": 3,
+      "sources": [
+        {
+          "path": "api/src/posthog.ts",
+          "line": 32,
+          "label": "PostHog flags"
+        },
+        {
+          "path": "api/src/slack.ts",
+          "line": 6,
+          "label": "Slack webhook"
+        }
+      ]
+    },
+    {
+      "id": "archive",
+      "type": "backend",
+      "label": "History archive",
+      "sublabel": "device script",
+      "row": 4,
+      "col": 1,
+      "sources": [
+        {
+          "path": "api/scripts/archive-device.ts",
+          "line": 74,
+          "label": "main"
+        },
+        {
+          "path": "api/src/archive-worker.ts",
+          "line": 515,
+          "label": "move history"
+        }
+      ]
+    },
+    {
+      "id": "deploy",
+      "type": "cloud",
+      "label": "Deploy API job",
+      "sublabel": "next, then promote",
+      "row": 4,
+      "col": 2,
+      "sources": [
+        {
+          "path": ".github/workflows/deploy-api.yml",
+          "line": 197,
+          "label": "release step"
+        },
+        {
+          "path": "api/scripts/release.ts",
+          "line": 177,
+          "label": "next"
+        }
+      ]
+    },
+    {
+      "id": "lucaversia",
+      "type": "external",
+      "label": "Lucaversia",
+      "sublabel": "issue reports",
+      "row": 4,
+      "col": 0,
+      "sources": [
+        {
+          "path": "api/src/issue-forward.ts",
+          "line": 26,
+          "label": "intake URL"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "lib-api",
+      "from": "lib",
+      "to": "api",
+      "label": "runtime file"
+    },
+    {
+      "id": "ota-api",
+      "from": "ota",
+      "to": "api",
+      "label": "updates"
+    },
+    {
+      "id": "tools-api",
+      "from": "tools",
+      "to": "api",
+      "label": "/api/deploy"
+    },
+    {
+      "id": "site-api",
+      "from": "site",
+      "to": "api",
+      "label": "/api"
+    },
+    {
+      "id": "ports-api",
+      "from": "ports",
+      "to": "api",
+      "label": "runtime file"
+    },
+    {
+      "id": "vectors-ports",
+      "from": "vectors",
+      "to": "ports",
+      "label": "tests",
+      "variant": "dashed"
+    },
+    {
+      "id": "api-edge",
+      "from": "api",
+      "to": "edge",
+      "label": "cache"
+    },
+    {
+      "id": "api-lucasiaid",
+      "from": "api",
+      "to": "lucasiaid",
+      "label": "sign in"
+    },
+    {
+      "id": "github-api",
+      "from": "github",
+      "to": "api",
+      "label": "webhook"
+    },
+    {
+      "id": "api-postgres",
+      "from": "api",
+      "to": "postgres",
+      "label": "SQL",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-r2",
+      "from": "api",
+      "to": "r2",
+      "label": "bundles"
+    },
+    {
+      "id": "api-ai",
+      "from": "api",
+      "to": "ai",
+      "label": "prompts"
+    },
+    {
+      "id": "api-alerts",
+      "from": "api",
+      "to": "alerts",
+      "label": "send"
+    },
+    {
+      "id": "archive-postgres",
+      "from": "archive",
+      "to": "postgres",
+      "label": "move rows"
+    },
+    {
+      "id": "deploy-api",
+      "from": "deploy",
+      "to": "api",
+      "label": "release",
+      "variant": "dashed"
+    },
+    {
+      "id": "api-lucaversia",
+      "from": "api",
+      "to": "lucaversia",
+      "label": "forward",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Module slots",
+      "items": [
+        "Each module has last, current, next",
+        "Next goes to a share of users",
+        "A failing current goes back to last"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Over the air",
+      "items": [
+        "React Native JavaScript only",
+        "Native code ships in store steps",
+        "Modules then switch on in Versimo"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Not drawn here",
+      "items": [
+        "Platform, connections and umbrella maps",
+        "Secrets, ids and personal data",
+        "The inside of the site Worker"
+      ]
+    }
+  ]
+}
