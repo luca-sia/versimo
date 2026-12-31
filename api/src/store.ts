@@ -2,6 +2,7 @@ import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, Tau
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
+import type { NewSupportTicket, SupportTicket, SupportTicketLimits, SupportTicketResult } from './support-tickets.js';
 
 export interface User {
   id: string;
@@ -340,7 +341,7 @@ export interface Store {
   sessionActive(userId: string, sid?: string): Promise<boolean>;
   /** The person this issuer knows by this subject, or null when they never signed in or were erased. */
   findUser(issuer: string, subject: string): Promise<User | null>;
-  /** Removes the person with their projects, modules, history and requests. False when there was no such person. */
+  /** Removes the person with their projects, modules, history, requests and support tickets. False when there was no such person. */
   eraseUser(userId: string): Promise<boolean>;
   /**
    * Records that an account data token was used, once per token id, and drops records older than keepSeconds.
@@ -360,4 +361,16 @@ export interface Store {
   claimIssueReport(rules: IssueForwardRules, now?: Date): Promise<ClaimedIssueReport | null>;
   /** Records that a claimed report arrived, or that it will never be taken. */
   settleIssueReport(id: string, outcome: 'sent' | 'refused', now?: Date): Promise<void>;
+  /**
+   * Saves a ticket unless the project is not the person's or a limit is full, in one step, so two at once cannot
+   * pass a limit. The day's limit is counted back from `createdAt`. Also deletes everybody's tickets closed more
+   * than `keepDays` before it.
+   */
+  addSupportTicket(userId: string, ticket: NewSupportTicket, limits: SupportTicketLimits): Promise<SupportTicketResult>;
+  /** The person's own tickets, newest first. */
+  listSupportTickets(userId: string, limit: number): Promise<SupportTicket[]>;
+  /** Null when there is no such ticket or it is someone else's. */
+  getSupportTicket(userId: string, id: string): Promise<SupportTicket | null>;
+  /** Closes it, or leaves a closed one unchanged. Null when there is no such ticket or it is someone else's. */
+  closeSupportTicket(userId: string, id: string, now?: Date): Promise<SupportTicket | null>;
 }

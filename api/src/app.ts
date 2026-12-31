@@ -96,6 +96,12 @@ import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edg
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { checkSetup } from './setup-check.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
+import {
+  parseSupportTicket,
+  SUPPORT_TICKET_BODY_MAX,
+  SUPPORT_TICKET_LIMITS,
+  SUPPORT_TICKET_LIST_MAX,
+} from './support-tickets.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
 
@@ -123,6 +129,8 @@ export interface Config {
   setupCheck?: boolean;
   /** Opens the help articles and the question route. Without it both answer 404. */
   help?: boolean;
+  /** Opens the support tickets. Without it those routes answer 404. */
+  supportTickets?: boolean;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -685,7 +693,8 @@ export function createApp(deps: Deps) {
       });
     }
     const aiCredits = await store.listAiCredits(user.id);
-    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects, aiCredits } });
+    const supportTickets = await store.listSupportTickets(user.id, EXPORT_HISTORY_MAX);
+    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects, aiCredits, supportTickets } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -2088,6 +2097,51 @@ export function createApp(deps: Deps) {
     return json({ error: 'Too many reports. Try again later' }, 429, { 'retry-after': String(wait) });
   }
 
+  /** The support tickets of the signed in person. The message is never logged and never sent anywhere. */
+  async function support(request: Request, parts: string[]): Promise<Response> {
+    const [, , collection, id, action, extra] = parts;
+    if (!config.supportTickets || collection !== 'tickets' || (action !== undefined && action !== 'close') || extra) {
+      throw new HttpError(404, 'Not found');
+    }
+    const s = await requireSession(request);
+    const method = request.method;
+    if (id === undefined) {
+      if (method === 'GET') return json({ tickets: await store.listSupportTickets(s.uid, SUPPORT_TICKET_LIST_MAX) });
+      if (method === 'POST') return openSupportTicket(s, request);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    if (method !== (action ? 'POST' : 'GET')) throw new HttpError(405, 'Method not allowed');
+    let ticket = null;
+    if (UUID.test(id)) {
+      ticket = action
+        ? await store.closeSupportTicket(s.uid, id.toLowerCase())
+        : await store.getSupportTicket(s.uid, id.toLowerCase());
+    }
+    if (!ticket) throw new HttpError(404, 'No such ticket');
+    return json(ticket);
+  }
+
+  async function openSupportTicket(s: Session, request: Request): Promise<Response> {
+    const input = parseSupportTicket(await siteJson(request, SUPPORT_TICKET_BODY_MAX));
+    // Everyone is on the free plan until plans are stored.
+    const plan: Plan = 'free';
+    const now = Date.now();
+    const result = await store.addSupportTicket(
+      s.uid,
+      { ...input, createdAt: new Date(now).toISOString(), dueAt: new Date(now + RESPONSE_HOURS[plan] * 3_600_000).toISOString() },
+      SUPPORT_TICKET_LIMITS,
+    );
+    if (result === 'no_project') throw new HttpError(404, 'No such project');
+    if (result === 'open_limit' || result === 'day_limit') {
+      const error =
+        result === 'open_limit'
+          ? `You have ${SUPPORT_TICKET_LIMITS.open} open tickets. Close one to write a new one`
+          : `You have written ${SUPPORT_TICKET_LIMITS.perDay} tickets in 24 hours. Try again later`;
+      return json({ error }, 429, { 'retry-after': '3600' });
+    }
+    return json(result, 201);
+  }
+
   async function route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean);
@@ -2151,6 +2205,7 @@ export function createApp(deps: Deps) {
     }
 
     if (parts[0] === 'api' && parts[1] === 'deploy') return deploy(request, parts);
+    if (parts[0] === 'api' && parts[1] === 'support') return support(request, parts);
 
     if (parts[0] !== 'api' || parts[1] !== 'projects') throw new HttpError(404, 'Not found');
     const s = await requireSession(request);

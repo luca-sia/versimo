@@ -42,8 +42,8 @@ const PAGE = /^\/[\x21-\x7e]*$/;
 // Postgres text cannot hold a zero byte or half of a surrogate pair.
 const HALF_PAIR = /\p{Surrogate}/gu;
 
-/** The report in a request body, or a 400 that says which field is wrong and never repeats it. */
-export function parseIssueReport(text: string): IssueReport {
+/** The JSON object in a request body, or a 400. */
+export function jsonObject(text: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -51,7 +51,19 @@ export function parseIssueReport(text: string): IssueReport {
     value = null;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new HttpError(400, 'Send a JSON object');
-  const { app, client, page, message } = value as Record<string, unknown>;
+  return value as Record<string, unknown>;
+}
+
+/** What a person wrote, trimmed and safe for Postgres, or a 400 that never repeats it. */
+export function messageText(message: unknown): string {
+  const words = typeof message === 'string' ? message.replaceAll('\0', '').replace(HALF_PAIR, '').trim() : '';
+  if (!words || words.length > MESSAGE_MAX) throw new HttpError(400, `Send a message of 1 to ${MESSAGE_MAX} characters`);
+  return words;
+}
+
+/** The report in a request body, or a 400 that says which field is wrong and never repeats it. */
+export function parseIssueReport(text: string): IssueReport {
+  const { app, client, page, message } = jsonObject(text);
   if (typeof app !== 'string' || !NAME.test(app)) throw new HttpError(400, 'Wrong app');
   if (client !== undefined && client !== null && (typeof client !== 'string' || !NAME.test(client))) {
     throw new HttpError(400, 'Wrong client');
@@ -59,9 +71,7 @@ export function parseIssueReport(text: string): IssueReport {
   // A query or fragment can carry codes and tokens, so only the path is kept.
   const path = typeof page === 'string' ? page.split(/[?#]/, 1)[0]! : '';
   if (path.length > PAGE_MAX || !PAGE.test(path)) throw new HttpError(400, 'Wrong page');
-  const words = typeof message === 'string' ? message.replaceAll('\0', '').replace(HALF_PAIR, '').trim() : '';
-  if (!words || words.length > MESSAGE_MAX) throw new HttpError(400, `Send a message of 1 to ${MESSAGE_MAX} characters`);
-  return { app, client: client ?? null, page: path, message: words };
+  return { app, client: client ?? null, page: path, message: messageText(message) };
 }
 
 /** One sender's address as it is counted: an IPv4 address, or the /64 of an IPv6 one. */
