@@ -22,6 +22,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/health` | No sign in. `{ status, db, read, version? }`: 200 with `status: "ok"` when the database answers and the projects and modules tables can be read, 503 with `status: "error"` when not. `version` is the id of the Worker version serving the answer, so a release can prove which version is live |
 | `POST /api/issue-reports/intake` `{ app, client?, page, message }` | A report from the issue chat on versimo.dev. No sign in, same origin only, JSON up to 16 KB, `message` up to 2000 characters. Answers `201 { "received": true }`, or `429` after 5 reports in 10 minutes from one network or 500 reports in a day from everybody, and `429` with `retry-after: 1` while another report is being saved |
+| `GET /api/help` | No sign in. `{ articles: [{ id, title, text }] }`, the help articles, cached for 5 minutes. 404 unless [Help](#help) is on |
+| `POST /api/help/ask` `{ question }` | No sign in, same origin only, JSON up to 4 KB, `question` of 2 to 500 characters. Answers `{ answer: { id, title, text } \| null, related: [{ id, title }] }`. 404 unless [Help](#help) is on |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
@@ -83,7 +85,15 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 
 Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
-Every project write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, and issue-reports intake checks only `Origin`. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
+Every project write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, issue-reports intake and help ask check only `Origin`, and the help articles are open to all. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
+
+## Help
+
+The free level of support. The help articles live in `src/help-articles.ts`, the one source, so the website can show its help pages from `GET /api/help`. A question is answered by finding the article that fits. There is no AI model call, no database change and no cost.
+
+`findHelp` in `src/help.ts` compares the words of the question with each article. It drops common words and word endings, and reads a few customer words as ours, such as repo for repository. Rare words count more, and so do words in the title or in the article's list of other words, which is never sent out. The answer is null when the best article covers too little of the question. Up to 3 related titles can come with it. The question is never stored, logged or echoed.
+
+Both routes answer 404 unless the Worker var `HELP` is exactly `on`. It is off in `wrangler.jsonc`. When a feature changes, change its article in the same pull request.
 
 ## Sign-in and sessions
 
