@@ -1,0 +1,117 @@
+/**
+ * Automatic support for one project's own settings: what is wrong and what to do, in plain words.
+ * It only reads what is stored, so a key revoked at the provider is not seen.
+ */
+
+export interface SetupState {
+  /** The GitHub link, or null when there is none. `repo` is null until one is picked. */
+  github: { repo: string | null } | null;
+  /** The saved AI review choice. `own-key-unreadable` is a saved key that cannot be opened. */
+  ai: 'off' | 'own-key' | 'own-key-unreadable' | 'credits';
+  /** The owner's free credits this month, or undefined while free credits are not on. */
+  credits: { left: number } | undefined;
+  posthogUnreadable: boolean;
+  slackUnreadable: boolean;
+  modules: { module: string; healthy: boolean }[];
+  readKey: boolean;
+}
+
+export interface Finding {
+  id: string;
+  level: 'problem' | 'setup';
+  title: string;
+  text: string;
+  modules?: string[];
+}
+
+const INTEGRATIONS = 'under Settings, Integrations';
+const AGAIN = 'Try again in a few minutes. If it still cannot be read, add it again in the';
+
+export function checkSetup(state: SetupState): Finding[] {
+  const { github, ai, credits } = state;
+  const onCredits = ai === 'credits' && credits !== undefined;
+  const reviewsSetUp = ai === 'own-key' || ai === 'own-key-unreadable' || onCredits;
+  // The card is named for what it offers, as in the app.
+  const aiCard = `${credits ? 'AI review' : 'AI on your own key'} card ${INTEGRATIONS}`;
+  const found: Finding[] = [];
+  const problem = (id: string, title: string, text: string) => found.push({ id, level: 'problem', title, text });
+  const step = (id: string, title: string, text: string) => found.push({ id, level: 'setup', title, text });
+
+  if (github && !github.repo) {
+    problem(
+      'repository-not-chosen',
+      'No repository chosen',
+      `GitHub is connected but no repository is picked. In the GitHub repository card ${INTEGRATIONS}, press Choose a repository. Then pick one and press Use this repository.`,
+    );
+  }
+  if (!github && reviewsSetUp) {
+    problem(
+      'reviews-without-repository',
+      'AI review has no repository',
+      `AI review is set up but no repository is linked, so no review can run. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub and choose a repository.`,
+    );
+  }
+  if (ai === 'own-key-unreadable') {
+    problem('ai-key-unreadable', 'Anthropic key cannot be read', `Your saved Anthropic key cannot be opened just now. ${AGAIN} ${aiCard}.`);
+  }
+  if (state.posthogUnreadable) {
+    problem(
+      'posthog-key-unreadable',
+      'PostHog key cannot be read',
+      `Your saved PostHog key cannot be opened just now, so flags are not updated. ${AGAIN} PostHog flags card ${INTEGRATIONS}.`,
+    );
+  }
+  if (state.slackUnreadable) {
+    problem(
+      'slack-webhook-unreadable',
+      'Slack webhook cannot be read',
+      `Your saved Slack webhook cannot be opened just now, so alerts are not sent. ${AGAIN} Slack alerts card ${INTEGRATIONS}.`,
+    );
+  }
+  if (onCredits && credits.left === 0) {
+    problem(
+      'credits-used-up',
+      'Free AI credits used up',
+      `You have no free AI credits left this month. They come back on the 1st (UTC). You can also add your own Anthropic key in the ${aiCard}.`,
+    );
+  }
+  const unhealthy = state.modules.filter((m) => !m.healthy).map((m) => m.module);
+  if (unhealthy.length) {
+    found.push({
+      id: 'module-unhealthy',
+      level: 'problem',
+      title: 'Unhealthy modules',
+      text: 'These modules are marked unhealthy. Users get the last version. A module with no last version stays on current. A mobile app that does not include that version may show nothing. To fix it, draft a new version on the Modules page and promote it. Where there is a last version, you can press Roll back instead.',
+      modules: unhealthy,
+    });
+  }
+
+  if (!state.modules.length) {
+    step('no-modules', 'No modules yet', 'Add your first module with Add module on the Modules page.');
+  }
+  // With AI review set up, the missing link is already reported as a problem.
+  if (!github && !reviewsSetUp) {
+    step(
+      'github-not-connected',
+      'GitHub not connected',
+      `AI review and patch drafts need a repository. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub.`,
+    );
+  }
+  if (github?.repo && !reviewsSetUp) {
+    step(
+      'reviews-off',
+      'AI review is off',
+      credits
+        ? `This project has no AI review yet. In the ${aiCard}, press Use free credits, or add your Anthropic key and press Connect key.`
+        : `This project has no AI review yet. In the ${aiCard}, add your Anthropic key and press Connect key.`,
+    );
+  }
+  if (state.modules.length && !state.readKey) {
+    step(
+      'no-read-key',
+      'No read key',
+      'Apps cannot fetch module records from versimo.dev yet. If yours should, press Create read key under Settings, Keys. You only need a read key to read from versimo.dev.',
+    );
+  }
+  return found;
+}

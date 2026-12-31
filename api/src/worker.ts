@@ -64,6 +64,8 @@ export interface Env {
   AI_CREDITS_DAILY_NEURONS?: string;
   /** `on` opens the review memory for changes. */
   REVIEW_MEMORY?: string;
+  /** `on` serves the setup check of a project. */
+  SETUP_CHECK?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -213,6 +215,7 @@ export function createWorker(connect: Connect = postgres) {
               issueForward: issueForwardFrom(env),
               aiCredits: aiCreditsFrom(env),
               reviewMemory: env.REVIEW_MEMORY === 'on',
+              setupCheck: env.SETUP_CHECK === 'on',
             },
           });
           res = await app(request);

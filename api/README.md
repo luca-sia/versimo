@@ -50,6 +50,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
 | `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
 | `DELETE /api/projects/:id/slack` | Stop the alerts |
+| `GET /api/projects/:id/setup-check` | `{ findings, checkedAt }`, what this project's own settings show is wrong or not set up yet, in plain words. Answers 404 unless `SETUP_CHECK` is `on`. See [Setup check](#setup-check) |
 | `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every AI review of this project |
 | `PUT /api/projects/:id/ai-instructions` `{ instructions }` | Saves up to 4,000 characters (counted as characters, trimmed). Empty text or more than 4,000 answers 400. Needs migration 0020 |
 | `DELETE /api/projects/:id/ai-instructions` | Removes them |
@@ -133,6 +134,28 @@ With a webhook saved, every promote and rollback posts one line, from the app or
 - Only `https://hooks.slack.com/services/...` is accepted. The URL is sealed like the PostHog key (purpose `slack-webhook`).
 
 Email alerts are not built. Health check alerts from your own monitor are separate, see [docs/health.md](../docs/health.md#alerts).
+
+## Setup check
+
+Automatic support for one project. `GET /api/projects/:id/setup-check` reads the project's saved settings and answers `{ findings, checkedAt }`. It changes nothing and uses no AI. `checkedAt` is an ISO date and time.
+
+A finding is `{ id, level, title, text, modules? }`. `level` is `problem` or `setup`. Problems come first, each group in the order below, and an empty list means nothing was found. No finding holds a key, a webhook, a hint, an email or a name of a person.
+
+| Level | `id` | When |
+| --- | --- | --- |
+| `problem` | `repository-not-chosen` | GitHub is connected and no repository is picked |
+| `problem` | `reviews-without-repository` | AI review is set up, on an own key or on free credits, and GitHub is not connected |
+| `problem` | `ai-key-unreadable`, `posthog-key-unreadable`, `slack-webhook-unreadable` | A saved value cannot be opened. The [KMS](#keys-in-the-kms) can also fail for a moment, so the text says to try again first |
+| `problem` | `credits-used-up` | The project is on free credits and its owner has none left this month |
+| `problem` | `module-unhealthy` | Modules with `healthy: false`, named in `modules` |
+| `setup` | `no-modules` | The project has no modules |
+| `setup` | `github-not-connected` | GitHub is not connected and AI review is not set up |
+| `setup` | `reviews-off` | A repository is linked with no AI choice, or with a free credits choice while free credits are not on |
+| `setup` | `no-read-key` | There are modules and no read key |
+
+It does not ask GitHub, PostHog, Slack or Anthropic, so a key or webhook revoked there is not seen, and nor is a removed repository permission. The only outside call is to the KMS, to open a sealed value. It also does not see the daily amount of free AI that everyone shares, or another project on the same repository whose key pays for the reviews. A failed read of the database answers 500, never a shorter list.
+
+It is meant for paid plans. Plans are not stored per person yet, so the switch stays off: the route answers 404 until the var `SETUP_CHECK` is exactly `on`.
 
 ## PostHog flags
 
