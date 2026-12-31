@@ -154,16 +154,16 @@ A finding is `{ id, level, title, text, modules? }`. `level` is `problem` or `se
 | Level | `id` | When |
 | --- | --- | --- |
 | `problem` | `repository-not-chosen` | GitHub is connected and no repository is picked |
-| `problem` | `reviews-without-repository` | AI review is set up, on an own key or on free credits, and GitHub is not connected |
+| `problem` | `reviews-without-repository` | A release check is set up, on an own key or on free credits, and GitHub is not connected |
 | `problem` | `ai-key-unreadable`, `posthog-key-unreadable`, `slack-webhook-unreadable` | A saved value cannot be opened. The [KMS](#keys-in-the-kms) can also fail for a moment, so the text says to try again first |
 | `problem` | `credits-used-up` | The project is on free credits and its owner has none left this month |
 | `problem` | `module-unhealthy` | Modules with `healthy: false`, named in `modules` |
 | `setup` | `no-modules` | The project has no modules |
-| `setup` | `github-not-connected` | GitHub is not connected and AI review is not set up |
+| `setup` | `github-not-connected` | GitHub is not connected and no release check is set up |
 | `setup` | `reviews-off` | A repository is linked with no AI choice, or with a free credits choice while free credits are not on |
 | `setup` | `no-read-key` | There are modules and no read key |
 
-It does not ask GitHub, PostHog, Slack or Anthropic, so a key or webhook revoked there is not seen, and nor is a removed repository permission. The only outside call is to the KMS, to open a sealed value. It also does not see the daily amount of free AI that everyone shares, or another project on the same repository whose key pays for the reviews. A failed read of the database answers 500, never a shorter list.
+It does not ask GitHub, PostHog, Slack or Anthropic, so a key or webhook revoked there is not seen, and nor is a removed repository permission. The only outside call is to the KMS, to open a sealed value. It also does not see the daily amount of free AI that everyone shares, or another project on the same repository whose key pays for the release checks. A failed read of the database answers 500, never a shorter list.
 
 It is meant for paid plans. Plans are not stored per person yet, so the switch stays off: the route answers 404 until the var `SETUP_CHECK` is exactly `on`.
 

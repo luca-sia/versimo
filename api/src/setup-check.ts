@@ -32,7 +32,7 @@ export function checkSetup(state: SetupState): Finding[] {
   const onCredits = ai === 'credits' && credits !== undefined;
   const reviewsSetUp = ai === 'own-key' || ai === 'own-key-unreadable' || onCredits;
   // The card is named for what it offers, as in the app.
-  const aiCard = `${credits ? 'AI review' : 'AI on your own key'} card ${INTEGRATIONS}`;
+  const aiCard = `${credits ? 'Release checks' : 'AI on your own key'} card ${INTEGRATIONS}`;
   const found: Finding[] = [];
   const problem = (id: string, title: string, text: string) => found.push({ id, level: 'problem', title, text });
   const step = (id: string, title: string, text: string) => found.push({ id, level: 'setup', title, text });
@@ -47,8 +47,8 @@ export function checkSetup(state: SetupState): Finding[] {
   if (!github && reviewsSetUp) {
     problem(
       'reviews-without-repository',
-      'AI review has no repository',
-      `AI review is set up but no repository is linked, so no review can run. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub and choose a repository.`,
+      'Release check has no repository',
+      `A release check is set up but no repository is linked, so no release check can run. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub and choose a repository.`,
     );
   }
   if (ai === 'own-key-unreadable') {
@@ -94,16 +94,16 @@ export function checkSetup(state: SetupState): Finding[] {
     step(
       'github-not-connected',
       'GitHub not connected',
-      `AI review and patch drafts need a repository. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub.`,
+      `Release checks and patch drafts need a repository. In the GitHub repository card ${INTEGRATIONS}, press Connect GitHub.`,
     );
   }
   if (github?.repo && !reviewsSetUp) {
     step(
       'reviews-off',
-      'AI review is off',
+      'Release check is off',
       credits
-        ? `This project has no AI review yet. In the ${aiCard}, press Use free credits, or add your Anthropic key and press Connect key.`
-        : `This project has no AI review yet. In the ${aiCard}, add your Anthropic key and press Connect key.`,
+        ? `This project has no release check yet. In the ${aiCard}, press Use free credits, or add your Anthropic key and press Connect key.`
+        : `This project has no release check yet. In the ${aiCard}, add your Anthropic key and press Connect key.`,
     );
   }
   if (state.modules.length && !state.readKey) {

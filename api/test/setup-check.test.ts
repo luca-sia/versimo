@@ -93,8 +93,19 @@ describe('checkSetup', () => {
   it('names the card as the app does, with and without free credits', () => {
     assert.match(textOf({ ai: 'off' }, 'reviews-off'), /AI on your own key card/);
     assert.ok(!textOf({ ai: 'off' }, 'reviews-off').includes('free credits'));
-    assert.match(textOf({ ai: 'off', credits: { left: 3 } }, 'reviews-off'), /AI review card.*Use free credits/);
-    assert.match(textOf({ ai: 'own-key-unreadable', credits: { left: 3 } }, 'ai-key-unreadable'), /AI review card/);
+    assert.match(textOf({ ai: 'off', credits: { left: 3 } }, 'reviews-off'), /Release checks card.*Use free credits/);
+    assert.match(textOf({ ai: 'own-key-unreadable', credits: { left: 3 } }, 'ai-key-unreadable'), /Release checks card/);
+  });
+
+  it('calls the AI review a release check in what a customer reads', () => {
+    const said = (over: Partial<SetupState>) => checkSetup({ ...healthy, ...over }).map((f) => `${f.title}. ${f.text}`).join(' ');
+    assert.match(said({ github: null }), /^Release check has no repository\. A release check is set up.*no release check can run/);
+    assert.match(said({ github: null, ai: 'off' }), /Release checks and patch drafts need a repository/);
+    assert.match(said({ ai: 'off' }), /^Release check is off\. This project has no release check yet/);
+    assert.match(said({ ai: 'off', credits: { left: 3 } }), /^Release check is off\. This project has no release check yet/);
+    for (const over of [{ github: null }, { github: null, ai: 'off' }, { ai: 'off' }, { ai: 'off', credits: { left: 3 } }] as const) {
+      assert.doesNotMatch(said(over), /AI review/i);
+    }
   });
 
   it('lists the unhealthy modules, true with and without a last version', () => {
