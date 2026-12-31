@@ -323,7 +323,7 @@ describe('support notice', () => {
       'cf-access-client-secret': 'secret',
     });
     assert.deepEqual(Object.keys(body), ['app', 'client', 'page', 'message']);
-    assert.deepEqual([body.app, body.client, body.page], ['versimo', null, '/app/support']);
+    assert.deepEqual([body.app, body.client, body.page], ['versimo', null, `/app/support?ticket=${ticket.id}`]);
     for (const part of ['payment', ticket.dueAt, `${ORIGIN}/app/support?ticket=${ticket.id}`]) {
       assert.ok(body.message!.includes(part), part);
     }
@@ -334,6 +334,16 @@ describe('support notice', () => {
     await ctx.open({ topic: 'question' });
     assert.equal(ctx.other.sent.length, 1);
     assert.equal(ctx.store.reports().length, 0);
+  });
+
+  it('gives notices of one topic different pages so each is a separate report', async () => {
+    const ctx = await setup({ issueForward: target });
+    const first = await ctx.open();
+    const second = await ctx.open();
+    assert.equal(ctx.other.sent.length, 2);
+    const pages = ctx.other.sent.map((s) => s.body.page);
+    assert.deepEqual(pages, [`/app/support?ticket=${first.id}`, `/app/support?ticket=${second.id}`]);
+    assert.notEqual(pages[0], pages[1]);
   });
 
   it('does nothing without a token, and tells once there is one', async (t) => {

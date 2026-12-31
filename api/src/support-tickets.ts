@@ -94,7 +94,7 @@ export async function sendSupportNotices(store: Store, to: IssueForward, appOrig
     if (!notice) return;
     const { id, topic, dueAt } = notice;
     const message = `A support ticket needs a person. Topic: ${topic}. Due: ${dueAt}. Open it at ${appOrigin}/app/support?ticket=${id}`;
-    const outcome = await postIssueReport(to, { app: 'versimo', client: null, page: '/app/support', message }, send);
+    const outcome = await postIssueReport(to, { app: 'versimo', client: null, page: `/app/support?ticket=${id}`, message }, send);
     await store.settleSupportNotice(id, outcome);
   }
 }
