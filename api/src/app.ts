@@ -94,6 +94,7 @@ import { seal, unseal, type Kms } from './seal.js';
 import { FREE_PLAN_LIMITS, projectLimitSentence, type PlanLimits, type PlanLimitsOf } from './plan-limits.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
+import { checkSetup } from './setup-check.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
@@ -118,6 +119,8 @@ export interface Config {
    * that opens it must come after one that already exports it, so a rollback never leaves lessons out of an export.
    */
   reviewMemory?: boolean;
+  /** Serves the setup check of a project. Without it the route answers 404. */
+  setupCheck?: boolean;
   /** Opens the help articles and the question route. Without it both answer 404. */
   help?: boolean;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
@@ -1419,6 +1422,41 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /**
+   * What the project's own settings say is wrong. It calls no outside service, only the KMS to open a
+   * sealed value. A failed read fails the whole request, so a report never looks complete with a part missing.
+   */
+  async function setupCheck(s: Session, projectId: string, request: Request): Promise<Response> {
+    if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');
+    const opens = async (sealed: string, purpose: string) =>
+      (await unseal(sealed, config.sessionSecret, purpose, config.kms)) !== null;
+    const [github, ai, credits, posthogKey, slack, modules, readKey] = await Promise.all([
+      store.getGithub(s.uid, projectId),
+      store.getAi(s.uid, projectId).then(async (stored) => {
+        if (!stored) return 'off' as const;
+        if (!stored.sealedKey) return 'credits' as const;
+        return (await opens(stored.sealedKey, AI_PURPOSE)) ? ('own-key' as const) : ('own-key-unreadable' as const);
+      }),
+      creditsOf(s.uid),
+      posthogLink(s.uid, projectId),
+      store.getSlack(s.uid, projectId).then(async (sealed) => ({
+        unreadable: sealed !== null && !(await opens(sealed, SLACK_PURPOSE)),
+      })),
+      store.listModules(projectId),
+      store.hasKey(s.uid, projectId, 'read'),
+    ]);
+    const findings = checkSetup({
+      github,
+      ai,
+      credits,
+      posthogUnreadable: posthogKey === null,
+      slackUnreadable: slack.unreadable,
+      modules,
+      readKey: readKey === true,
+    });
+    return json({ findings, checkedAt: new Date().toISOString() });
+  }
+
   /** Requests for history older than the plan keeps online. Everyone is on the free plan until plans are stored. */
   async function archiveRequests(s: Session, projectId: string, request: Request): Promise<Response> {
     const plan: Plan = 'free';
@@ -2164,6 +2202,7 @@ export function createApp(deps: Deps) {
     if (sub === 'ai-instructions' && !moduleName) return aiInstructionsProject(s, p.id, request);
     if (sub === 'memory' && !extra) return memoryProject(s, p.id, moduleName, action, request);
     if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
+    if (sub === 'setup-check' && !moduleName && config.setupCheck) return setupCheck(s, p.id, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);

@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- Setup check: `GET /api/projects/:id/setup-check` says in plain words what one project's own settings show is wrong or missing, and what to do. It only reads, asks no outside service and uses no AI. Off unless the Worker var `SETUP_CHECK` is `on`. See [api/README.md](api/README.md#setup-check)
 - Help articles and answers without AI. `GET /api/help` lists the articles and `POST /api/help/ask` finds the one that fits a question, signed out too. Both are off unless the Worker var `HELP` is `on`. See [api/README.md](api/README.md#help)
 - AI reviews remember what a team taught them. Answers to Versimo's review comments on GitHub, from people who can push, can become short lessons that later reviews read, once the project's owner turns that on. Each waits for the project owner's yes, no, auto or amend at `/api/projects/:id/memory`, and belongs to one repository. Needs migration 0021 and the app's `pull_request_review_comment` event. See [api/README.md](api/README.md#the-memory-of-ai-reviews)
 - AI reviews put each point that names a changed line in its own comment on that line, up to 20 on a pull request, or 5 on free credits. The other points stay in the review itself, and so does a point on a line or quoted code that an earlier review commented on. See [api/README.md](api/README.md#ai-review-on-your-own-key)
