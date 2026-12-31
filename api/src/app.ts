@@ -856,7 +856,7 @@ export function createApp(deps: Deps) {
    */
   async function memoryProject(s: Session, projectId: string, id: string | undefined, action: string | undefined, request: Request): Promise<Response> {
     const method = request.method;
-    if (!config.reviewMemory && method !== 'GET' && method !== 'DELETE') throw new HttpError(503, 'The review memory is not open yet');
+    if (!config.reviewMemory && method !== 'GET' && method !== 'DELETE') throw new HttpError(503, 'The release check memory is not open yet');
     const by = s.name ?? s.email;
     const words = (input: Record<string, unknown>): LessonWords => {
       const read = lessonWords(input);

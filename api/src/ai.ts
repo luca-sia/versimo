@@ -266,15 +266,15 @@ export async function findLesson(link: AiLink, input: TeachInput, doFetch: typeo
 /** The comment Versimo posts on the pull request. */
 export function reviewComment(result: ReviewResult, link: AiLink, guide: Guide = []): string {
   const read = guide.map((f) => (f.cut ? `the start of ${f.path}` : f.path)).join(', ');
-  const footer = `\n\n<sub>Versimo AI review, ${qualityName(link)} quality, ${paidBy(link)}.${read ? ` Read ${read}.` : ''}</sub>`;
+  const footer = `\n\n<sub>Versimo release check, ${qualityName(link)} quality, ${paidBy(link)}.${read ? ` Read ${read}.` : ''}</sub>`;
   if (result.kind === 'too-big') {
     const over = link.free
       ? `${FREE_MAX_INPUT_BYTES.toLocaleString('en-GB')} bytes of text`
       : `${MAX_DIFF_CHARS.toLocaleString('en-GB')} characters of diff`;
     const or = link.free ? 'add your own Anthropic API key' : 'ask for a human review';
-    return `This change is too big for one AI review (over ${over}). Split it, or ${or}.${footer}`;
+    return `This change is too big for one release check (over ${over}). Split it, or ${or}.${footer}`;
   }
-  if (result.kind === 'refused') return `The AI review could not be written for this change.${footer}`;
+  if (result.kind === 'refused') return `The release check could not be written for this change.${footer}`;
   return `${result.text}${footer}`;
 }
 
