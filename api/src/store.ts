@@ -2,7 +2,15 @@ import type { Lesson, LessonAnswer, LessonRepo, LessonWords, MemorySettings, Tau
 import type { ChangeFields, ModuleRecord, RegistryRecord } from '../../src/index.js';
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
-import type { NewSupportTicket, SupportTicket, SupportTicketLimits, SupportTicketResult } from './support-tickets.js';
+import type {
+  InboxTicket,
+  NewSupportTicket,
+  SupportNotice,
+  SupportNoticeRules,
+  SupportTicket,
+  SupportTicketLimits,
+  SupportTicketResult,
+} from './support-tickets.js';
 
 export interface User {
   id: string;
@@ -373,4 +381,18 @@ export interface Store {
   getSupportTicket(userId: string, id: string): Promise<SupportTicket | null>;
   /** Closes it, or leaves a closed one unchanged. Null when there is no such ticket or it is someone else's. */
   closeSupportTicket(userId: string, id: string, now?: Date): Promise<SupportTicket | null>;
+  /** Everybody's open tickets that need a person, earliest due first. For staff only. */
+  listSupportInbox(limit: number): Promise<InboxTicket[]>;
+  /**
+   * Saves the answer of an open ticket that needs a person, in one step, so only one of two answers is kept.
+   * `not_open` when it is answered or closed. Null when there is no such ticket or it needs no person.
+   */
+  answerSupportTicket(id: string, answer: string, staffId: string, now?: Date): Promise<InboxTicket | 'not_open' | null>;
+  /**
+   * Takes the oldest open ticket that needs a person and is not yet told, and holds it back from other callers
+   * for `retrySeconds`. Null when there is none.
+   */
+  claimSupportNotice(rules: SupportNoticeRules, now?: Date): Promise<SupportNotice | null>;
+  /** Records that a claimed notice arrived, or that it will never be taken. */
+  settleSupportNotice(id: string, outcome: 'sent' | 'refused', now?: Date): Promise<void>;
 }

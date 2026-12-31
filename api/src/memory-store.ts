@@ -26,7 +26,16 @@ import type {
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
-import type { NewSupportTicket, SupportTicket, SupportTicketLimits, SupportTicketResult } from './support-tickets.js';
+import {
+  NEEDS_PERSON,
+  type InboxTicket,
+  type NewSupportTicket,
+  type SupportNotice,
+  type SupportNoticeRules,
+  type SupportTicket,
+  type SupportTicketLimits,
+  type SupportTicketResult,
+} from './support-tickets.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 interface ProjectRow extends Project {
@@ -64,7 +73,7 @@ export class MemoryStore implements Store {
     tries: number;
     refused?: boolean;
   })[] = [];
-  private tickets: (SupportTicket & { userId: string })[] = [];
+  private tickets: TicketRow[] = [];
   private lessons: (Lesson & { projectId: string; sourceId: number | null })[] = [];
   private memory = new Map<string, MemorySettings>();
   private answersRead = new Map<string, number>();
@@ -126,7 +135,7 @@ export class MemoryStore implements Store {
     const own = this.tickets.filter((t) => t.userId === userId);
     if (own.filter((t) => t.state === 'open').length >= limits.open) return 'open_limit';
     if (own.filter((t) => Date.parse(t.createdAt) > at - 86_400_000).length >= limits.perDay) return 'day_limit';
-    const row = { id: this.id(), ...ticket, state: 'open' as const, answer: null, answeredAt: null, closedAt: null, userId };
+    const row = { id: this.id(), ...ticket, state: 'open' as const, answer: null, answeredAt: null, closedAt: null, userId, notifyTries: 0 };
     this.tickets.push(row);
     return toTicket(row);
   }
@@ -149,6 +158,47 @@ export class MemoryStore implements Store {
     if (!row) return null;
     if (row.state !== 'closed') Object.assign(row, { state: 'closed', closedAt: now.toISOString() });
     return toTicket(row);
+  }
+
+  async listSupportInbox(limit: number): Promise<InboxTicket[]> {
+    return this.tickets
+      .filter((t) => t.state === 'open' && NEEDS_PERSON.includes(t.topic))
+      .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map((t) => this.inboxTicket(t));
+  }
+
+  async answerSupportTicket(id: string, answer: string, staffId: string, now = new Date()): Promise<InboxTicket | 'not_open' | null> {
+    const row = this.tickets.find((t) => t.id === id && NEEDS_PERSON.includes(t.topic));
+    if (!row) return null;
+    if (row.state !== 'open') return 'not_open';
+    Object.assign(row, { state: 'answered', answer, answeredAt: now.toISOString(), answeredBy: staffId });
+    return this.inboxTicket(row);
+  }
+
+  async claimSupportNotice(rules: SupportNoticeRules, now = new Date()): Promise<SupportNotice | null> {
+    const at = now.getTime();
+    const next = this.tickets
+      .filter((t) => t.state === 'open' && NEEDS_PERSON.includes(t.topic) && t.notifiedAt === undefined && !t.notifyRefused)
+      .filter((t) => t.notifyTries < rules.maxTries && (t.notifyAfter ?? 0) <= at)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))[0];
+    if (!next) return null;
+    next.notifyTries += 1;
+    next.notifyAfter = at + rules.retrySeconds * 1000;
+    return { id: next.id, topic: next.topic, dueAt: next.dueAt };
+  }
+
+  async settleSupportNotice(id: string, outcome: 'sent' | 'refused', now = new Date()): Promise<void> {
+    const found = this.tickets.find((t) => t.id === id);
+    if (!found) return;
+    if (outcome === 'sent') found.notifiedAt = now.getTime();
+    else found.notifyRefused = true;
+  }
+
+  private inboxTicket(row: TicketRow): InboxTicket {
+    const { name, email } = [...this.users.values()].find((u) => u.id === row.userId)!;
+    const project = row.projectId === null ? undefined : this.projects.get(row.projectId);
+    return { ...toTicket(row), from: { name, email }, projectName: project?.name ?? null };
   }
 
   async upsertUser(identity: Identity): Promise<User> {
@@ -764,6 +814,7 @@ export class MemoryStore implements Store {
     this.users.delete(key);
     this.credits.delete(userId);
     this.tickets = this.tickets.filter((t) => t.userId !== userId);
+    for (const t of this.tickets) if (t.answeredBy === userId) t.answeredBy = undefined;
     for (const [id, p] of [...this.projects]) {
       if (p.ownerId !== userId) continue;
       this.dropProject(id);
@@ -780,7 +831,28 @@ export class MemoryStore implements Store {
   }
 }
 
-const toTicket = ({ userId: _, ...ticket }: SupportTicket & { userId: string }): SupportTicket => ({ ...ticket });
+type TicketRow = SupportTicket & {
+  userId: string;
+  answeredBy?: string;
+  notifiedAt?: number;
+  notifyAfter?: number;
+  notifyTries: number;
+  notifyRefused?: boolean;
+};
+
+/** The customer's fields by name, so the inbox's own never reach them or their export. */
+const toTicket = (t: TicketRow): SupportTicket => ({
+  id: t.id,
+  topic: t.topic,
+  message: t.message,
+  projectId: t.projectId,
+  state: t.state,
+  answer: t.answer,
+  createdAt: t.createdAt,
+  dueAt: t.dueAt,
+  answeredAt: t.answeredAt,
+  closedAt: t.closedAt,
+});
 
 const pickWords = ({ kind, text, path }: LessonWords): LessonWords => ({ kind, text, path });
 

@@ -55,9 +55,9 @@ export function jsonObject(text: string): Record<string, unknown> {
 }
 
 /** What a person wrote, trimmed and safe for Postgres, or a 400 that never repeats it. */
-export function messageText(message: unknown): string {
+export function messageText(message: unknown, max = MESSAGE_MAX, what = 'a message'): string {
   const words = typeof message === 'string' ? message.replaceAll('\0', '').replace(HALF_PAIR, '').trim() : '';
-  if (!words || words.length > MESSAGE_MAX) throw new HttpError(400, `Send a message of 1 to ${MESSAGE_MAX} characters`);
+  if (!words || words.length > max) throw new HttpError(400, `Send ${what} of 1 to ${max} characters`);
   return words;
 }
 
