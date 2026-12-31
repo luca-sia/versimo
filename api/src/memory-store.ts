@@ -26,6 +26,7 @@ import type {
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
+import type { NewSupportTicket, SupportTicket, SupportTicketLimits, SupportTicketResult } from './support-tickets.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 interface ProjectRow extends Project {
@@ -63,6 +64,7 @@ export class MemoryStore implements Store {
     tries: number;
     refused?: boolean;
   })[] = [];
+  private tickets: (SupportTicket & { userId: string })[] = [];
   private lessons: (Lesson & { projectId: string; sourceId: number | null })[] = [];
   private memory = new Map<string, MemorySettings>();
   private answersRead = new Map<string, number>();
@@ -114,6 +116,39 @@ export class MemoryStore implements Store {
   /** The saved issue reports, for tests. No route reads them. */
   reports(): readonly (IssueReport & { sender: string | null })[] {
     return this.issueReports;
+  }
+
+  async addSupportTicket(userId: string, ticket: NewSupportTicket, limits: SupportTicketLimits): Promise<SupportTicketResult> {
+    // No await between the counts and the insert, so parallel calls run one after another, as the locked Postgres transaction does.
+    const at = Date.parse(ticket.createdAt);
+    if (ticket.projectId !== null && !this.owns(userId, ticket.projectId)) return 'no_project';
+    this.tickets = this.tickets.filter((t) => t.closedAt === null || Date.parse(t.closedAt) > at - limits.keepDays * 86_400_000);
+    const own = this.tickets.filter((t) => t.userId === userId);
+    if (own.filter((t) => t.state === 'open').length >= limits.open) return 'open_limit';
+    if (own.filter((t) => Date.parse(t.createdAt) > at - 86_400_000).length >= limits.perDay) return 'day_limit';
+    const row = { id: this.id(), ...ticket, state: 'open' as const, answer: null, answeredAt: null, closedAt: null, userId };
+    this.tickets.push(row);
+    return toTicket(row);
+  }
+
+  async listSupportTickets(userId: string, limit: number): Promise<SupportTicket[]> {
+    return this.tickets
+      .filter((t) => t.userId === userId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id))
+      .slice(0, limit)
+      .map(toTicket);
+  }
+
+  async getSupportTicket(userId: string, id: string): Promise<SupportTicket | null> {
+    const row = this.tickets.find((t) => t.id === id && t.userId === userId);
+    return row ? toTicket(row) : null;
+  }
+
+  async closeSupportTicket(userId: string, id: string, now = new Date()): Promise<SupportTicket | null> {
+    const row = this.tickets.find((t) => t.id === id && t.userId === userId);
+    if (!row) return null;
+    if (row.state !== 'closed') Object.assign(row, { state: 'closed', closedAt: now.toISOString() });
+    return toTicket(row);
   }
 
   async upsertUser(identity: Identity): Promise<User> {
@@ -488,6 +523,7 @@ export class MemoryStore implements Store {
     this.lessons = this.lessons.filter((l) => l.projectId !== projectId);
     this.memory.delete(projectId);
     for (const key of [...this.answersRead.keys()]) if (key.startsWith(`${projectId} `)) this.answersRead.delete(key);
+    for (const t of this.tickets) if (t.projectId === projectId) t.projectId = null;
     this.erased.add(projectId);
   }
 
@@ -727,6 +763,7 @@ export class MemoryStore implements Store {
     if (key === undefined) return false;
     this.users.delete(key);
     this.credits.delete(userId);
+    this.tickets = this.tickets.filter((t) => t.userId !== userId);
     for (const [id, p] of [...this.projects]) {
       if (p.ownerId !== userId) continue;
       this.dropProject(id);
@@ -742,6 +779,8 @@ export class MemoryStore implements Store {
     return true;
   }
 }
+
+const toTicket = ({ userId: _, ...ticket }: SupportTicket & { userId: string }): SupportTicket => ({ ...ticket });
 
 const pickWords = ({ kind, text, path }: LessonWords): LessonWords => ({ kind, text, path });
 
