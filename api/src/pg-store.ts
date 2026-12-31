@@ -28,7 +28,16 @@ import type {
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
-import type { NewSupportTicket, SupportTicket, SupportTicketLimits, SupportTicketResult } from './support-tickets.js';
+import {
+  NEEDS_PERSON,
+  type InboxTicket,
+  type NewSupportTicket,
+  type SupportNotice,
+  type SupportNoticeRules,
+  type SupportTicket,
+  type SupportTicketLimits,
+  type SupportTicketResult,
+} from './support-tickets.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 const KEY_COLUMN: Record<KeyKind, string> = { read: 'read_key_hash', deploy: 'deploy_key_hash' };
@@ -117,6 +126,12 @@ const toTicket = (r: postgres.Row): SupportTicket => ({
   dueAt: iso(r.due_at),
   answeredAt: r.answered_at === null ? null : iso(r.answered_at),
   closedAt: r.closed_at === null ? null : iso(r.closed_at),
+});
+
+const toInboxTicket = (r: postgres.Row): InboxTicket => ({
+  ...toTicket(r),
+  from: { name: r.from_name, email: r.from_email },
+  projectName: r.project_name,
 });
 
 const ARCHIVE_LOCK_KEY = 760_402_685;
@@ -903,6 +918,50 @@ export class PgStore implements Store {
       where id = ${id} and user_id = ${userId} and state <> 'closed'
       returning *`;
     return row ? toTicket(row) : this.getSupportTicket(userId, id);
+  }
+
+  async listSupportInbox(limit: number): Promise<InboxTicket[]> {
+    const rows = await this.sql`
+      select t.*, u.name as from_name, u.email as from_email, p.name as project_name
+      from support_tickets t join users u on u.id = t.user_id left join projects p on p.id = t.project_id
+      where t.state = 'open' and t.topic in ${this.sql([...NEEDS_PERSON])}
+      order by t.due_at, t.created_at, t.id limit ${limit}`;
+    return rows.map(toInboxTicket);
+  }
+
+  async answerSupportTicket(id: string, answer: string, staffId: string, now = new Date()): Promise<InboxTicket | 'not_open' | null> {
+    const [row] = await this.sql`
+      with done as (
+        update support_tickets set state = 'answered', answer = ${answer}, answered_at = ${now.toISOString()}, answered_by = ${staffId}
+        where id = ${id} and state = 'open' and topic in ${this.sql([...NEEDS_PERSON])}
+        returning *)
+      select done.*, u.name as from_name, u.email as from_email, p.name as project_name
+      from done join users u on u.id = done.user_id left join projects p on p.id = done.project_id`;
+    if (row) return toInboxTicket(row);
+    // Nothing changed. This only says why.
+    const [there] = await this.sql`select 1 from support_tickets where id = ${id} and topic in ${this.sql([...NEEDS_PERSON])}`;
+    return there ? 'not_open' : null;
+  }
+
+  async claimSupportNotice(rules: SupportNoticeRules, now = new Date()): Promise<SupportNotice | null> {
+    const at = now.toISOString();
+    const until = new Date(now.getTime() + rules.retrySeconds * 1000).toISOString();
+    // One statement: a row another caller is taking is skipped, and one it has taken is held back.
+    const [row] = await this.sql`
+      update support_tickets set notify_tries = notify_tries + 1, notify_after = ${until}
+      where id = (
+        select id from support_tickets
+        where state = 'open' and topic in ${this.sql([...NEEDS_PERSON])} and notified_at is null and not notify_refused
+          and notify_tries < ${rules.maxTries} and (notify_after is null or notify_after <= ${at})
+        order by created_at, id limit 1
+        for update skip locked)
+      returning id::text as id, topic, due_at`;
+    return row ? { id: row.id, topic: row.topic, dueAt: iso(row.due_at) } : null;
+  }
+
+  async settleSupportNotice(id: string, outcome: 'sent' | 'refused', now = new Date()): Promise<void> {
+    if (outcome === 'sent') await this.sql`update support_tickets set notified_at = ${now.toISOString()} where id = ${id}`;
+    else await this.sql`update support_tickets set notify_refused = true where id = ${id}`;
   }
 
   async claimIssueReport(rules: IssueForwardRules, now = new Date()): Promise<ClaimedIssueReport | null> {

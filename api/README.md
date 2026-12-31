@@ -28,6 +28,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/support/tickets` `{ topic, message, projectId? }` | A new ticket, `201` with the ticket. JSON up to 16 KB. 404 when the project is not yours, 429 at a limit |
 | `GET /api/support/tickets/:id` | One of your own tickets |
 | `POST /api/support/tickets/:id/close` | Closes it. A closed one is answered unchanged |
+| `GET /api/support/inbox` | For staff: `{ tickets, more }`, see [Support inbox](#support-inbox). 404 unless [Support tickets](#support-tickets) is on, and to anyone signed in who is not staff |
+| `POST /api/support/inbox/:id/answer` `{ answer }` | For staff: saves the answer, `200` with the inbox ticket. JSON up to 16 KB. 404 for no such ticket, 409 when it is answered or closed |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
@@ -102,7 +104,7 @@ Both routes answer 404 unless the Worker var `HELP` is exactly `on`. It is off i
 
 ## Support tickets
 
-A signed in person writes a ticket, sees its state and closes it. Only they can read it. The routes answer 404 unless the Worker var `SUPPORT_TICKETS` is exactly `on`. It is not in `wrangler.jsonc`, so it is off. Migration `0022_support_tickets.sql` must run first, also while it is off, because the account data export reads the table. Nothing answers a ticket yet.
+A signed in person writes a ticket, sees its state and closes it. Only they can read it. The routes answer 404 unless the Worker var `SUPPORT_TICKETS` is exactly `on`. It is not in `wrangler.jsonc`, so it is off. Migration `0022_support_tickets.sql` must run first, also while it is off, because the account data export reads the table. Staff answer in the [Support inbox](#support-inbox).
 
 A ticket is `{ id, topic, message, projectId, state, answer, createdAt, dueAt, answeredAt, closedAt }`. `state` is `open`, `answered` or `closed`.
 
@@ -113,6 +115,23 @@ A ticket is `{ id, topic, message, projectId, state, answer, createdAt, dueAt, a
 - A person can have 10 open tickets and can write 20 new ones in 24 hours. At a limit the answer is 429 with `retry-after`.
 - A ticket closed more than 180 days ago is deleted when anyone next writes a ticket.
 - Tickets are part of the account data export, also while the routes are off, and are erased with the person.
+
+## Support inbox
+
+Staff answer the tickets that need a person. It is part of [Support tickets](#support-tickets), so it is off while `SUPPORT_TICKETS` is not `on`. Migration `0023_support_inbox.sql` must run before this version, also while it is off.
+
+- Staff are named in the Worker var `SUPPORT_STAFF`: Versimo user ids split by commas. Anything that is not a UUID is ignored. Empty or missing means nobody.
+- Signed out is 401. Anyone signed in who is not staff gets the same 404 as for a route that does not exist. Staff get 403 for a wrong `Origin` and 405 for a wrong method.
+- The inbox lists the open tickets with a topic that needs a person, earliest due first, at most 50. `more` is true when there are others.
+- An inbox ticket is the customer's ticket plus `from` (`name` and `email`), `projectName` and `suggestedAnswer`.
+- `suggestedAnswer` is a fixed text for the topic. Nothing sends it by itself.
+- An `answer` is 1 to 4000 characters. It moves the ticket to `answered`. Who answered is kept, but it is not shown to the customer or in their export.
+
+### Notices
+
+When a ticket that needs a person is saved, Lucaversia is told its topic, its due date and a link to it. Never the customer's words, name, email or project. It uses the same token and Access pair as the issue chat reports. Without `LUCAVERSIA_ISSUE_REPORTS_TOKEN` nothing is sent, and waiting notices go out once it is set.
+
+Sending runs after the answer to the customer and never changes it. Waiting notices are tried again when a later ticket is saved and when staff open the inbox: oldest first, at most 3 at a time, stopping at the first failure. A failed one waits 600 seconds and is tried at most 20 times. A 400 or 413 is not tried again. Only open tickets are told.
 
 ## Sign-in and sessions
 
@@ -335,6 +354,8 @@ select created_at, app, client, page, message from issue_reports order by create
 
 `migrations/0022_support_tickets.sql` adds `support_tickets`: the person, the project if one was named, the topic, message, state, answer and times (see [Support tickets](#support-tickets)). It only adds, so the version before it keeps working.
 
+`migrations/0023_support_inbox.sql` adds `answered_by`, `notified_at`, `notify_after`, `notify_tries` and `notify_refused` to `support_tickets`, and an index for the inbox (see [Support inbox](#support-inbox)). It only adds and can run again, so the version before it keeps working.
+
 ## Issue reports
 
 Saved reports are sent on to Lucaversia's Reports page (`POST https://lucaversia.dev/api/issue-reports/chat`) once the Worker has `LUCAVERSIA_ISSUE_REPORTS_TOKEN`. Set both `LUCAVERSIA_ACCESS_CLIENT_ID` and `LUCAVERSIA_ACCESS_CLIENT_SECRET` together when Cloudflare Access sits in front of that path (setting only one keeps forwarding off). Without the token nothing leaves the database.
@@ -475,6 +496,7 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0021_review_memory.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0022_support_tickets.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0023_support_inbox.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

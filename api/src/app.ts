@@ -97,10 +97,15 @@ import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { checkSetup } from './setup-check.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
 import {
+  parseSupportAnswer,
   parseSupportTicket,
+  sendSupportNotices,
+  SUGGESTED_ANSWERS,
+  SUPPORT_INBOX_MAX,
   SUPPORT_TICKET_BODY_MAX,
   SUPPORT_TICKET_LIMITS,
   SUPPORT_TICKET_LIST_MAX,
+  type InboxTicket,
 } from './support-tickets.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
@@ -131,6 +136,8 @@ export interface Config {
   help?: boolean;
   /** Opens the support tickets. Without it those routes answer 404. */
   supportTickets?: boolean;
+  /** The user ids, in lower case, who may read and answer the support inbox. Without any, nobody. */
+  supportStaff?: readonly string[];
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -2097,10 +2104,43 @@ export function createApp(deps: Deps) {
     return json({ error: 'Too many reports. Try again later' }, 429, { 'retry-after': String(wait) });
   }
 
+  /** Tells Lucaversia of waiting tickets after the answer. It never changes the answer. */
+  async function tellSupport(): Promise<void> {
+    if (!config.issueForward) return;
+    const sending = sendSupportNotices(store, config.issueForward, config.appOrigin, doFetch).catch((error) =>
+      logFailure('support_notice', error),
+    );
+    if (deps.waitUntil) deps.waitUntil(sending);
+    else await sending;
+  }
+
+  /** The inbox of the staff. To anyone else signed in it looks like a route that does not exist. */
+  async function supportInbox(request: Request, id: string | undefined): Promise<Response> {
+    const s = await session(request);
+    if (!s) throw new HttpError(401, 'Sign in first');
+    if (!config.supportStaff?.includes(s.uid.toLowerCase())) throw new HttpError(404, 'Not found');
+    const method = request.method;
+    if (method !== 'GET' && request.headers.get('origin') !== config.appOrigin) throw new HttpError(403, 'Wrong origin');
+    if (method !== (id === undefined ? 'GET' : 'POST')) throw new HttpError(405, 'Method not allowed');
+    const shown = (ticket: InboxTicket) => ({ ...ticket, suggestedAnswer: SUGGESTED_ANSWERS[ticket.topic] });
+    if (id === undefined) {
+      const tickets = await store.listSupportInbox(SUPPORT_INBOX_MAX + 1);
+      await tellSupport();
+      return json({ tickets: tickets.slice(0, SUPPORT_INBOX_MAX).map(shown), more: tickets.length > SUPPORT_INBOX_MAX });
+    }
+    const answer = parseSupportAnswer(await siteJson(request, SUPPORT_TICKET_BODY_MAX));
+    const result = UUID.test(id) ? await store.answerSupportTicket(id.toLowerCase(), answer, s.uid) : null;
+    if (!result) throw new HttpError(404, 'No such ticket');
+    if (result === 'not_open') throw new HttpError(409, 'That ticket is not open');
+    return json(shown(result));
+  }
+
   /** The support tickets of the signed in person. The message is never logged and never sent anywhere. */
   async function support(request: Request, parts: string[]): Promise<Response> {
     const [, , collection, id, action, extra] = parts;
-    if (!config.supportTickets || collection !== 'tickets' || (action !== undefined && action !== 'close') || extra) {
+    if (!config.supportTickets) throw new HttpError(404, 'Not found');
+    if (collection === 'inbox' && (id === undefined || (action === 'answer' && !extra))) return supportInbox(request, id);
+    if (collection !== 'tickets' || (action !== undefined && action !== 'close') || extra) {
       throw new HttpError(404, 'Not found');
     }
     const s = await requireSession(request);
@@ -2139,6 +2179,7 @@ export function createApp(deps: Deps) {
           : `You have written ${SUPPORT_TICKET_LIMITS.perDay} tickets in 24 hours. Try again later`;
       return json({ error }, 429, { 'retry-after': '3600' });
     }
+    await tellSupport();
     return json(result, 201);
   }
 

@@ -32,33 +32,39 @@ const TIMEOUT_MS = 8_000;
 /** Answers that the same report will always get, so it is not tried again. */
 const REFUSED = new Set([400, 413]);
 
-/** Sends waiting reports, oldest first, and stops at the first sign that the other end cannot take them. */
-export async function forwardIssueReports(store: Store, to: IssueForward, send: typeof fetch): Promise<void> {
+/**
+ * Posts one report. `refused` means the same report would always be refused. Anything else that is not success
+ * throws, as the other end cannot take reports now.
+ */
+export async function postIssueReport(to: IssueForward, report: IssueReport, send: typeof fetch): Promise<'sent' | 'refused'> {
   const headers: Record<string, string> = { 'content-type': 'application/json', authorization: `Bearer ${to.token}` };
   if (to.access) {
     headers['cf-access-client-id'] = to.access.clientId;
     headers['cf-access-client-secret'] = to.access.clientSecret;
   }
+  const { app, client, page, message } = report;
+  // A redirect is the Access login page, not an answer, so it is never followed.
+  const response = await send(to.url, {
+    method: 'POST',
+    redirect: 'manual',
+    headers,
+    body: JSON.stringify({ app, client, page, message }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  await response.body?.cancel();
+  if (response.ok) return 'sent';
+  if (REFUSED.has(response.status)) return 'refused';
+  // The log keeps only an error's name, so the status goes there: a wrong token must be easy to spot.
+  const failed = new Error('issue forward failed');
+  failed.name = `IssueForward${response.status}`;
+  throw failed;
+}
+
+/** Sends waiting reports, oldest first, and stops at the first sign that the other end cannot take them. */
+export async function forwardIssueReports(store: Store, to: IssueForward, send: typeof fetch): Promise<void> {
   for (let i = 0; i < BATCH; i += 1) {
     const claimed = await store.claimIssueReport(ISSUE_FORWARD_RULES);
     if (!claimed) return;
-    const { id, app, client, page, message } = claimed;
-    // A redirect is the Access login page, not an answer, so it is never followed.
-    const response = await send(to.url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers,
-      body: JSON.stringify({ app, client, page, message }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    await response.body?.cancel();
-    if (response.ok) await store.settleIssueReport(id, 'sent');
-    else if (REFUSED.has(response.status)) await store.settleIssueReport(id, 'refused');
-    else {
-      // The log keeps only an error's name, so the status goes there: a wrong token must be easy to spot.
-      const failed = new Error('issue forward failed');
-      failed.name = `IssueForward${response.status}`;
-      throw failed;
-    }
+    await store.settleIssueReport(claimed.id, await postIssueReport(to, claimed, send));
   }
 }
