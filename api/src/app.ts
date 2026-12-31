@@ -75,6 +75,8 @@ import {
   type LessonWords,
 } from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
+import { HELP_ARTICLES, type HelpArticle } from './help-articles.js';
+import { findHelp, HELP_BODY_MAX, parseQuestion } from './help.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
   ISSUE_REPORT_BODY_MAX,
@@ -119,6 +121,8 @@ export interface Config {
   reviewMemory?: boolean;
   /** Serves the setup check of a project. Without it the route answers 404. */
   setupCheck?: boolean;
+  /** Opens the help articles and the question route. Without it both answer 404. */
+  help?: boolean;
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -2034,16 +2038,37 @@ export function createApp(deps: Deps) {
     return json({ ignored: true }, 202);
   }
 
-  /** The issue chat on versimo.dev. Anyone may write, so nothing of the report is echoed or logged. */
-  async function issueReport(request: Request): Promise<Response> {
+  /**
+   * The body of a JSON POST from the site that needs no session: same origin only and at most `max` bytes.
+   */
+  async function siteJson(request: Request, max: number): Promise<string> {
     if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
     if (request.headers.get('origin') !== config.appOrigin) throw new HttpError(403, 'Wrong origin');
     const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') throw new HttpError(415, 'Send JSON');
     const tooLarge = () => new HttpError(413, 'Too large');
-    if (Number(request.headers.get('content-length') ?? 0) > ISSUE_REPORT_BODY_MAX) throw tooLarge();
-    const text = await cappedText(request, ISSUE_REPORT_BODY_MAX);
+    if (Number(request.headers.get('content-length') ?? 0) > max) throw tooLarge();
+    const text = await cappedText(request, max);
     if (text === null) throw tooLarge();
+    return text;
+  }
+
+  /** The help articles and the question that finds one. The question is never stored, logged or echoed. */
+  async function help(request: Request, path: string): Promise<Response> {
+    if (!config.help) throw new HttpError(404, 'Not found');
+    // The matching words stay here.
+    const shown = ({ id, title, text }: HelpArticle) => ({ id, title, text });
+    if (path === '/api/help') {
+      if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return json({ articles: HELP_ARTICLES.map(shown) }, 200, { 'cache-control': 'public, max-age=300' });
+    }
+    const { answer, related } = findHelp(parseQuestion(await siteJson(request, HELP_BODY_MAX)));
+    return json({ answer: answer && shown(answer), related: related.map(({ id, title }) => ({ id, title })) });
+  }
+
+  /** The issue chat on versimo.dev. Anyone may write, so nothing of the report is echoed or logged. */
+  async function issueReport(request: Request): Promise<Response> {
+    const text = await siteJson(request, ISSUE_REPORT_BODY_MAX);
     const report = parseIssueReport(text);
     // Cloudflare sets this header itself, so a caller cannot choose it.
     const sender = await senderHash(config.sessionSecret, request.headers.get('cf-connecting-ip') ?? 'unknown');
@@ -2080,6 +2105,8 @@ export function createApp(deps: Deps) {
     if (url.pathname === LOGOUT && method === 'POST') return logout(request);
     // The issue chat works signed out, so this sits before the session check and checks the Origin itself.
     if (url.pathname === '/api/issue-reports/intake') return issueReport(request);
+    // Help works signed out too.
+    if (url.pathname === '/api/help' || url.pathname === '/api/help/ask') return help(request, url.pathname);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.
       const s = await session(request);

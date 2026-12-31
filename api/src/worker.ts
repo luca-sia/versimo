@@ -66,6 +66,8 @@ export interface Env {
   REVIEW_MEMORY?: string;
   /** `on` serves the setup check of a project. */
   SETUP_CHECK?: string;
+  /** `on` opens the help articles and the question route. */
+  HELP?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -216,6 +218,7 @@ export function createWorker(connect: Connect = postgres) {
               aiCredits: aiCreditsFrom(env),
               reviewMemory: env.REVIEW_MEMORY === 'on',
               setupCheck: env.SETUP_CHECK === 'on',
+              help: env.HELP === 'on',
             },
           });
           res = await app(request);
