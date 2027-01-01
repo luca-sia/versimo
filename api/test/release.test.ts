@@ -40,6 +40,7 @@ function setup(opts: { healthy?: boolean; record?: Partial<ModuleRecord>; promot
     settings: async () => ({ required: [] }),
     missingAssets: async () => [],
     uploadAsset: async () => undefined,
+    sendPages: async () => ({ pages: 0, unknown: [] }),
     publishBundle: async () => {
       throw new Error('not used');
     },

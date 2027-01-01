@@ -15,6 +15,7 @@ Versimo is the small, dependency-free library that answers one question: which v
 - An OpenFeature compatible provider, with no OpenFeature import
 - Hosted records: apps read their modules from versimo.dev with a read key, and CI changes them with a deploy key and the `versimo` command
 - Change-scoped CI: `versimo affected` says which modules a change touches and which modules use them
+- A map of your pages: `versimo scan-pages` and `versimo send-pages` show on versimo.dev which modules are on which page, see [docs/pages.md](docs/pages.md)
 - A status badge per module for your README
 
 Site: [versimo.dev](https://versimo.dev)

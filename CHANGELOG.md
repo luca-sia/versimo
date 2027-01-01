@@ -4,6 +4,7 @@ All notable changes are listed here. This project follows [semver](https://semve
 
 ## Unreleased
 
+- Map of pages for the visual canvas. `versimo scan-pages` lists the site's pages and the modules on each from the files of the repo, and `versimo send-pages` sends the map with the deploy key. `PUT /api/deploy/pages` keeps it, and only the project's owner can read it. See [docs/pages.md](docs/pages.md)
 - Pictures of modules for the visual board. A release job sends one PNG, JPEG or WebP of up to 512 KB for a version with `PUT /api/deploy/pictures/:module/:version`, and only the project's owner can see it. Pictures of versions that are no longer last, current or next go away. See [api/README.md](api/README.md#pictures-of-modules)
 - Setup check: `GET /api/projects/:id/setup-check` says in plain words what one project's own settings show is wrong or missing, and what to do. It only reads, asks no outside service and uses no AI. Off unless the Worker var `SETUP_CHECK` is `on`. See [api/README.md](api/README.md#setup-check)
 - Help articles and answers without AI. `GET /api/help` lists the articles and `POST /api/help/ask` finds the one that fits a question, signed out too. Both are off unless the Worker var `HELP` is `on`. See [api/README.md](api/README.md#help)

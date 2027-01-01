@@ -78,6 +78,8 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/modules` `{ module, current, last? }` | CI: new module |
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
 | `PUT /api/deploy/pictures/:module/:version` | CI: the picture of one version, as the raw bytes of the file. See [Pictures of modules](#pictures-of-modules) |
+| `PUT /api/deploy/pages` `{ pages: [{ path, name, modules }] }` | CI: replace the map of pages. Answers `{ pages, unknown }`, where `unknown` names modules the project does not have. See [the map of pages](../docs/pages.md) |
+| `GET /api/projects/:id/pages` | `{ pages }`, the map as last sent, for the owner only. Empty while there is none |
 | `GET /api/projects/:id/pictures` | `{ pictures: [{ module, version, at }] }`, the pictures of versions that are last, current or next now |
 | `GET /api/projects/:id/pictures/:module/:version` | The picture itself, for the owner only |
 | `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` also adds one `registry` line to the history (the module reads `registry:<name>`, `detail` has the change fields and the pins that changed). A `PUT` carries the project's required change fields next to the record's keys, as every change does. |

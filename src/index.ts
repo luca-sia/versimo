@@ -6,6 +6,7 @@ export {
   type AffectedMap,
   type AffectedResult,
 } from './affected.js';
+export { scanPages, type SitePage } from './pages.js';
 export { bucketFor } from './bucket.js';
 export {
   contentTypeFor,

@@ -1,5 +1,6 @@
 import type { BundleFile, BundlePlatform } from './bundle.js';
 import { changeFields, NO_CHANGE_RULES, type ChangeFields, type ChangeSettings } from './change.js';
+import type { SitePage } from './pages.js';
 import { VersimoError } from './types.js';
 
 export interface DeployModule {
@@ -77,6 +78,8 @@ export interface DeployClient {
   uploadAsset(hash: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): Promise<void>;
   /** Records a module version's update bundle once its assets are uploaded. */
   publishBundle(module: string, bundle: BundleInput, change?: ChangeFields): Promise<PublishedBundle>;
+  /** Replaces the map of pages. `unknown` names modules on it that the project does not have. */
+  sendPages(pages: SitePage[], change?: ChangeFields): Promise<{ pages: number; unknown: string[] }>;
 }
 
 /** Changes a versimo.dev project's modules from CI, with its deploy key. */
@@ -97,7 +100,7 @@ export function createDeployClient(options: DeployClientOptions): DeployClient {
     const res = await f(base + path, {
       method,
       headers: raw ? { ...headers, 'content-type': raw.contentType } : headers,
-      body: raw ? raw.bytes : method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      body: raw ? raw.bytes : method === 'GET' ? undefined : JSON.stringify(body ?? {}),
     });
     if (res.status === 404 && missing) return missing as Record<string, unknown>;
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -128,5 +131,7 @@ export function createDeployClient(options: DeployClientOptions): DeployClient {
     },
     publishBundle: async (module, bundle, change = {}) =>
       (await call('POST', `/bundles/${encodeURIComponent(module)}`, { ...bundle, ...changeFields(change) })).bundle as PublishedBundle,
+    sendPages: async (pages, change = {}) =>
+      (await call('PUT', '/pages', { pages, ...changeFields(change) })) as unknown as { pages: number; unknown: string[] },
   };
 }

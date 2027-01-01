@@ -135,6 +135,8 @@ test('describes every command the same way for the CLI and the MCP', () => {
       'publish-bundle <module> <version> --platform <platform> --runtime-version <runtime-version> [--dir <dir>]',
       'history [--limit n]',
       'affected [map] [--all]',
+      'scan-pages [map]',
+      'send-pages [file]',
       'release-plan [plan] [--by <by>]',
     ],
   );
