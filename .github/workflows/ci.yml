@@ -40,6 +40,7 @@ jobs:
       spec: ${{ steps.affected.outputs.spec }}
       ts: ${{ steps.affected.outputs.ts }}
       api: ${{ steps.affected.outputs.api }}
+      e2e: ${{ steps.affected.outputs.e2e }}
       python: ${{ steps.affected.outputs.python }}
       go: ${{ steps.affected.outputs.go }}
       kotlin: ${{ steps.affected.outputs.kotlin }}
@@ -128,6 +129,28 @@ jobs:
       - run: npm test
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/versimo_test
+
+  # One journey through the real library and API, so it runs when either of them changes.
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            api/package-lock.json
+      - run: npm ci
+      # The journey runs the real API, so it needs the API's dependencies too.
+      - run: npm ci --prefix api
+      - name: Typecheck end-to-end tests
+        run: npx tsc -p e2e/tsconfig.json
+      - name: Run end-to-end tests
+        run: node --import tsx --test e2e/*.test.ts
 
   secrets:
     runs-on: ubuntu-latest
