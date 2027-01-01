@@ -278,7 +278,7 @@ describe('own AI key', () => {
   it('checks the key with Anthropic, keeps it sealed and only shows a hint', async () => {
     const { call, project, store, user, fake } = await setup();
     const empty = await (await call('GET', `/api/projects/${project.id}/ai`)).json();
-    assert.deepEqual(empty, { ai: null, qualities: { fast: { credits: 1 }, balanced: { credits: 4 }, best: { credits: 15 } } });
+    assert.deepEqual(empty, { ai: null, qualities: { fast: { credits: 2, fixCredits: 4 }, balanced: { credits: 30, fixCredits: 60 }, best: { credits: 60, fixCredits: 120 } } });
 
     const put = await call('PUT', `/api/projects/${project.id}/ai`, { quality: 'balanced', apiKey: GOOD_KEY });
     assert.equal(put.status, 200);

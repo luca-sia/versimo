@@ -53,8 +53,10 @@ import {
   MAX_INSTRUCTIONS_CHARS,
   type AiLink,
   type Guide,
+  type Quality,
   type Spent,
 } from './ai.js';
+import { creditCost } from './credit-costs.js';
 import { FREE_NEURONS_PER_DAY, FreeTimeout, FREE_TIMEOUT_MS, type FreeModel } from './free-ai.js';
 import { archiveRequest, RESPONSE_HOURS, type Plan } from './archive.js';
 import { badgeSvg, badgeText, UNKNOWN_BADGE } from './badge.js';
@@ -1391,7 +1393,9 @@ export function createApp(deps: Deps) {
   /** The project's AI review: the customer's own Anthropic key, shown back only as a hint, or free credits. */
   async function aiProject(s: Session, projectId: string, request: Request): Promise<Response> {
     const method = request.method;
-    const qualities = Object.fromEntries(Object.entries(QUALITIES).map(([k, v]) => [k, { credits: v.credits }]));
+    const qualities = Object.fromEntries(
+      (Object.keys(QUALITIES) as Quality[]).map((q) => [q, { credits: creditCost('review', q), fixCredits: creditCost('fix', q) }]),
+    );
     if (method === 'DELETE') {
       await store.setAi(s.uid, projectId, null);
       return new Response(null, { status: 204 });

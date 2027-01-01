@@ -9,9 +9,9 @@ import { lessonsText, taughtIn, TEACH_MAX_TOKENS, TEACH_SYSTEM, teachPrompt, typ
  * that key and no credits are used. Free credits run on a basic model, not on Claude.
  */
 export const QUALITIES = {
-  fast: { model: 'claude-haiku-5-5', effort: 'low', credits: 1 },
-  balanced: { model: 'claude-sonnet-5-5', effort: 'medium', credits: 4 },
-  best: { model: 'claude-opus-5-5', effort: 'high', credits: 15 },
+  fast: { model: 'claude-haiku-5-5', effort: 'low' },
+  balanced: { model: 'claude-sonnet-5-5', effort: 'medium' },
+  best: { model: 'claude-opus-5-5', effort: 'high' },
 } as const;
 
 export type Quality = keyof typeof QUALITIES;

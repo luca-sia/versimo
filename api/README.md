@@ -62,7 +62,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every AI review of this project |
 | `PUT /api/projects/:id/ai-instructions` `{ instructions }` | Saves up to 4,000 characters (counted as characters, trimmed). Empty text or more than 4,000 answers 400. Needs migration 0020 |
 | `DELETE /api/projects/:id/ai-instructions` | Removes them |
-| `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the credits for Fast, Balanced and Best. The key itself is never sent back |
+| `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the `credits` for a review and the `fixCredits` for a fix on Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality. With free credits on and no saved key, `{ "quality": "fast" }` asks for free credits |
 | `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Reviews stop |
 | `GET /api/projects/:id/read-key` | `{ readKey: true \| false }`, whether the project has a read key |
@@ -259,6 +259,7 @@ With a key saved and the repository connected, every pull request opened, reopen
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review reports bugs, security problems, data loss, broken backwards compatibility, missing tests and anything that makes a rollback unsafe. It skips style, and starts with "Looks good" or "Needs changes".
 - It knows the repository when the repository has [a guide](#the-repository-guide).
+- `GET /api/projects/:id/ai` also shows what each quality will cost on our credits: `credits` for a review (2, 30 and 60) and `fixCredits` for a fix, twice that. A small change will take half and a large one double. Nothing is charged from these costs yet.
 - Anthropic bills the key's owner. Versimo charges no credits on an own key. Without a key, a project can ask for [free credits](#free-ai-credits) when they are on.
 - Drafts and pull requests from outside the team are skipped, so someone without push access cannot spend the owner's key or credits. The team is anyone who can push to the repo (write or admin access). The API asks GitHub for every author, so members and collaborators with read access only are skipped and members whose membership is private are still reviewed. When GitHub does not answer, or the author has no login, there is no review.
 - A diff over 400,000 characters is not sent. The pull request gets a note to split it.
