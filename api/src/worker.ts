@@ -17,6 +17,7 @@ import {
 } from './obs.js';
 import { PgStore } from './pg-store.js';
 import { okms, type Fetcher, type Kms } from './seal.js';
+import { parseSupportStaff } from './support-tickets.js';
 import type { EdgeCache, UpdatesBucket } from './updates.js';
 import { planLimitsFrom } from './plan-limits.js';
 import { purgeVia, type RecordsEdge } from './records-edge.js';
@@ -64,6 +65,14 @@ export interface Env {
   AI_CREDITS_DAILY_NEURONS?: string;
   /** `on` opens the review memory for changes. */
   REVIEW_MEMORY?: string;
+  /** `on` serves the setup check of a project. */
+  SETUP_CHECK?: string;
+  /** `on` opens the help articles and the question route. */
+  HELP?: string;
+  /** `on` opens the support tickets. */
+  SUPPORT_TICKETS?: string;
+  /** The user ids, split by commas, who may read and answer the support inbox. Unset means nobody. */
+  SUPPORT_STAFF?: string;
   /** Cloudflare's version metadata binding. Its id goes in the health answer. */
   CF_VERSION_METADATA?: { id?: string };
 }
@@ -213,6 +222,10 @@ export function createWorker(connect: Connect = postgres) {
               issueForward: issueForwardFrom(env),
               aiCredits: aiCreditsFrom(env),
               reviewMemory: env.REVIEW_MEMORY === 'on',
+              setupCheck: env.SETUP_CHECK === 'on',
+              help: env.HELP === 'on',
+              supportTickets: env.SUPPORT_TICKETS === 'on',
+              supportStaff: parseSupportStaff(env.SUPPORT_STAFF),
             },
           });
           res = await app(request);

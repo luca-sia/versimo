@@ -75,6 +75,8 @@ import {
   type LessonWords,
 } from './lessons.js';
 import { githubApp, GithubStatusError, type GithubConfig } from './github.js';
+import { HELP_ARTICLES, type HelpArticle } from './help-articles.js';
+import { findHelp, HELP_BODY_MAX, parseQuestion } from './help.js';
 import { HttpError, json, sentEtags } from './http.js';
 import {
   ISSUE_REPORT_BODY_MAX,
@@ -92,7 +94,19 @@ import { seal, unseal, type Kms } from './seal.js';
 import { FREE_PLAN_LIMITS, projectLimitSentence, type PlanLimits, type PlanLimitsOf } from './plan-limits.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
+import { checkSetup } from './setup-check.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
+import {
+  parseSupportAnswer,
+  parseSupportTicket,
+  sendSupportNotices,
+  SUGGESTED_ANSWERS,
+  SUPPORT_INBOX_MAX,
+  SUPPORT_TICKET_BODY_MAX,
+  SUPPORT_TICKET_LIMITS,
+  SUPPORT_TICKET_LIST_MAX,
+  type InboxTicket,
+} from './support-tickets.js';
 import { cookie, pkceChallenge, randomToken, readCookie, sign, verify } from './session.js';
 import type { Actor, ActorKind, AuditEntry, KeyKind, KeyOwner, LinkedRepo, PinChange, Project, Store, StoredModule } from './store.js';
 
@@ -116,6 +130,14 @@ export interface Config {
    * that opens it must come after one that already exports it, so a rollback never leaves lessons out of an export.
    */
   reviewMemory?: boolean;
+  /** Serves the setup check of a project. Without it the route answers 404. */
+  setupCheck?: boolean;
+  /** Opens the help articles and the question route. Without it both answer 404. */
+  help?: boolean;
+  /** Opens the support tickets. Without it those routes answer 404. */
+  supportTickets?: boolean;
+  /** The user ids, in lower case, who may read and answer the support inbox. Without any, nobody. */
+  supportStaff?: readonly string[];
   /** Free AI credits on a basic model, spending at most `dailyCap` units a day in all. Without it there are none. */
   aiCredits?: { model: FreeModel; patchModel?: FreeModel; dailyCap: number; backup?: FreeModel };
 }
@@ -678,7 +700,8 @@ export function createApp(deps: Deps) {
       });
     }
     const aiCredits = await store.listAiCredits(user.id);
-    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects, aiCredits } });
+    const supportTickets = await store.listSupportTickets(user.id, EXPORT_HISTORY_MAX);
+    return answer({ status: 'ok', data: { user: { email: user.email, name: user.name }, projects, aiCredits, supportTickets } });
   }
 
   async function project(s: Session, id: string | undefined) {
@@ -1415,6 +1438,41 @@ export function createApp(deps: Deps) {
     throw new HttpError(405, 'Method not allowed');
   }
 
+  /**
+   * What the project's own settings say is wrong. It calls no outside service, only the KMS to open a
+   * sealed value. A failed read fails the whole request, so a report never looks complete with a part missing.
+   */
+  async function setupCheck(s: Session, projectId: string, request: Request): Promise<Response> {
+    if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');
+    const opens = async (sealed: string, purpose: string) =>
+      (await unseal(sealed, config.sessionSecret, purpose, config.kms)) !== null;
+    const [github, ai, credits, posthogKey, slack, modules, readKey] = await Promise.all([
+      store.getGithub(s.uid, projectId),
+      store.getAi(s.uid, projectId).then(async (stored) => {
+        if (!stored) return 'off' as const;
+        if (!stored.sealedKey) return 'credits' as const;
+        return (await opens(stored.sealedKey, AI_PURPOSE)) ? ('own-key' as const) : ('own-key-unreadable' as const);
+      }),
+      creditsOf(s.uid),
+      posthogLink(s.uid, projectId),
+      store.getSlack(s.uid, projectId).then(async (sealed) => ({
+        unreadable: sealed !== null && !(await opens(sealed, SLACK_PURPOSE)),
+      })),
+      store.listModules(projectId),
+      store.hasKey(s.uid, projectId, 'read'),
+    ]);
+    const findings = checkSetup({
+      github,
+      ai,
+      credits,
+      posthogUnreadable: posthogKey === null,
+      slackUnreadable: slack.unreadable,
+      modules,
+      readKey: readKey === true,
+    });
+    return json({ findings, checkedAt: new Date().toISOString() });
+  }
+
   /** Requests for history older than the plan keeps online. Everyone is on the free plan until plans are stored. */
   async function archiveRequests(s: Session, projectId: string, request: Request): Promise<Response> {
     const plan: Plan = 'free';
@@ -1996,16 +2054,37 @@ export function createApp(deps: Deps) {
     return json({ ignored: true }, 202);
   }
 
-  /** The issue chat on versimo.dev. Anyone may write, so nothing of the report is echoed or logged. */
-  async function issueReport(request: Request): Promise<Response> {
+  /**
+   * The body of a JSON POST from the site that needs no session: same origin only and at most `max` bytes.
+   */
+  async function siteJson(request: Request, max: number): Promise<string> {
     if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
     if (request.headers.get('origin') !== config.appOrigin) throw new HttpError(403, 'Wrong origin');
     const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') throw new HttpError(415, 'Send JSON');
     const tooLarge = () => new HttpError(413, 'Too large');
-    if (Number(request.headers.get('content-length') ?? 0) > ISSUE_REPORT_BODY_MAX) throw tooLarge();
-    const text = await cappedText(request, ISSUE_REPORT_BODY_MAX);
+    if (Number(request.headers.get('content-length') ?? 0) > max) throw tooLarge();
+    const text = await cappedText(request, max);
     if (text === null) throw tooLarge();
+    return text;
+  }
+
+  /** The help articles and the question that finds one. The question is never stored, logged or echoed. */
+  async function help(request: Request, path: string): Promise<Response> {
+    if (!config.help) throw new HttpError(404, 'Not found');
+    // The matching words stay here.
+    const shown = ({ id, title, text }: HelpArticle) => ({ id, title, text });
+    if (path === '/api/help') {
+      if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return json({ articles: HELP_ARTICLES.map(shown) }, 200, { 'cache-control': 'public, max-age=300' });
+    }
+    const { answer, related } = findHelp(parseQuestion(await siteJson(request, HELP_BODY_MAX)));
+    return json({ answer: answer && shown(answer), related: related.map(({ id, title }) => ({ id, title })) });
+  }
+
+  /** The issue chat on versimo.dev. Anyone may write, so nothing of the report is echoed or logged. */
+  async function issueReport(request: Request): Promise<Response> {
+    const text = await siteJson(request, ISSUE_REPORT_BODY_MAX);
     const report = parseIssueReport(text);
     // Cloudflare sets this header itself, so a caller cannot choose it.
     const sender = await senderHash(config.sessionSecret, request.headers.get('cf-connecting-ip') ?? 'unknown');
@@ -2025,6 +2104,85 @@ export function createApp(deps: Deps) {
     return json({ error: 'Too many reports. Try again later' }, 429, { 'retry-after': String(wait) });
   }
 
+  /** Tells Lucaversia of waiting tickets after the answer. It never changes the answer. */
+  async function tellSupport(): Promise<void> {
+    if (!config.issueForward) return;
+    const sending = sendSupportNotices(store, config.issueForward, config.appOrigin, doFetch).catch((error) =>
+      logFailure('support_notice', error),
+    );
+    if (deps.waitUntil) deps.waitUntil(sending);
+    else await sending;
+  }
+
+  /** The inbox of the staff. To anyone else signed in it looks like a route that does not exist. */
+  async function supportInbox(request: Request, id: string | undefined): Promise<Response> {
+    const s = await session(request);
+    if (!s) throw new HttpError(401, 'Sign in first');
+    if (!config.supportStaff?.includes(s.uid.toLowerCase())) throw new HttpError(404, 'Not found');
+    const method = request.method;
+    if (method !== 'GET' && request.headers.get('origin') !== config.appOrigin) throw new HttpError(403, 'Wrong origin');
+    if (method !== (id === undefined ? 'GET' : 'POST')) throw new HttpError(405, 'Method not allowed');
+    const shown = (ticket: InboxTicket) => ({ ...ticket, suggestedAnswer: SUGGESTED_ANSWERS[ticket.topic] });
+    if (id === undefined) {
+      const tickets = await store.listSupportInbox(SUPPORT_INBOX_MAX + 1);
+      await tellSupport();
+      return json({ tickets: tickets.slice(0, SUPPORT_INBOX_MAX).map(shown), more: tickets.length > SUPPORT_INBOX_MAX });
+    }
+    const answer = parseSupportAnswer(await siteJson(request, SUPPORT_TICKET_BODY_MAX));
+    const result = UUID.test(id) ? await store.answerSupportTicket(id.toLowerCase(), answer, s.uid) : null;
+    if (!result) throw new HttpError(404, 'No such ticket');
+    if (result === 'not_open') throw new HttpError(409, 'That ticket is not open');
+    return json(shown(result));
+  }
+
+  /** The support tickets of the signed in person. The message is never logged and never sent anywhere. */
+  async function support(request: Request, parts: string[]): Promise<Response> {
+    const [, , collection, id, action, extra] = parts;
+    if (!config.supportTickets) throw new HttpError(404, 'Not found');
+    if (collection === 'inbox' && (id === undefined || (action === 'answer' && !extra))) return supportInbox(request, id);
+    if (collection !== 'tickets' || (action !== undefined && action !== 'close') || extra) {
+      throw new HttpError(404, 'Not found');
+    }
+    const s = await requireSession(request);
+    const method = request.method;
+    if (id === undefined) {
+      if (method === 'GET') return json({ tickets: await store.listSupportTickets(s.uid, SUPPORT_TICKET_LIST_MAX) });
+      if (method === 'POST') return openSupportTicket(s, request);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    if (method !== (action ? 'POST' : 'GET')) throw new HttpError(405, 'Method not allowed');
+    let ticket = null;
+    if (UUID.test(id)) {
+      ticket = action
+        ? await store.closeSupportTicket(s.uid, id.toLowerCase())
+        : await store.getSupportTicket(s.uid, id.toLowerCase());
+    }
+    if (!ticket) throw new HttpError(404, 'No such ticket');
+    return json(ticket);
+  }
+
+  async function openSupportTicket(s: Session, request: Request): Promise<Response> {
+    const input = parseSupportTicket(await siteJson(request, SUPPORT_TICKET_BODY_MAX));
+    // Everyone is on the free plan until plans are stored.
+    const plan: Plan = 'free';
+    const now = Date.now();
+    const result = await store.addSupportTicket(
+      s.uid,
+      { ...input, createdAt: new Date(now).toISOString(), dueAt: new Date(now + RESPONSE_HOURS[plan] * 3_600_000).toISOString() },
+      SUPPORT_TICKET_LIMITS,
+    );
+    if (result === 'no_project') throw new HttpError(404, 'No such project');
+    if (result === 'open_limit' || result === 'day_limit') {
+      const error =
+        result === 'open_limit'
+          ? `You have ${SUPPORT_TICKET_LIMITS.open} open tickets. Close one to write a new one`
+          : `You have written ${SUPPORT_TICKET_LIMITS.perDay} tickets in 24 hours. Try again later`;
+      return json({ error }, 429, { 'retry-after': '3600' });
+    }
+    await tellSupport();
+    return json(result, 201);
+  }
+
   async function route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean);
@@ -2042,6 +2200,8 @@ export function createApp(deps: Deps) {
     if (url.pathname === LOGOUT && method === 'POST') return logout(request);
     // The issue chat works signed out, so this sits before the session check and checks the Origin itself.
     if (url.pathname === '/api/issue-reports/intake') return issueReport(request);
+    // Help works signed out too.
+    if (url.pathname === '/api/help' || url.pathname === '/api/help/ask') return help(request, url.pathname);
     if (url.pathname === '/api/me' && method === 'GET') {
       // 200 with a null user when signed out, so the app can ask without a console error.
       const s = await session(request);
@@ -2086,6 +2246,7 @@ export function createApp(deps: Deps) {
     }
 
     if (parts[0] === 'api' && parts[1] === 'deploy') return deploy(request, parts);
+    if (parts[0] === 'api' && parts[1] === 'support') return support(request, parts);
 
     if (parts[0] !== 'api' || parts[1] !== 'projects') throw new HttpError(404, 'Not found');
     const s = await requireSession(request);
@@ -2137,6 +2298,7 @@ export function createApp(deps: Deps) {
     if (sub === 'ai-instructions' && !moduleName) return aiInstructionsProject(s, p.id, request);
     if (sub === 'memory' && !extra) return memoryProject(s, p.id, moduleName, action, request);
     if (sub === 'slack' && !moduleName) return slackProject(s, p.id, p.name, request);
+    if (sub === 'setup-check' && !moduleName && config.setupCheck) return setupCheck(s, p.id, request);
     const kind = Object.hasOwn(KEY_ROUTE, sub) ? KEY_ROUTE[sub] : undefined;
     if (kind && !moduleName) return keyProject(s, p.id, kind, method);
     if (sub === 'github' && moduleName === 'install' && !action && method === 'GET') return githubInstall(s, p.id);

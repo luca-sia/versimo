@@ -28,6 +28,16 @@ import type {
 import type { ClaimedIssueReport, IssueForwardRules } from './issue-forward.js';
 import { DEFAULT_MEMORY_SETTINGS, LESSON_KEEP_DAYS, letsTeach, linkedTo, MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonAnswer, type LessonRepo, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher, repoAfterEdit } from './lessons.js';
 import type { IssueReport, IssueReportLimits, IssueReportResult } from './issue-reports.js';
+import {
+  NEEDS_PERSON,
+  type InboxTicket,
+  type NewSupportTicket,
+  type SupportNotice,
+  type SupportNoticeRules,
+  type SupportTicket,
+  type SupportTicketLimits,
+  type SupportTicketResult,
+} from './support-tickets.js';
 import type { RegistryRecord } from '../../src/index.js';
 
 const KEY_COLUMN: Record<KeyKind, string> = { read: 'read_key_hash', deploy: 'deploy_key_hash' };
@@ -103,6 +113,25 @@ const toArchivedEntry = (r: postgres.Row): ArchivedHistoryEntry => ({
   actor: r.actor_kind,
   client: r.actor_client,
   ...(r.detail ? { detail: r.detail as AuditDetail } : {}),
+});
+
+const toTicket = (r: postgres.Row): SupportTicket => ({
+  id: r.id,
+  topic: r.topic,
+  message: r.message,
+  projectId: r.project_id,
+  state: r.state,
+  answer: r.answer,
+  createdAt: iso(r.created_at),
+  dueAt: iso(r.due_at),
+  answeredAt: r.answered_at === null ? null : iso(r.answered_at),
+  closedAt: r.closed_at === null ? null : iso(r.closed_at),
+});
+
+const toInboxTicket = (r: postgres.Row): InboxTicket => ({
+  ...toTicket(r),
+  from: { name: r.from_name, email: r.from_email },
+  projectName: r.project_name,
 });
 
 const ARCHIVE_LOCK_KEY = 760_402_685;
@@ -834,7 +863,7 @@ export class PgStore implements Store {
   }
 
   async eraseUser(userId: string): Promise<boolean> {
-    // Projects, modules, history, registries and archive requests go with the person by cascade.
+    // Projects, modules, history, registries, archive requests and support tickets go with the person by cascade.
     const rows = await this.sql`delete from users where id = ${userId} returning id`;
     return rows.length === 1;
   }
@@ -844,6 +873,95 @@ export class PgStore implements Store {
     const rows = await this.sql`
       insert into account_data_tokens (jti) values (${jti}) on conflict (jti) do nothing returning jti`;
     return rows.length === 1;
+  }
+
+  async addSupportTicket(userId: string, ticket: NewSupportTicket, limits: SupportTicketLimits): Promise<SupportTicketResult> {
+    const at = Date.parse(ticket.createdAt);
+    const dayStart = new Date(at - 86_400_000).toISOString();
+    const keptFrom = new Date(at - limits.keepDays * 86_400_000).toISOString();
+    return this.sql.begin(async (tx): Promise<SupportTicketResult> => {
+      // Lock the person's row so parallel saves line up and count accurately.
+      await tx`select id from users where id = ${userId} for update`;
+      if (ticket.projectId !== null) {
+        // Held until the save is done, so the project cannot be deleted in between.
+        const [project] = await tx`select id from projects where id = ${ticket.projectId} and owner_id = ${userId} for key share`;
+        if (!project) return 'no_project';
+      }
+      await tx`delete from support_tickets where closed_at <= ${keptFrom}`;
+      const [own] = await tx`
+        select count(*) filter (where state = 'open')::int as open, count(*) filter (where created_at > ${dayStart})::int as day
+        from support_tickets where user_id = ${userId}`;
+      if (own!.open >= limits.open) return 'open_limit';
+      if (own!.day >= limits.perDay) return 'day_limit';
+      const [row] = await tx`
+        insert into support_tickets (user_id, project_id, topic, message, created_at, due_at)
+        values (${userId}, ${ticket.projectId}, ${ticket.topic}, ${ticket.message}, ${ticket.createdAt}, ${ticket.dueAt})
+        returning *`;
+      return toTicket(row!);
+    }) as Promise<SupportTicketResult>;
+  }
+
+  async listSupportTickets(userId: string, limit: number): Promise<SupportTicket[]> {
+    const rows = await this.sql`
+      select * from support_tickets where user_id = ${userId} order by created_at desc, id desc limit ${limit}`;
+    return rows.map(toTicket);
+  }
+
+  async getSupportTicket(userId: string, id: string): Promise<SupportTicket | null> {
+    const [row] = await this.sql`select * from support_tickets where id = ${id} and user_id = ${userId}`;
+    return row ? toTicket(row) : null;
+  }
+
+  async closeSupportTicket(userId: string, id: string, now = new Date()): Promise<SupportTicket | null> {
+    const [row] = await this.sql`
+      update support_tickets set state = 'closed', closed_at = ${now.toISOString()}
+      where id = ${id} and user_id = ${userId} and state <> 'closed'
+      returning *`;
+    return row ? toTicket(row) : this.getSupportTicket(userId, id);
+  }
+
+  async listSupportInbox(limit: number): Promise<InboxTicket[]> {
+    const rows = await this.sql`
+      select t.*, u.name as from_name, u.email as from_email, p.name as project_name
+      from support_tickets t join users u on u.id = t.user_id left join projects p on p.id = t.project_id
+      where t.state = 'open' and t.topic in ${this.sql([...NEEDS_PERSON])}
+      order by t.due_at, t.created_at, t.id limit ${limit}`;
+    return rows.map(toInboxTicket);
+  }
+
+  async answerSupportTicket(id: string, answer: string, staffId: string, now = new Date()): Promise<InboxTicket | 'not_open' | null> {
+    const [row] = await this.sql`
+      with done as (
+        update support_tickets set state = 'answered', answer = ${answer}, answered_at = ${now.toISOString()}, answered_by = ${staffId}
+        where id = ${id} and state = 'open' and topic in ${this.sql([...NEEDS_PERSON])}
+        returning *)
+      select done.*, u.name as from_name, u.email as from_email, p.name as project_name
+      from done join users u on u.id = done.user_id left join projects p on p.id = done.project_id`;
+    if (row) return toInboxTicket(row);
+    // Nothing changed. This only says why.
+    const [there] = await this.sql`select 1 from support_tickets where id = ${id} and topic in ${this.sql([...NEEDS_PERSON])}`;
+    return there ? 'not_open' : null;
+  }
+
+  async claimSupportNotice(rules: SupportNoticeRules, now = new Date()): Promise<SupportNotice | null> {
+    const at = now.toISOString();
+    const until = new Date(now.getTime() + rules.retrySeconds * 1000).toISOString();
+    // One statement: a row another caller is taking is skipped, and one it has taken is held back.
+    const [row] = await this.sql`
+      update support_tickets set notify_tries = notify_tries + 1, notify_after = ${until}
+      where id = (
+        select id from support_tickets
+        where state = 'open' and topic in ${this.sql([...NEEDS_PERSON])} and notified_at is null and not notify_refused
+          and notify_tries < ${rules.maxTries} and (notify_after is null or notify_after <= ${at})
+        order by created_at, id limit 1
+        for update skip locked)
+      returning id::text as id, topic, due_at`;
+    return row ? { id: row.id, topic: row.topic, dueAt: iso(row.due_at) } : null;
+  }
+
+  async settleSupportNotice(id: string, outcome: 'sent' | 'refused', now = new Date()): Promise<void> {
+    if (outcome === 'sent') await this.sql`update support_tickets set notified_at = ${now.toISOString()} where id = ${id}`;
+    else await this.sql`update support_tickets set notify_refused = true where id = ${id}`;
   }
 
   async claimIssueReport(rules: IssueForwardRules, now = new Date()): Promise<ClaimedIssueReport | null> {

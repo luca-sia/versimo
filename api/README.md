@@ -18,10 +18,18 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /app/callback` | Finishes sign in. Sets the session cookie, then goes back to `return` |
 | `POST /api/auth/logout` | Clears the session. `next` in the answer is the issuer address that signs the account out and comes back to `/app`, or null |
 | `POST /api/auth/back-channel-logout` | The issuer posts a signed logout token here when the account signs out (OIDC Back-Channel Logout 1.0). Every session of that account session is refused from then on |
-| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries, plan records, archive requests and AI credit usage (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
+| `POST /api/auth/account-data` | Lucasia ID posts a signed account data token here (form field `account_data_token`, type `account-data+jwt`) when a person exports their data or deletes their Lucasia account. Action `export` answers `{status:"ok",data}` with their user, projects, modules, history, registries, plan records, archive requests, support tickets and AI credit usage (never keys or sealed secrets), `check` answers `clear`, `erase` removes the person and everything under them, including their update bundles and assets, and answers `erased`. `none` when Versimo holds nothing for them. A token acts once. Lucasia ID derives this address from the back channel logout address, so register both |
 | `GET /api/me` | The signed in person, or `{ "user": null }` |
 | `GET /api/health` | No sign in. `{ status, db, read, version? }`: 200 with `status: "ok"` when the database answers and the projects and modules tables can be read, 503 with `status: "error"` when not. `version` is the id of the Worker version serving the answer, so a release can prove which version is live |
 | `POST /api/issue-reports/intake` `{ app, client?, page, message }` | A report from the issue chat on versimo.dev. No sign in, same origin only, JSON up to 16 KB, `message` up to 2000 characters. Answers `201 { "received": true }`, or `429` after 5 reports in 10 minutes from one network or 500 reports in a day from everybody, and `429` with `retry-after: 1` while another report is being saved |
+| `GET /api/help` | No sign in. `{ articles: [{ id, title, text }] }`, the help articles, cached for 5 minutes. 404 unless [Help](#help) is on |
+| `POST /api/help/ask` `{ question }` | No sign in, same origin only, JSON up to 4 KB, `question` of 2 to 500 characters. Answers `{ answer: { id, title, text } \| null, related: [{ id, title }] }`. 404 unless [Help](#help) is on |
+| `GET /api/support/tickets` | `{ tickets }`, your own support tickets, newest first, at most 50. 404 unless [Support tickets](#support-tickets) is on, as for the three routes below |
+| `POST /api/support/tickets` `{ topic, message, projectId? }` | A new ticket, `201` with the ticket. JSON up to 16 KB. 404 when the project is not yours, 429 at a limit |
+| `GET /api/support/tickets/:id` | One of your own tickets |
+| `POST /api/support/tickets/:id/close` | Closes it. A closed one is answered unchanged |
+| `GET /api/support/inbox` | For staff: `{ tickets, more }`, see [Support inbox](#support-inbox). 404 unless [Support tickets](#support-tickets) is on, and to anyone signed in who is not staff |
+| `POST /api/support/inbox/:id/answer` `{ answer }` | For staff: saves the answer, `200` with the inbox ticket. JSON up to 16 KB. 404 for no such ticket, 409 when it is answered or closed |
 | `GET /api/projects` | Your projects |
 | `POST /api/projects` `{ name }` | New project |
 | `GET /api/projects/:id` | The project and its modules |
@@ -50,6 +58,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `GET /api/projects/:id/slack` | `{ slack: { hint } \| null }`, the last four characters of the webhook. The URL itself is never sent back |
 | `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
 | `DELETE /api/projects/:id/slack` | Stop the alerts |
+| `GET /api/projects/:id/setup-check` | `{ findings, checkedAt }`, what this project's own settings show is wrong or not set up yet, in plain words. Answers 404 unless `SETUP_CHECK` is `on`. See [Setup check](#setup-check) |
 | `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every release check of this project |
 | `PUT /api/projects/:id/ai-instructions` `{ instructions }` | Saves up to 4,000 characters (counted as characters, trimmed). Empty text or more than 4,000 answers 400. Needs migration 0020 |
 | `DELETE /api/projects/:id/ai-instructions` | Removes them |
@@ -83,7 +92,46 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 
 Deploy key calls can name the caller with `x-versimo-actor: cli` or `mcp` and `x-versimo-client: <label>` (letters, digits, dots, dashes or underscores, at most 48). `mcp` needs a client, and a client without an actor, or any other actor, answers 400. The row is still by "Deploy key", with no user. History rows carry `byUser` (the signed in user's id, or null), `actor` (`app`, `cli`, `mcp`, `deploy` or `github`) and `client`.
 
-Every project write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, and issue-reports intake checks only `Origin`. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
+Every project and support ticket write needs the session cookie and `Origin: https://versimo.dev`. The GitHub webhook is signed by GitHub, back-channel logout and account-data are signed by the issuer, logout clears cookies without a session, issue-reports intake and help ask check only `Origin`, and the help articles are open to all. The records, runtime, registry, updates and update-assets routes need only the read key, and the deploy routes need only the deploy key. A project that belongs to someone else answers 404.
+
+## Help
+
+The free level of support. The help articles live in `src/help-articles.ts`, the one source, so the website can show its help pages from `GET /api/help`. A question is answered by finding the article that fits. There is no AI model call, no database change and no cost.
+
+`findHelp` in `src/help.ts` compares the words of the question with each article. It drops common words and word endings, and reads a few customer words as ours, such as repo for repository. Rare words count more, and so do words in the title or in the article's list of other words, which is never sent out. The answer is null when the best article covers too little of the question. Up to 3 related titles can come with it. The question is never stored, logged or echoed.
+
+Both routes answer 404 unless the Worker var `HELP` is exactly `on`. It is off in `wrangler.jsonc`. When a feature changes, change its article in the same pull request.
+
+## Support tickets
+
+A signed in person writes a ticket, sees its state and closes it. Only they can read it. The routes answer 404 unless the Worker var `SUPPORT_TICKETS` is exactly `on`. It is not in `wrangler.jsonc`, so it is off. Migration `0022_support_tickets.sql` must run first, also while it is off, because the account data export reads the table. Staff answer in the [Support inbox](#support-inbox).
+
+A ticket is `{ id, topic, message, projectId, state, answer, createdAt, dueAt, answeredAt, closedAt }`. `state` is `open`, `answered` or `closed`.
+
+- The person picks the `topic`: `question`, `problem`, `payment`, `legal`, `security`, `contract` or `person`. A person at Versimo must answer the last five (`NEEDS_PERSON` in `src/support-tickets.ts`).
+- `message` is 1 to 2000 characters. It is never logged and never sent anywhere.
+- `projectId` is optional. Deleting the project keeps the ticket, with `projectId` null.
+- `dueAt` is `createdAt` plus the Free response time, 30 days. Everyone is on Free until plans are stored.
+- A person can have 10 open tickets and can write 20 new ones in 24 hours. At a limit the answer is 429 with `retry-after`.
+- A ticket closed more than 180 days ago is deleted when anyone next writes a ticket.
+- Tickets are part of the account data export, also while the routes are off, and are erased with the person.
+
+## Support inbox
+
+Staff answer the tickets that need a person. It is part of [Support tickets](#support-tickets), so it is off while `SUPPORT_TICKETS` is not `on`. Migration `0023_support_inbox.sql` must run before this version, also while it is off.
+
+- Staff are named in the Worker var `SUPPORT_STAFF`: Versimo user ids split by commas. Anything that is not a UUID is ignored. Empty or missing means nobody.
+- Signed out is 401. Anyone signed in who is not staff gets the same 404 as for a route that does not exist. Staff get 403 for a wrong `Origin` and 405 for a wrong method.
+- The inbox lists the open tickets with a topic that needs a person, earliest due first, at most 50. `more` is true when there are others.
+- An inbox ticket is the customer's ticket plus `from` (`name` and `email`), `projectName` and `suggestedAnswer`.
+- `suggestedAnswer` is a fixed text for the topic. Nothing sends it by itself.
+- An `answer` is 1 to 4000 characters. It moves the ticket to `answered`. Who answered is kept, but it is not shown to the customer or in their export.
+
+### Notices
+
+When a ticket that needs a person is saved, Lucaversia is told its topic, its due date and a link to it. Never the customer's words, name, email or project. It uses the same token and Access pair as the issue chat reports. Without `LUCAVERSIA_ISSUE_REPORTS_TOKEN` nothing is sent, and waiting notices go out once it is set.
+
+Sending runs after the answer to the customer and never changes it. Waiting notices are tried again when a later ticket is saved and when staff open the inbox: oldest first, at most 3 at a time, stopping at the first failure. A failed one waits 600 seconds and is tried at most 20 times. A 400 or 413 is not tried again. Only open tickets are told.
 
 ## Sign-in and sessions
 
@@ -135,6 +183,28 @@ With a webhook saved, every promote and rollback posts one line, from the app or
 - Only `https://hooks.slack.com/services/...` is accepted. The URL is sealed like the PostHog key (purpose `slack-webhook`).
 
 Email alerts are not built. Health check alerts from your own monitor are separate, see [docs/health.md](../docs/health.md#alerts).
+
+## Setup check
+
+Automatic support for one project. `GET /api/projects/:id/setup-check` reads the project's saved settings and answers `{ findings, checkedAt }`. It changes nothing and uses no AI. `checkedAt` is an ISO date and time.
+
+A finding is `{ id, level, title, text, modules? }`. `level` is `problem` or `setup`. Problems come first, each group in the order below, and an empty list means nothing was found. No finding holds a key, a webhook, a hint, an email or a name of a person.
+
+| Level | `id` | When |
+| --- | --- | --- |
+| `problem` | `repository-not-chosen` | GitHub is connected and no repository is picked |
+| `problem` | `reviews-without-repository` | A release check is set up, on an own key or on free credits, and GitHub is not connected |
+| `problem` | `ai-key-unreadable`, `posthog-key-unreadable`, `slack-webhook-unreadable` | A saved value cannot be opened. The [KMS](#keys-in-the-kms) can also fail for a moment, so the text says to try again first |
+| `problem` | `credits-used-up` | The project is on free credits and its owner has none left this month |
+| `problem` | `module-unhealthy` | Modules with `healthy: false`, named in `modules` |
+| `setup` | `no-modules` | The project has no modules |
+| `setup` | `github-not-connected` | GitHub is not connected and no release check is set up |
+| `setup` | `reviews-off` | A repository is linked with no AI choice, or with a free credits choice while free credits are not on |
+| `setup` | `no-read-key` | There are modules and no read key |
+
+It does not ask GitHub, PostHog, Slack or Anthropic, so a key or webhook revoked there is not seen, and nor is a removed repository permission. The only outside call is to the KMS, to open a sealed value. It also does not see the daily amount of free AI that everyone shares, or another project on the same repository whose key pays for the release checks. A failed read of the database answers 500, never a shorter list.
+
+It is meant for paid plans. Plans are not stored per person yet, so the switch stays off: the route answers 404 until the var `SETUP_CHECK` is exactly `on`.
 
 ## PostHog flags
 
@@ -288,6 +358,10 @@ select created_at, app, client, page, message from issue_reports order by create
 
 `migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons`, `answers` and `settings` (see [The release check memory](#the-release-check-memory)). All go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
+`migrations/0022_support_tickets.sql` adds `support_tickets`: the person, the project if one was named, the topic, message, state, answer and times (see [Support tickets](#support-tickets)). It only adds, so the version before it keeps working.
+
+`migrations/0023_support_inbox.sql` adds `answered_by`, `notified_at`, `notify_after`, `notify_tries` and `notify_refused` to `support_tickets`, and an index for the inbox (see [Support inbox](#support-inbox)). It only adds and can run again, so the version before it keeps working.
+
 ## Issue reports
 
 Saved reports are sent on to Lucaversia's Reports page (`POST https://lucaversia.dev/api/issue-reports/chat`) once the Worker has `LUCAVERSIA_ISSUE_REPORTS_TOKEN`. Set both `LUCAVERSIA_ACCESS_CLIENT_ID` and `LUCAVERSIA_ACCESS_CLIENT_SECRET` together when Cloudflare Access sits in front of that path (setting only one keeps forwarding off). Without the token nothing leaves the database.
@@ -427,6 +501,8 @@ To change a key later, update the item and run the `github-app` action again. Do
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0019_plan_records.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0020_ai_instructions.sql
        psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0021_review_memory.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0022_support_tickets.sql
+       psql "postgres://versimo_app:...@host:5432/versimo" -f migrations/0023_support_inbox.sql
 
    Keep the connection string in your secret store.
 3. **Connect the Worker to it.** `npx wrangler hyperdrive create versimo-db --connection-string="postgres://..."`, then put the id it prints in `wrangler.jsonc`.

@@ -9,6 +9,7 @@ import { buildRuntimeFile, validateRuntimeFile, type RegistryRecord } from '../.
 import { MemoryStore } from '../src/memory-store.js';
 import { MAX_HELD_LESSONS, MAX_LIVE_LESSONS, type Lesson, type LessonWords, type MemorySettings, type TaughtLesson, type Teacher } from '../src/lessons.js';
 import { PgStore } from '../src/pg-store.js';
+import { SUPPORT_NOTICE_RULES, SUPPORT_TICKET_LIMITS, type SupportTicket } from '../src/support-tickets.js';
 import type { Actor, AuditEntry, Store, StoredModule } from '../src/store.js';
 import { seedModule } from './lifecycle.js';
 
@@ -314,6 +315,186 @@ function memoryContract(make: () => Promise<Store>) {
 /** The same contract for every Store, so the memory one in tests behaves like Postgres. */
 function contract(name: string, make: () => Promise<Store>) {
   describe(`${name} store`, () => {
+    describe('support tickets', () => {
+      const DAY = 86_400_000;
+      const ask = (ago = 0, over: { message?: string; projectId?: string | null } = {}) => {
+        const createdAt = new Date(Date.now() - ago).toISOString();
+        return { topic: 'problem' as const, message: 'Broken', projectId: null, createdAt, dueAt: new Date(Date.parse(createdAt) + 30 * DAY).toISOString(), ...over };
+      };
+      const is = (ticket: SupportTicket | string | null): SupportTicket => {
+        assert.ok(ticket && typeof ticket === 'object', String(ticket));
+        return ticket;
+      };
+      const two = async (name: string) => {
+        const store = await make();
+        const me = await store.upsertUser(identity(`${name}-me`));
+        const other = await store.upsertUser(identity(`${name}-other`));
+        const add = async (ago = 0, over: Parameters<typeof ask>[1] = {}, userId = me.id) =>
+          store.addSupportTicket(userId, ask(ago, over), SUPPORT_TICKET_LIMITS);
+        return { store, me, other, add };
+      };
+
+      it('saves, lists newest first and closes only the person own', async () => {
+        const { store, me, other, add } = await two('support-own');
+        const sent = ask(1000);
+        const old = is(await store.addSupportTicket(me.id, sent, SUPPORT_TICKET_LIMITS));
+        assert.deepEqual(old, { id: old.id, ...sent, state: 'open', answer: null, answeredAt: null, closedAt: null });
+        const young = is(await add(0, { message: 'Again' }));
+        assert.deepEqual(await store.listSupportTickets(me.id, 50), [young, old]);
+        assert.deepEqual(await store.listSupportTickets(me.id, 1), [young]);
+        assert.deepEqual(await store.getSupportTicket(me.id, old.id), old);
+        assert.deepEqual(await store.listSupportTickets(other.id, 50), []);
+        assert.equal(await store.getSupportTicket(other.id, old.id), null);
+        assert.equal(await store.closeSupportTicket(other.id, old.id), null);
+        const at = new Date();
+        const closed = is(await store.closeSupportTicket(me.id, old.id, at));
+        assert.deepEqual(closed, { ...old, state: 'closed', closedAt: at.toISOString() });
+        assert.deepEqual(await store.closeSupportTicket(me.id, old.id, new Date(at.getTime() + 5000)), closed);
+      });
+
+      it('takes only the person own project, and keeps the ticket when the project goes', async () => {
+        const { store, me, other, add } = await two('support-project');
+        const mine = await store.createProject(me.id, 'Shop');
+        const theirs = await store.createProject(other.id, 'Theirs');
+        assert.equal(await add(0, { projectId: theirs.id }), 'no_project');
+        const ticket = is(await add(0, { projectId: mine.id }));
+        assert.equal(ticket.projectId, mine.id);
+        await store.deleteProject(me.id, mine.id);
+        assert.deepEqual(await store.listSupportTickets(me.id, 50), [{ ...ticket, projectId: null }]);
+      });
+
+      it('holds the limits, also when two are saved at once', async () => {
+        const { store, me, add } = await two('support-limits');
+        for (let i = 1; i < SUPPORT_TICKET_LIMITS.open; i++) is(await add());
+        const both = await Promise.all([add(), add()]);
+        assert.equal(both.filter((t) => t === 'open_limit').length, 1);
+        for (const t of await store.listSupportTickets(me.id, 50)) await store.closeSupportTicket(me.id, t.id);
+        for (let i = SUPPORT_TICKET_LIMITS.open; i < SUPPORT_TICKET_LIMITS.perDay - 1; i++) {
+          await store.closeSupportTicket(me.id, is(await add()).id);
+        }
+        const last = await Promise.all([add(), add()]);
+        assert.equal(last.filter((t) => t === 'day_limit').length, 1);
+      });
+
+      it('counts only the last 24 hours towards the day limit', async () => {
+        const { store, me, add } = await two('support-day');
+        for (let i = 0; i < SUPPORT_TICKET_LIMITS.perDay; i++) await store.closeSupportTicket(me.id, is(await add(DAY + 60_000)).id);
+        is(await add());
+      });
+
+      it('deletes tickets closed more than 180 days ago when one is next saved, for everybody', async () => {
+        const { store, me, other, add } = await two('support-old');
+        const gone = is(await add(200 * DAY));
+        const kept = is(await add(200 * DAY));
+        const open = is(await add(200 * DAY));
+        await store.closeSupportTicket(me.id, gone.id, new Date(Date.now() - 181 * DAY));
+        await store.closeSupportTicket(me.id, kept.id, new Date(Date.now() - 179 * DAY));
+        assert.equal((await store.listSupportTickets(me.id, 50)).length, 3);
+        is(await add(0, {}, other.id));
+        assert.deepEqual((await store.listSupportTickets(me.id, 50)).map((t) => t.id).sort(), [kept.id, open.id].sort());
+      });
+
+      // The inbox and the notices are everybody's, so each test looks only for its own tickets.
+      const person = async (name: string) => {
+        const { store, me, other } = await two(name);
+        const add = async (topic: 'payment' | 'legal' | 'question', dueInDays: number, userId = me.id) => {
+          const createdAt = new Date().toISOString();
+          const dueAt = new Date(Date.now() + dueInDays * DAY).toISOString();
+          return is(await store.addSupportTicket(userId, { topic, message: 'Help', projectId: null, createdAt, dueAt }, SUPPORT_TICKET_LIMITS));
+        };
+        return { store, me, staff: other, add };
+      };
+
+      it('lists the open tickets that need a person, earliest due first, with who wrote them', async () => {
+        const { store, me, add } = await person('support-inbox');
+        const project = await store.createProject(me.id, 'Shop');
+        const late = await add('payment', -1000);
+        const early = is(
+          await store.addSupportTicket(
+            me.id,
+            { topic: 'legal', message: 'Help', projectId: project.id, createdAt: new Date().toISOString(), dueAt: new Date(Date.now() - 2000 * DAY).toISOString() },
+            SUPPORT_TICKET_LIMITS,
+          ),
+        );
+        await add('question', -3000);
+        await store.closeSupportTicket(me.id, (await add('payment', -3000)).id);
+        const from = { name: 'support-inbox-me', email: null };
+        assert.deepEqual(await store.listSupportInbox(2), [
+          { ...early, from, projectName: 'Shop' },
+          { ...late, from, projectName: null },
+        ]);
+        assert.equal((await store.listSupportInbox(1)).length, 1);
+        await store.eraseUser(me.id);
+      });
+
+      it('takes one answer only, also when two come at once', async () => {
+        const { store, me, staff, add } = await person('support-answer');
+        const ticket = await add('payment', 1);
+        const at = new Date();
+        const both = await Promise.all([
+          store.answerSupportTicket(ticket.id, 'One', staff.id, at),
+          store.answerSupportTicket(ticket.id, 'Two', staff.id, at),
+        ]);
+        assert.equal(both.filter((r) => r === 'not_open').length, 1);
+        const done = both.find((r) => r !== 'not_open');
+        assert.ok(done && typeof done === 'object');
+        const { from, projectName, ...saved } = done;
+        assert.deepEqual(from, { name: 'support-answer-me', email: null });
+        assert.equal(projectName, null);
+        assert.deepEqual(saved, { ...ticket, state: 'answered', answer: saved.answer, answeredAt: at.toISOString() });
+        assert.deepEqual(await store.getSupportTicket(me.id, ticket.id), saved);
+
+        const easy = await add('question', 1);
+        assert.equal(await store.answerSupportTicket(easy.id, 'No', staff.id), null);
+        assert.equal(await store.answerSupportTicket('00000000-0000-4000-8000-999999999999', 'No', staff.id), null);
+        const closed = await add('payment', 1);
+        await store.closeSupportTicket(me.id, closed.id);
+        assert.equal(await store.answerSupportTicket(closed.id, 'No', staff.id), 'not_open');
+        assert.equal((await store.getSupportTicket(me.id, closed.id))!.answer, null);
+
+        // An erased staff member leaves the answer.
+        await store.eraseUser(staff.id);
+        assert.deepEqual(await store.getSupportTicket(me.id, ticket.id), saved);
+        await store.eraseUser(me.id);
+      });
+
+      it('hands each waiting notice to one caller, and again after a wait', async () => {
+        const { store, me, add } = await person('support-notice');
+        const later = (seconds: number) => new Date(Date.now() + seconds * 1000);
+        // Holds back whatever earlier tests left waiting.
+        while (await store.claimSupportNotice(SUPPORT_NOTICE_RULES));
+        await add('question', 1);
+        const ticket = await add('payment', 1);
+        const notice = { id: ticket.id, topic: 'payment', dueAt: ticket.dueAt };
+        const both = await Promise.all([store.claimSupportNotice(SUPPORT_NOTICE_RULES), store.claimSupportNotice(SUPPORT_NOTICE_RULES)]);
+        assert.deepEqual(both.filter(Boolean), [notice]);
+        const mine = async (seconds: number) => {
+          const found = [];
+          for (let claimed; (claimed = await store.claimSupportNotice(SUPPORT_NOTICE_RULES, later(seconds))); ) found.push(claimed.id);
+          return found.filter((id) => id === ticket.id).length;
+        };
+        assert.equal(await mine(590), 0);
+        assert.equal(await mine(1300), 1);
+        await store.settleSupportNotice(ticket.id, 'sent');
+        assert.equal(await mine(5000), 0);
+        const refused = await add('legal', 1);
+        await store.settleSupportNotice(refused.id, 'refused');
+        const found = [];
+        for (let claimed; (claimed = await store.claimSupportNotice(SUPPORT_NOTICE_RULES, later(9000))); ) found.push(claimed.id);
+        assert.ok(!found.includes(refused.id));
+        await store.eraseUser(me.id);
+      });
+
+      it('erases them with the person', async () => {
+        const { store, me, other, add } = await two('support-erase');
+        is(await add());
+        const theirs = is(await add(0, {}, other.id));
+        await store.eraseUser(me.id);
+        assert.deepEqual(await store.listSupportTickets(me.id, 50), []);
+        assert.deepEqual(await store.listSupportTickets(other.id, 50), [theirs]);
+      });
+    });
+
     it('keeps issue reports within the sender and day limits, then forgets the sender', async () => {
       const store = await make();
       const limits = { perSender: 2, senderSeconds: 600, perDay: 4, keepDays: 180, keepSenderSeconds: 86_400, forwardPerSender: 3 };
@@ -1223,7 +1404,7 @@ if (url) {
     await one.end();
   };
   before(async () => {
-    await sql.unsafe('drop schema if exists review cascade; drop table if exists issue_reports, ai_credits, ai_credit_days, erased_projects, archived_history, archive_binding, slot_timestamps, account_data_tokens, registries, plan_records, archive_requests, history, modules, projects, users, ended_sessions cascade');
+    await sql.unsafe('drop schema if exists review cascade; drop table if exists issue_reports, ai_credits, ai_credit_days, erased_projects, archived_history, support_tickets, archive_binding, slot_timestamps, account_data_tokens, registries, plan_records, archive_requests, history, modules, projects, users, ended_sessions cascade');
     await migrate();
   });
   after(() => sql.end());
@@ -1313,6 +1494,66 @@ if (url) {
       assert.deepEqual(left.map((r) => r.body), ['Kept']);
       const answers = await sql`select source_id::int as id from review.answers where project_id = ${quiet.id}`;
       assert.deepEqual(answers.map((r) => r.id), [89]);
+    });
+  });
+
+  describe('postgres support tickets', () => {
+    const ask = () => {
+      const now = new Date().toISOString();
+      return { topic: 'question' as const, message: 'Hello', projectId: null, createdAt: now, dueAt: now };
+    };
+
+    it('waits for another save of the same person, so two cannot pass a limit', async () => {
+      const store = new PgStore(sql);
+      const user = await store.upsertUser(identity('support-lock'));
+      for (let i = 1; i < SUPPORT_TICKET_LIMITS.open; i++) await store.addSupportTicket(user.id, ask(), SUPPORT_TICKET_LIMITS);
+      const waiting = await sql.begin(async (tx) => {
+        await tx`select id from users where id = ${user.id} for update`;
+        await tx`insert into support_tickets (user_id, topic, message, due_at) values (${user.id}, 'question', 'Tenth', now())`;
+        const work = store.addSupportTicket(user.id, ask(), SUPPORT_TICKET_LIMITS);
+        await new Promise((done) => setTimeout(done, 100));
+        return { work };
+      });
+      assert.equal(await waiting.work, 'open_limit');
+    });
+
+    it('closes an answered ticket and keeps the answer, and checks the state at the database too', async () => {
+      const store = new PgStore(sql);
+      const user = await store.upsertUser(identity('support-answered'));
+      const ticket = await store.addSupportTicket(user.id, ask(), SUPPORT_TICKET_LIMITS);
+      assert.ok(typeof ticket === 'object');
+      for (const bad of [
+        sql`update support_tickets set state = 'closed' where id = ${ticket.id}`,
+        sql`update support_tickets set closed_at = now() where id = ${ticket.id}`,
+        sql`update support_tickets set state = 'answered' where id = ${ticket.id}`,
+        sql`update support_tickets set answered_at = now() where id = ${ticket.id}`,
+        sql`update support_tickets set topic = 'other' where id = ${ticket.id}`,
+        sql`update support_tickets set message = '' where id = ${ticket.id}`,
+        sql`update support_tickets set answer = ${'x'.repeat(4001)} where id = ${ticket.id}`,
+      ]) await assert.rejects(Promise.resolve(bad), /check constraint/);
+      await sql`update support_tickets set state = 'answered', answer = 'Press rollback.', answered_at = now() where id = ${ticket.id}`;
+      const closed = await store.closeSupportTicket(user.id, ticket.id);
+      assert.equal(closed?.state, 'closed');
+      assert.equal(closed?.answer, 'Press rollback.');
+      assert.ok(closed?.answeredAt);
+    });
+  });
+
+  describe('postgres support inbox', () => {
+    it('keeps who answered, forgets an erased one, and can run the migration again', async () => {
+      const store = new PgStore(sql);
+      const user = await store.upsertUser(identity('support-by'));
+      const staff = await store.upsertUser(identity('support-by-staff'));
+      const now = new Date().toISOString();
+      const ticket = await store.addSupportTicket(user.id, { topic: 'payment', message: 'Help', projectId: null, createdAt: now, dueAt: now }, SUPPORT_TICKET_LIMITS);
+      assert.ok(typeof ticket === 'object');
+      await migrate();
+      await store.answerSupportTicket(ticket.id, 'Done.', staff.id);
+      const by = async () => (await sql`select answered_by from support_tickets where id = ${ticket.id}`)[0]!.answered_by;
+      assert.equal(await by(), staff.id);
+      await store.eraseUser(staff.id);
+      assert.equal(await by(), null);
+      await store.eraseUser(user.id);
     });
   });
 
