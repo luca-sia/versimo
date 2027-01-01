@@ -1,6 +1,6 @@
 # Guide for agents and reviewers
 
-Versimo is an open source release model. Every module has three versions: last, current and next. Next goes to a share of users behind a flag. Promote moves next to current and current to last. If current fails, traffic goes back to last on its own, and the fix ships as a semver patch. There is no staging. Versimo's own AI review reads this file.
+Versimo is an open source release model. Every module has three versions: last, current and next. Next goes to a share of users behind a flag. Promote moves next to current and current to last. If current fails, traffic goes back to last on its own, and the fix ships as a semver patch. There is no staging. Versimo's own release check reads this file.
 
 ## Where things are
 

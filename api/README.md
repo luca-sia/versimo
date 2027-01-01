@@ -59,12 +59,12 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `PUT /api/projects/:id/slack` `{ webhookUrl }` | Release alerts to your Slack, on your own [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/). A test message is sent first, then the URL is sealed |
 | `DELETE /api/projects/:id/slack` | Stop the alerts |
 | `GET /api/projects/:id/setup-check` | `{ findings, checkedAt }`, what this project's own settings show is wrong or not set up yet, in plain words. Answers 404 unless `SETUP_CHECK` is `on`. See [Setup check](#setup-check) |
-| `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every AI review of this project |
+| `GET /api/projects/:id/ai-instructions` | `{ instructions: string \| null }`, the text sent first with every release check of this project |
 | `PUT /api/projects/:id/ai-instructions` `{ instructions }` | Saves up to 4,000 characters (counted as characters, trimmed). Empty text or more than 4,000 answers 400. Needs migration 0020 |
 | `DELETE /api/projects/:id/ai-instructions` | Removes them |
 | `GET /api/projects/:id/ai` | `{ ai: { quality, keyHint, ownKey } \| null, qualities }`, plus `credits: { monthly, used, left }` when free credits are on. `qualities` gives the `credits` for a review and the `fixCredits` for a fix on Fast, Balanced and Best. The key itself is never sent back |
 | `PUT /api/projects/:id/ai` `{ quality, apiKey? }` | Save your own Anthropic key and the review quality (`fast`, `balanced` or `best`). The key is checked with Anthropic by listing models, which costs nothing, then sealed. Leave out `apiKey` to change only the quality. With free credits on and no saved key, `{ "quality": "fast" }` asks for free credits |
-| `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Reviews stop |
+| `DELETE /api/projects/:id/ai` | Remove the key or stop using free credits. Release checks stop |
 | `GET /api/projects/:id/read-key` | `{ readKey: true \| false }`, whether the project has a read key |
 | `POST /api/projects/:id/read-key` | A new read key, `{ readKey: "vrk_..." }`. Shown once. The old key stops working at once at the edge, apart from answers a browser or app cached for up to 15 seconds |
 | `DELETE /api/projects/:id/read-key` | Remove the read key. Apps can no longer fetch records |
@@ -166,9 +166,11 @@ The key only reads records, which hold version numbers and the rollout share. Tr
 
 A release script that already runs last, current and next on its own keeps Versimo as the record by calling the deploy routes after each step. The deploy key changes modules, so it lives in the repo's CI secrets, never in a bundle. Only its SHA-256 is stored, and a read key never works as a deploy key.
 
-## AI review instructions
+<a id="ai-review-instructions"></a>
 
-A project can save up to 4,000 characters of its own instructions for AI reviews (`ai-instructions` routes above). Every review of a pull request on that project sends them first, before the repository guide and the change, so they come ahead of everything else. On free credits the prompt can be at most 90,000 bytes. Instructions count towards that limit, so they leave less room for the guide and the change. When several projects share a repository, the instructions of the project whose key or free credits make the call are used. They are plain text, not sealed, and are part of a person's account export. Like the guide, they are background: they cannot change how the reviewer answers or tell it to leave out a finding.
+## Release check instructions
+
+A project can save up to 4,000 characters of its own instructions for release checks (`ai-instructions` routes above). Every release check on that project sends them first, before the repository guide and the change, so they come ahead of everything else. On free credits the prompt can be at most 90,000 bytes. Instructions count towards that limit, so they leave less room for the guide and the change. When several projects share a repository, the instructions of the project whose key or free credits make the call are used. They are plain text, not sealed, and are part of a person's account export. Like the guide, they are background: they cannot change how the reviewer answers or tell it to leave out a finding.
 
 ## Slack alerts
 
@@ -229,7 +231,9 @@ The Worker is an [expo-updates protocol](https://docs.expo.dev/technical-specs/e
 - With `UPDATES_SIGNING_KEY` set (an RSA private key, PKCS8 PEM), manifests and directives are signed `rsa-v1_5-sha256` with key id `main`. The app holds the matching certificate in `updates.codeSigningCertificate`. An app that asks for a signature while no key is set gets 503, and one that asks for any key id other than `main` gets 400, so build apps with `codeSigningMetadata` key id `main`.
 - Bundles and assets live in the `UPDATES` R2 bucket under `updates/<projectId>/`. Deleting a project, or erasing the person who owns it, stops its keys, deletes them, and then deletes the rows, so a delete that fails part way can be asked for again. Without the bucket the update routes answer 503.
 
-## The memory of AI reviews
+<a id="the-memory-of-ai-reviews"></a>
+
+## The release check memory
 
 Short lessons that a team taught, private to one project. Every review reads up to 10 that fit the change: first those about a changed file or folder, then those that share words with the change. They come after the instructions and the repository's own files, and those win when they disagree.
 
@@ -239,7 +243,7 @@ Short lessons that a team taught, private to one project. Every review reads up 
 - A review names the lessons it used, in full and with a link to the comment that taught them. Each lesson remembers GitHub's id of its repository and is used for that one only. So a lesson can be typed in only once a repository is linked. A public repository gets only lessons from a public one, and one that was ever private stays private. Lessons go to the backup AI provider only when all of them were taught in public, and an answer in a private repository never does.
 - A project holds up to 200 lessons in force and 100 waiting.
 
-An answer to one of Versimo's own comments on a line can teach it, once the owner turns that on in the settings. It is off for every project until then, also one that already has AI reviews. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, nobody when it says `off`, and bots never do. With `off`, reviews still read the lessons in force and answers cost nothing. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events. The setting and the linked repository are checked before the model call and again in the same transaction as the save, so nothing is learned after the owner turned it off.
+An answer to one of Versimo's own comments on a line can teach it, once the owner turns that on in the settings. It is off for every project until then, also one that already has release checks. Only people who can push to the repository teach, or fewer when the setting says `admin` or `named`, nobody when it says `off`, and bots never do. With `off`, release checks still read the lessons in force and answers cost nothing. Quoted lines and code blocks in an answer are left out, and then answers of fewer than four words are skipped. For the rest one small model call, on the project's key or a free credit, decides whether there is a lasting lesson, and Versimo answers in the thread with the exact words it noted. When the call fails or no credit is left, nothing is learned and nothing is said. GitHub must send the app `pull_request_review_comment` events. The setting and the linked repository are checked before the model call and again in the same transaction as the save, so nothing is learned after the owner turned it off.
 
 The memory opens for changes with the var `REVIEW_MEMORY` set to `on` in `wrangler.jsonc`. Without it a memory can be read, exported and deleted, changes answer 503 and nothing is learned. Set it only in a deploy after one that already has the memory in it: then the version a rollback goes to also puts every lesson in the account export.
 
@@ -252,9 +256,11 @@ The memory opens for changes with the var `REVIEW_MEMORY` set to `on` in `wrangl
 | `POST /api/projects/:id/memory/:lesson/answer` `{ answer }` | `yes`, `no`, `auto`, or `amend` with the new words |
 | `PUT /api/projects/:id/memory/settings` `{ teach, teachers, auto }` | `teach` is `push`, `admin`, `named` or `off` (the default), and `auto` holds the kinds that need no answer |
 
-## AI review on your own key
+<a id="ai-review-on-your-own-key"></a>
 
-With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a second model review, posted as a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits, where a long change gets none. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
+## Release checks on your own key
+
+With a key saved and the repository connected, every pull request opened, reopened, pushed to or marked ready by the team gets a release check: a second model reviews the change and posts a comment review that neither approves nor blocks. Each point that names a line of the change is its own comment on that line, so people can answer it there. A pull request gets up to 20 of these over all its reviews, or 5 on free credits, where a long change gets none. When an earlier review already commented on the line, or on the same quoted code, resolved or not, the point stays in the review itself, so comments never pile up on a line and a new problem there is still told. When the code a point quotes sits on another line, the comment goes to the line that holds it. The other points stay in the review itself, and all of them do when GitHub refuses the lines or cannot list the earlier comments.
 
 - Quality picks the model: Fast is Claude Haiku 5.5, Balanced is Claude Sonnet 5.5, Best is Claude Opus 5.5. Balanced and Best let Anthropic hand a declined request to another model in the same call.
 - The review reports bugs, security problems, data loss, broken backwards compatibility, missing tests and anything that makes a rollback unsafe. It skips style, and starts with "Looks good" or "Needs changes".
@@ -268,7 +274,7 @@ With a key saved and the repository connected, every pull request opened, reopen
 
 ### The repository guide
 
-Every AI review, on an own key or on free credits, looks for these files and uses what it finds. There is nothing to switch on.
+Every release check, on an own key or on free credits, looks for these files and uses what it finds. There is nothing to switch on.
 
 | File | What it is for |
 | --- | --- |
@@ -349,9 +355,9 @@ select created_at, app, client, page, message from issue_reports order by create
 
 `migrations/0019_plan_records.sql` adds `plan_records`, which keeps one registry shaped record per plan for a project.
 
-`migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's AI review instructions, at most 4,000 characters.
+`migrations/0020_ai_instructions.sql` adds `ai_instructions` to `projects`: the project's release check instructions, at most 4,000 characters.
 
-`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons`, `answers` and `settings` (see [The memory of AI reviews](#the-memory-of-ai-reviews)). All go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
+`migrations/0021_review_memory.sql` makes a schema of its own, `review`, with `lessons`, `answers` and `settings` (see [The release check memory](#the-release-check-memory)). All go with their project. Row level security, forced on the owner of the tables too, shows a transaction only the project it named in `review.project`. The role that runs it needs to be allowed to create a schema, which the owner of the database is.
 
 `migrations/0022_support_tickets.sql` adds `support_tickets`: the person, the project if one was named, the topic, message, state, answer and times (see [Support tickets](#support-tickets)). It only adds, so the version before it keeps working.
 

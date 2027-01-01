@@ -498,7 +498,7 @@ describe('AI review on pull requests', () => {
     await hook('pull_request', pr());
     await settle();
     assert.equal(fake.messages.length, 0);
-    assert.match(fake.reviews[0]!.body.body, /too big for one AI review/);
+    assert.match(fake.reviews[0]!.body.body, /too big for one release check/);
   });
 
   it('says so when the model declines', async () => {
@@ -636,7 +636,7 @@ describe('the repository guide in a review', () => {
 
 describe('review comment', () => {
   it('names the quality and the own key on every comment', () => {
-    assert.match(reviewComment({ kind: 'review', text: 'Looks good', model: 'm' }, { quality: 'fast', apiKey: GOOD_KEY }), /^Looks good\n\n<sub>Versimo AI review, fast quality/);
+    assert.match(reviewComment({ kind: 'review', text: 'Looks good', model: 'm' }, { quality: 'fast', apiKey: GOOD_KEY }), /^Looks good\n\n<sub>Versimo release check, fast quality/);
   });
 });
 
@@ -939,7 +939,7 @@ describe('learning from answers to review comments', () => {
     await send(answer());
     assert.match(fake.messages[0].body.messages[0].content, /1\. The gateway checks sign-in\./);
     assert.deepEqual((await lessons()).map((l) => [l.status, l.replaces]), [['live', old.id], ['replaced', null]]);
-    assert.match(fake.replies[0]!, /^Noted for later reviews/);
+    assert.match(fake.replies[0]!, /^Noted for later release checks/);
     assert.doesNotMatch(fake.replies[0]!, /\/app/);
   });
 

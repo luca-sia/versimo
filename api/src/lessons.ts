@@ -265,5 +265,5 @@ export const tooShortToTeach = (reply: string): boolean => (reply.match(/[\p{L}\
 /** What Versimo answers in the thread. */
 export const taughtReply = (lesson: Lesson): string =>
   lesson.status === 'live'
-    ? `Noted for later reviews: “${plain(lesson.text)}”`
+    ? `Noted for later release checks: “${plain(lesson.text)}”`
     : `Noted, and not used until the project's owner says yes: “${plain(lesson.text)}”`;
