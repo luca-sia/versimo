@@ -2,6 +2,7 @@ import { readExport, type BundlePlatform } from './bundle.js';
 import { affectedModules, allModules, type AffectedMap, type AffectedResult } from './affected.js';
 import { CHANGE_FIELDS, changeFields, changeRefusal, missingChangeFields } from './change.js';
 import type { DeployClient } from './deploy.js';
+import { scanPages, type SitePage } from './pages.js';
 import { planRelease, type ReleaseInput, type ReleasePlan } from './release.js';
 import { VersimoError } from './types.js';
 
@@ -136,6 +137,33 @@ export const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: 'scan-pages',
+    description: 'List the pages of the site and the modules on each, from the files of the repo and the module map. Changes nothing.',
+    params: [
+      { name: 'map', type: 'string', description: 'The module map file. Default versimo.ci.json.', positional: true },
+      { name: 'files', type: 'lines', description: 'The files of the repo, one per entry.' },
+    ],
+    write: false,
+    run: async (context, input): Promise<{ pages: SitePage[] }> => {
+      const map = await readJson(context, (input.map as string | undefined) ?? 'versimo.ci.json', 'module map');
+      return { pages: await scanPages(map as unknown as AffectedMap, (input.files as string[] | undefined) ?? [], context.readFile) };
+    },
+  },
+  {
+    name: 'send-pages',
+    description: 'Send the map of pages, which the visual canvas on versimo.dev draws. It replaces the map sent before.',
+    params: [
+      { name: 'file', type: 'string', description: 'The map file. Default versimo.pages.json.', positional: true },
+      ...CHANGE_PARAMS,
+    ],
+    write: true,
+    run: async (context, input) => {
+      const { pages } = await readJson(context, (input.file as string | undefined) ?? 'versimo.pages.json', 'map of pages');
+      if (!Array.isArray(pages)) throw refuse('the map of pages needs a list called pages');
+      return context.client().sendPages(pages as SitePage[], changeFields(input));
+    },
+  },
+  {
     name: 'release-plan',
     description:
       'Dry run a native release: the phased store steps, the switch on by Versimo and which modules keep a last copy. Changes nothing.',
@@ -145,20 +173,25 @@ export const COMMANDS: readonly Command[] = [
     ],
     write: false,
     run: async (context, input): Promise<ReleasePlan> => {
-      const text = await context.readFile((input.plan as string | undefined) ?? 'versimo.release.json');
-      let file: unknown;
-      try {
-        file = JSON.parse(text);
-      } catch {
-        throw refuse('release file must be valid JSON');
-      }
-      if (typeof file !== 'object' || file === null || Array.isArray(file)) throw refuse('release file must be an object');
-      const plan = file as Omit<ReleaseInput, 'records'> & Partial<Pick<ReleaseInput, 'records'>>;
+      const file = await readJson(context, (input.plan as string | undefined) ?? 'versimo.release.json', 'release file');
+      const plan = file as unknown as Omit<ReleaseInput, 'records'> & Partial<Pick<ReleaseInput, 'records'>>;
       const records = plan.records ?? (await context.client().list()).map((m) => ({ ...m }));
       return planRelease({ ...plan, records }, input.by === undefined ? {} : { by: input.by as string });
     },
   },
 ];
+
+async function readJson(context: CommandContext, path: string, what: string): Promise<Record<string, unknown>> {
+  const source = await context.readFile(path);
+  let file: unknown;
+  try {
+    file = JSON.parse(source);
+  } catch {
+    throw refuse(`${what} must be valid JSON`);
+  }
+  if (typeof file !== 'object' || file === null || Array.isArray(file)) throw refuse(`${what} must be an object`);
+  return file as Record<string, unknown>;
+}
 
 const MISSING_BATCH = 2000;
 

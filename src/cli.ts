@@ -17,6 +17,8 @@ Changes also take --reason, --ticket and --environment. The API says which ones 
 The module commands need VERSIMO_DEPLOY_KEY. VERSIMO_BASE defaults to https://versimo.dev.
 affected reads changed files from stdin, one per line, and prints <module>=true|false
 for each module in the map (default versimo.ci.json). --all turns every module on.
+scan-pages reads the files of the repo from stdin, one per line, and prints the map of pages:
+git ls-files | versimo scan-pages > versimo.pages.json
 defaults needs VERSIMO_READ_KEY and writes the runtime file to bundle with your app
 (default versimo.defaults.json).
 `;
@@ -34,7 +36,7 @@ async function main(args: string[]): Promise<number> {
     return 2;
   }
   const input = parseArgs(command, rest);
-  if (name === 'affected' && input.all !== true) {
+  if ((name === 'affected' && input.all !== true) || name === 'scan-pages') {
     const files: string[] = [];
     for await (const line of lines(proc.stdin)) files.push(line);
     input.files = files;
