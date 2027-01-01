@@ -6,6 +6,7 @@ import type { RegistryRecord } from '../../src/index.js';
 import { createApp, type Config } from '../src/app.js';
 import { MemoryStore } from '../src/memory-store.js';
 import { createOidc } from '../src/oidc.js';
+import { SUPPORT_TICKET_LIMITS } from '../src/support-tickets.js';
 import { ACCOUNT_DATA_EVENT, fakeIdp, goodCode, ISSUER, LOGOUT_EVENT, newKey, type FakeIdp, type Tamper } from './idp.js';
 import { DEPLOY_KEY, MemoryBucket, READ_KEY } from './updates-helpers.js';
 
@@ -163,6 +164,28 @@ describe('the account-data address', () => {
     assert.equal(data.projects[0].aiInstructions, 'Check money maths first.');
     const text = JSON.stringify(answer);
     assert.ok(!text.includes('Someone Else') && !text.includes('someone-else') && !text.includes('not-yours') && !text.includes('Not yours.'));
+  });
+
+  it('exports and erases the support tickets of the person, with the switch off', async () => {
+    const { idp, store, app } = setUp();
+    const mine = await person(store, 'test-user', 'Test User');
+    const other = await person(store, 'someone-else', 'Someone Else');
+    const now = new Date().toISOString();
+    const ask = (message: string) => ({ topic: 'problem' as const, message, projectId: null, createdAt: now, dueAt: now });
+    for (let i = 0; i < 51; i++) {
+      const saved = await store.addSupportTicket(mine.user.id, ask(`Mine ${i}`), { open: 100, perDay: 100, keepDays: 180 });
+      assert.ok(typeof saved === 'object');
+    }
+    await store.addSupportTicket(other.user.id, ask('Not yours.'), SUPPORT_TICKET_LIMITS);
+
+    const answer = (await (await post(app, await idp.accountDataToken('export'))).json()) as Answer;
+    assert.equal(answer.data!.supportTickets.length, 51);
+    assert.equal(answer.data!.supportTickets[0].message, 'Mine 50');
+    assert.ok(!JSON.stringify(answer).includes('Not yours.'));
+
+    await post(app, await idp.accountDataToken('erase'));
+    assert.deepEqual(await store.listSupportTickets(mine.user.id, 100), []);
+    assert.equal((await store.listSupportTickets(other.user.id, 100)).length, 1);
   });
 
   it('leaves out every key and sealed secret', async () => {
