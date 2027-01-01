@@ -329,12 +329,61 @@ const FIRST_HALF: [string, string][] = [
   ['help', 'none'],
 ];
 
+/** Kept back while the search was changed, then run once. */
+const SECOND_HALF: [string, string][] = [
+  ['how do I log out', 'account'],
+  ['How do I add a user?', 'none'],
+  ['set next back to 0', 'release-next|none'],
+  ['where is my data stored', 'none'],
+  ['my sign in link expired', 'account'],
+  ['how do I turn on release checks', 'free-ai-reviews'],
+  ['when do my credits come back', 'free-ai-reviews'],
+  ['is it safe to put the key in my website', 'keys'],
+  ['the roll back button is grey', 'roll-back'],
+  ['does it roll back by itself at night', 'automatic-rollback'],
+  ['show me what changed last week', 'older-history'],
+  ['how do I invite my team', 'none'],
+  ['how do I rename my project', 'none'],
+  ['how do I stop release checks', 'free-ai-reviews|own-anthropic-key|none'],
+  ['can I buy more credits', 'none'],
+  ['how much does Pro cost', 'none'],
+  ['where is my receipt', 'none'],
+  ['delete my account', 'delete-and-export'],
+  ['rename a module', 'none'],
+  ['how do I change the repository', 'connect-github|repository-not-listed'],
+  ['how do I get a new read key', 'keys'],
+  ['who can see my key', 'keys|none'],
+  ['why does nobody get the new version', 'release-next'],
+  ['the promote button does not work', 'promote|none'],
+  ['how do I set a health check', 'automatic-rollback'],
+  ['slack messages stopped', 'slack-alerts'],
+  ['does it work with LaunchDarkly', 'none'],
+  ['which AI model do you use', 'free-ai-reviews|own-anthropic-key|code-privacy'],
+  ['how do I download my data', 'delete-and-export'],
+  ['does it work with Flutter', 'none'],
+  ['do you have a Rust library', 'none'],
+  ['I found a bug', 'none'],
+  ['how do I contact support', 'none'],
+  ['thanks', 'none'],
+];
+
 /** Cases the search still fails. Listed so the gap is on record, and taken off once one passes. */
-const KNOWN_MISSES: string[] = [];
+const KNOWN_MISSES: string[] = [
+  // Wrong article.
+  'set next back to 0',
+  'where is my data stored',
+  // No answer, though an article fits.
+  'my sign in link expired',
+  'when do my credits come back',
+  'is it safe to put the key in my website',
+  'the roll back button is grey',
+  'does it roll back by itself at night',
+  'show me what changed last week',
+];
 
 describe('everyday questions', () => {
   it('give a fitting article, or none where no article covers them', () => {
-    const failed = FIRST_HALF.flatMap(([question, wanted]) => {
+    const failed = [...FIRST_HALF, ...SECOND_HALF].flatMap(([question, wanted]) => {
       const got = findHelp(question).answer?.id ?? 'none';
       return wanted.split('|').includes(got) ? [] : [question];
     });
