@@ -33,6 +33,30 @@ const SAME: Partial<Record<string, string>> = {
   showing: 'list',
 };
 
+/**
+ * Phrases read as one thing before the text is split into words. Each is narrow on purpose: a single word such as
+ * "now", "left" or "safe" would pull other questions to the wrong article.
+ */
+const PHRASES: readonly (readonly [RegExp, string])[] = [
+  // Signing in and out is about the account, not the change log.
+  [/\b(?:log|sign)(?:s|ed|ged|ned|ing|ging|ning)?(?:[ -]?(?:in|out)| into)\b/g, 'login'],
+  // Versimo's review of a pull request has two names.
+  [/\brelease[ -]checks?\b/g, 'ai review'],
+  [/\b(ai review) (?:(?:did|does|has)n['’]?t |(?:did |does |has )?not |never )run\b/g, '$1 skipped'],
+  // Both ways of paying stop by removing the key.
+  [/\bstop (?:(?:the|all) )?ai review(?:s|ing)?\b/g, 'stop anthropic key'],
+  // No article covers these, so they must not reach the account or the rollout article.
+  [/\b(?:project|module) name\b|\bname of (?:the|my|a|our) (?:project|module)\b/g, 'projectname'],
+  [/\b(?:add|invite|remove) (?:(?:a|an|another|new|more) )*(?:user|member|colleague|teammate|person)s?\b(?! (?:to|on) next)/g, 'teammember'],
+  [/\b(?:email|text)(?:ed)? (?:(?:me|us) )?(?:when|if)\b/g, 'alert notification when'],
+  [/\bgo(?:ing)? back to (?:\S+ ){0,2}?(?:version|release)\b/g, 'roll back version'],
+  [/\bcredits? (?:do (?:i|we) have )?(?:left|remaining)\b/g, 'credits'],
+  [/\b(?:(?:ran|run|runs|running) )?out of (?:free )?credits?\b/g, 'credits limit'],
+  [/\b((?:everyone|everybody)\b.*?)\bnow\b/g, '$1promote'],
+  [/\b(code\b.*?)\b(?:safe|secure)\b/g, '$1privacy'],
+  [/\b(?:safe|secure)\b(.*?\bcode)\b/g, 'privacy$1'],
+];
+
 /** Light stemming, only so that word forms meet: plural, ing and ed. */
 function stem(word: string): string {
   let out = word;
@@ -46,10 +70,11 @@ function stem(word: string): string {
 }
 
 function terms(text: string): string[] {
-  const plain = text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const lower = text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const plain = PHRASES.reduce((out, [phrase, as]) => out.replace(phrase, as), lower);
   // "10%" reads as "10 percent", and people are users.
   const words = plain.replace(/%/g, ' percent ').split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
-  const stems = words.map((w) => stem(SAME[w] ?? w));
+  const stems = words.map((w) => stem(Object.hasOwn(SAME, w) ? SAME[w]! : w));
   return [...new Set(stems.filter((w) => !STOP.has(w)))];
 }
 

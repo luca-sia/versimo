@@ -98,7 +98,7 @@ Every project and support ticket write needs the session cookie and `Origin: htt
 
 The free level of support. The help articles live in `src/help-articles.ts`, the one source, so the website can show its help pages from `GET /api/help`. A question is answered by finding the article that fits. There is no AI model call, no database change and no cost.
 
-`findHelp` in `src/help.ts` compares the words of the question with each article. It drops common words and word endings, and reads a few customer words as ours, such as repo for repository. Rare words count more, and so do words in the title or in the article's list of other words, which is never sent out. The answer is null when the best article covers too little of the question. Up to 3 related titles can come with it. The question is never stored, logged or echoed.
+`findHelp` in `src/help.ts` compares the words of the question with each article. It drops common words and word endings, and reads a few customer words and phrases as ours, such as repo for repository, log in for the account and release check for AI review. Rare words count more, and so do words in the title or in the article's list of other words, which is never sent out. The answer is null when the best article covers too little of the question. Up to 3 related titles can come with it. The question is never stored, logged or echoed.
 
 Both routes answer 404 unless the Worker var `HELP` is exactly `on`. It is off in `wrangler.jsonc`. When a feature changes, change its article in the same pull request.
 

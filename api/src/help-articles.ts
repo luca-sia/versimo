@@ -77,7 +77,7 @@ The change shows in the project history. Your apps pick it up after their cache 
 
 After that, last is empty until your next promote. The Roll back button stays off while there is no last.
 
-To fix the problem, draft a patch such as 2.4.1 and release it as usual. If your project has a connected repository and AI review set up, Versimo also tries to draft the fix as a pull request for you to check. It needs tags for both versions. On free credits it uses one.`,
+To fix the problem, draft a patch such as 2.4.1 and release it as usual. If your project has a connected repository and release checks set up, Versimo also tries to draft the fix as a pull request for you to check. It needs tags for both versions. On free credits it uses one.`,
     words: ['rollback', 'revert', 'undo', 'previous', 'break', 'broke', 'broken', 'bad', 'fail', 'crash', 'patch'],
   },
   {
@@ -92,43 +92,43 @@ To keep versimo.dev in step, have your code report the rollback with your deploy
   },
   {
     id: 'free-ai-reviews',
-    title: 'How do I turn on free AI reviews, and what are the limits?',
-    text: `Connect your GitHub repository. Then open Settings, Integrations, and press Use free credits on the AI review card.
+    title: 'How do I turn on free release checks, and what are the limits?',
+    text: `Connect your GitHub repository. Then open Settings, Integrations, and press Use free credits on the Release checks card.
 
-You get 100 credits a month, shared by your projects. One review or patch draft uses one. They reset on the 1st (UTC). Everyone on free credits also shares a daily amount, which can run out first.
+You get 100 credits a month, shared by your projects. One release check or patch draft uses one. They reset on the 1st (UTC). Everyone on free credits also shares a daily amount, which can run out first.
 
 The free AI is a basic model and can be wrong. On a long change it gives points to check, with no verdict. Your code is sent to Cloudflare, or as a backup to OpenRouter and the model provider it picks.`,
     words: ['credits', 'limit', 'reviewer', 'quota'],
   },
   {
     id: 'no-ai-review',
-    title: 'Why did my pull request get no AI review?',
+    title: 'Why did my pull request get no release check?',
     text: `Check that the project has a connected repository, and either free credits turned on or your own key.
 
-Drafts are skipped. So are pull requests from people who cannot push to the repository. A review starts when a pull request is opened, reopened, pushed to or marked ready. If you have just turned reviews on, push a commit.
+Drafts are skipped. So are pull requests from people who cannot push to the repository. A release check starts when a pull request is opened, reopened, pushed to or marked ready. If you have just turned release checks on, push a commit.
 
-A very large change is not reviewed, and you get a note instead. With free credits, your 100 or the shared daily amount may be used up. A new pull request normally gets a note about that.`,
+A very large change gets no release check, and you get a note instead. With free credits, your 100 or the shared daily amount may be used up. A new pull request normally gets a note about that.`,
     words: ['pr', 'comment', 'skipped', 'posted'],
   },
   {
     id: 'own-anthropic-key',
     title: 'How do I use my own Anthropic key, and what are the quality choices?',
-    text: `Open Settings, Integrations. On the AI review card, paste your key, choose a Quality and press Connect key. The key is checked with Anthropic, then sealed. Only its last characters are shown.
+    text: `Open Settings, Integrations. On the Release checks card, paste your key, choose a Quality and press Connect key. The key is checked with Anthropic, then sealed. Only its last characters are shown.
 
 The choices are Fast, Balanced and Best. Fast is the quickest. Best uses the strongest model. Anthropic bills the owner of the key, and no free credits are used.
 
-To change the quality later, choose it and press Save. Press Remove key to stop. AI review then stops too.`,
+To change the quality later, choose it and press Save. Press Remove key to stop. Release checks then stop too.`,
     words: ['claude', 'api', 'byok', 'model', 'fast', 'balanced', 'best', 'review'],
   },
   {
     id: 'review-rules',
-    title: 'How do I tell the AI reviewer about our rules?',
-    text: `Write them in Settings, Integrations, on the Review instructions card, and press Save instructions. You can use up to 4,000 characters. Do not put passwords or keys there.
+    title: 'How do I tell the release check about our rules?',
+    text: `Write them in Settings, Integrations, on the Release check instructions card, and press Save instructions. You can use up to 4,000 characters. Do not put passwords or keys there.
 
-The reviewer also reads guide files from your default branch: .versimo/review.md, .versimo/memory.md, and the first of AGENTS.md, AGENT.md or CLAUDE.md. A change to a guide counts once it is merged.
+The release check also reads guide files from your default branch: .versimo/review.md, .versimo/memory.md, and the first of AGENTS.md, AGENT.md or CLAUDE.md. A change to a guide counts once it is merged.
 
-These are background for the reviewer. They cannot make it approve a change or hide a finding.`,
-    words: ['instructions', 'guide', 'guidelines', 'coding', 'standards', 'conventions', 'agents'],
+These are background for the release check. They cannot make it approve a change or hide a finding.`,
+    words: ['instructions', 'guide', 'guidelines', 'coding', 'standards', 'conventions', 'agents', 'reviewer'],
   },
   {
     id: 'keys',
@@ -184,10 +184,10 @@ Archived history is removed later, not at the same moment.`,
   },
   {
     id: 'code-privacy',
-    title: 'Where does my code go during an AI review?',
-    text: `It depends on how the project pays for reviews.
+    title: 'Where does my code go during a release check?',
+    text: `It depends on how the project pays for release checks.
 
-A review sends the changed code, the pull request title and description, and your review instructions, guide files and lessons.
+A release check sends the changed code, the pull request title and description, and your review instructions, guide files and lessons.
 
 With free credits, these go to Cloudflare, which does not train on prompts or keep them. As a backup they can go to OpenRouter and the model provider it picks. Each backup request asks for zero data retention and no data collection.
 
