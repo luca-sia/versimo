@@ -92,7 +92,7 @@ To keep versimo.dev in step, have your code report the rollback with your deploy
   },
   {
     id: 'free-ai-reviews',
-    title: 'How do I turn on free release checks, and what are the limits?',
+    title: 'How do I turn on free release checks?',
     text: `Connect your GitHub repository. Then open Settings, Integrations, and press Use free credits on the Release checks card.
 
 You get 100 credits a month, shared by your projects. One release check or patch draft uses one. They reset on the 1st (UTC). Everyone on free credits also shares a daily amount, which can run out first.
@@ -122,7 +122,7 @@ To change the quality later, choose it and press Save. Press Remove key to stop.
   },
   {
     id: 'review-rules',
-    title: 'How do I tell the release check about our rules?',
+    title: 'How do I tell the release check about our coding rules and standards?',
     text: `Write them in Settings, Integrations, on the Release check instructions card, and press Save instructions. You can use up to 4,000 characters. Do not put passwords or keys there.
 
 The release check also reads guide files from your default branch: .versimo/review.md, .versimo/memory.md, and the first of AGENTS.md, AGENT.md or CLAUDE.md. A change to a guide counts once it is merged.

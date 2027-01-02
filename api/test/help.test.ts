@@ -390,3 +390,28 @@ describe('everyday questions', () => {
     assert.deepEqual(failed, KNOWN_MISSES);
   });
 });
+
+/** Cases raised by the review of the first change. Each must stay fixed. */
+const REVIEW_FIXES: [string, string][] = [
+  ['why does everyone get an error now', 'none'],
+  ['everyone has a blank page now', 'none'],
+  ['everybody lost their settings now what', 'none'],
+  ['why can everyone see the beta now', 'none'],
+  ['is it safe to put the deploy key in my code', 'keys|none'],
+  ['is my code safe with the deploy key', 'keys|none'],
+  ['is my discount code safe to share', 'none'],
+  ['why have AI reviews stopped', 'no-ai-review'],
+  ['why did release checks stop', 'no-ai-review|none'],
+  ['what is a release check', 'free-ai-reviews|none'],
+  ['where can I see the log in my project', 'older-history'],
+];
+
+describe('review findings', () => {
+  it('give the right answer and never the wrong article', () => {
+    const failed = REVIEW_FIXES.flatMap(([question, wanted]) => {
+      const got = findHelp(question).answer?.id ?? 'none';
+      return wanted.split('|').includes(got) ? [] : [`${question}: wanted ${wanted}, got ${got}`];
+    });
+    assert.deepEqual(failed, []);
+  });
+});

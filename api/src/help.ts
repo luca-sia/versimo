@@ -39,10 +39,12 @@ const SAME: Partial<Record<string, string>> = {
  */
 const PHRASES: readonly (readonly [RegExp, string])[] = [
   // Signing in and out is about the account, not the change log.
-  [/\b(?:log|sign)(?:s|ed|ged|ned|ing|ging|ning)?(?:[ -]?(?:in|out)| into)\b/g, 'login'],
+  [/(?<!\bthe )(?<!\ba )(?<!\ban )(?<!\bmy )(?<!\bour )(?<!\byour )(?<!\bthis )(?<!\bthat )(?<!\bits )(?<!\btheir )(?<!\bhis )(?<!\bher )\b(?:log|sign)(?:s|ed|ged|ned|ing|ging|ning)?(?:[ -]?(?:in|out)| into)\b/g, 'login'],
   // Versimo's review of a pull request has two names.
   [/\brelease[ -]checks?\b/g, 'ai review'],
   [/\b(ai review) (?:(?:did|does|has)n['’]?t |(?:did |does |has )?not |never )run\b/g, '$1 skipped'],
+  // A review that stopped is the skipped review article.
+  [/\bai reviews? (?:(?:have|has|had|did|does|do|is|are|was|were) )?(?:not )?stop(?:ped|s|ping)?\b/g, 'ai review skipped'],
   // Both ways of paying stop by removing the key.
   [/\bstop (?:(?:the|all) )?ai review(?:s|ing)?\b/g, 'stop anthropic key'],
   // No article covers these, so they must not reach the account or the rollout article.
@@ -52,9 +54,9 @@ const PHRASES: readonly (readonly [RegExp, string])[] = [
   [/\bgo(?:ing)? back to (?:\S+ ){0,2}?(?:version|release)\b/g, 'roll back version'],
   [/\bcredits? (?:do (?:i|we) have )?(?:left|remaining)\b/g, 'credits'],
   [/\b(?:(?:ran|run|runs|running) )?out of (?:free )?credits?\b/g, 'credits limit'],
-  [/\b((?:everyone|everybody)\b.*?)\bnow\b/g, '$1promote'],
-  [/\b(code\b.*?)\b(?:safe|secure)\b/g, '$1privacy'],
-  [/\b(?:safe|secure)\b(.*?\bcode)\b/g, 'privacy$1'],
+  [/\b((?:everyone|everybody)\b.*?\b(?:get|gets|getting|receive|receives)\b.*?\b(?:new )?(?:version|release|build)\b)(?:\s+now\b)?/g, '$1 promote'],
+  // Only the customer's own code, and not when a key is named.
+  [/^(?!.*\bkeys?\b)(.*?\b(?:my|our)\s+code\b.*?)\b(?:safe|secure)\b/g, '$1privacy'],
 ];
 
 /** Light stemming, only so that word forms meet: plural, ing and ed. */
