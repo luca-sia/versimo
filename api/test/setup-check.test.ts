@@ -34,7 +34,7 @@ const healthy: SetupState = {
   credits: undefined,
   posthogUnreadable: false,
   slackUnreadable: false,
-  modules: [{ module: 'billing', healthy: true }],
+  modules: [{ module: 'billing', healthy: true, last: '1.0.0' }],
   readKey: true,
 };
 
@@ -110,9 +110,9 @@ describe('checkSetup', () => {
 
   it('lists the unhealthy modules, true with and without a last version', () => {
     const modules = [
-      { module: 'billing', healthy: false },
-      { module: 'cart', healthy: true },
-      { module: 'search', healthy: false },
+      { module: 'billing', healthy: false, last: '1.0.0' },
+      { module: 'cart', healthy: true, last: '1.0.0' },
+      { module: 'search', healthy: false, last: null },
     ];
     const [found] = checkSetup({ ...healthy, modules });
     assert.equal(found!.id, 'module-unhealthy');
@@ -128,6 +128,40 @@ describe('checkSetup', () => {
     assert.match(textOf({ readKey: false }, 'no-read-key'), /only need/);
   });
 
+  it('gives every finding the fix its button runs', () => {
+    const fixOf = (over: Partial<SetupState>, id: string) =>
+      checkSetup({ ...healthy, ...over }).find((f) => f.id === id)!.fix;
+    const open = (place: string, label: string) => ({ action: 'open', place, label });
+    assert.deepEqual(fixOf({ github: { repo: null } }, 'repository-not-chosen'), open('github', 'Choose a repository'));
+    assert.deepEqual(fixOf({ github: null }, 'reviews-without-repository'), open('github', 'Connect GitHub'));
+    assert.deepEqual(fixOf({ github: null, ai: 'off' }, 'github-not-connected'), open('github', 'Connect GitHub'));
+    assert.deepEqual(fixOf({ ai: 'own-key-unreadable' }, 'ai-key-unreadable'), open('ai', 'Check your Anthropic key'));
+    assert.deepEqual(fixOf({ posthogUnreadable: true }, 'posthog-key-unreadable'), open('posthog', 'Check your PostHog key'));
+    assert.deepEqual(fixOf({ slackUnreadable: true }, 'slack-webhook-unreadable'), open('slack', 'Check your Slack webhook'));
+    assert.deepEqual(fixOf({ ai: 'credits', credits: { left: 0 } }, 'credits-used-up'), open('ai', 'Add your own key'));
+    assert.deepEqual(fixOf({ modules: [] }, 'no-modules'), open('modules', 'Add a module'));
+    assert.deepEqual(fixOf({ readKey: false }, 'no-read-key'), open('keys', 'Create a read key'));
+  });
+
+  it('offers free credits only while some are left', () => {
+    const fix = (credits: SetupState['credits']) =>
+      checkSetup({ ...healthy, ai: 'off', credits }).find((f) => f.id === 'reviews-off')!.fix;
+    assert.deepEqual(fix({ left: 1 }), { action: 'use-credits', label: 'Use free credits' });
+    for (const none of [{ left: 0 }, undefined]) {
+      assert.deepEqual(fix(none), { action: 'open', place: 'ai', label: 'Add your own key' });
+    }
+  });
+
+  it('offers a roll back only for unhealthy modules with a last version', () => {
+    const fix = (modules: SetupState['modules']) =>
+      checkSetup({ ...healthy, modules }).find((f) => f.id === 'module-unhealthy')!.fix;
+    const billing = { module: 'billing', healthy: false, last: '1.0.0' };
+    const search = { module: 'search', healthy: false, last: null };
+    const fine = { module: 'sign-in', healthy: true, last: '1.0.0' };
+    assert.deepEqual(fix([billing, search, fine]), { action: 'rollback', modules: ['billing'], label: 'Roll back' });
+    assert.deepEqual(fix([search, fine]), { action: 'open', place: 'modules', label: 'Open Modules' });
+  });
+
   it('puts problems before setup steps, each in a fixed order', () => {
     const all = checkSetup({
       github: { repo: null },
@@ -135,7 +169,7 @@ describe('checkSetup', () => {
       credits: undefined,
       posthogUnreadable: true,
       slackUnreadable: true,
-      modules: [{ module: 'billing', healthy: false }],
+      modules: [{ module: 'billing', healthy: false, last: '1.0.0' }],
       readKey: false,
     });
     assert.deepEqual(all.map((f) => [f.level, f.id]), [
@@ -159,7 +193,7 @@ describe('checkSetup', () => {
       { ai: 'off' },
       { ai: 'off', credits: { left: 3 } },
       { ai: 'own-key-unreadable', posthogUnreadable: true, slackUnreadable: true, readKey: false },
-      { ai: 'credits', credits: { left: 0 }, modules: [{ module: 'billing', healthy: false }] },
+      { ai: 'credits', credits: { left: 0 }, modules: [{ module: 'billing', healthy: false, last: '1.0.0' }] },
     ];
     for (const f of states.flatMap((s) => checkSetup({ ...healthy, ...s }))) {
       assert.doesNotMatch(`${f.title} ${f.text}`, /[;\u2013\u2014]| - |KMS|Worker|store|seal/i, f.id);
