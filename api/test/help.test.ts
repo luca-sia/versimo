@@ -84,6 +84,8 @@ const ANSWERED: [string, string][] = [
   ['How do I install Versimo?', 'install'],
   ['Change my email address', 'account'],
   ['How do I reset my password?', 'account'],
+  ['I cannot log in', 'account'],
+  ['How do I stop AI reviews?', 'own-anthropic-key'],
   ['Is there a Python package?', 'install'],
   ['Do you keep a copy of my source code?', 'code-privacy'],
   ['How do I stop the Slack messages?', 'slack-alerts'],
@@ -119,6 +121,7 @@ const UNANSWERED = [
   'can you please help me with this',
   'what is that and why',
   'Tell me a joke',
+  'How do I add a user?',
   'Who won the football last night?',
   'How do I bake a chocolate cake?',
   'Is my invoice overdue?',
@@ -192,6 +195,11 @@ describe('findHelp', () => {
       assert.ok(related.length <= 3, question);
       assert.ok(!related.some((a) => a.id === answer!.id), question);
     }
+  });
+
+  it('reads a word such as constructor as itself', () => {
+    const only: HelpArticle[] = [{ id: 'code', title: 'What is a constructor?', text: 'It builds.', words: [] }];
+    assert.equal(findHelp('constructor', only).answer?.id, 'code');
   });
 
   it('takes its own list of articles', () => {
@@ -280,5 +288,130 @@ describe('help routes', () => {
       assert.equal((await ask({ question: 'How do I promote?' })).status, 404);
       assert.equal((await ask({}, {}, 'GET')).status, 404);
     }
+  });
+});
+
+const FIRST_HALF: [string, string][] = [
+  ['I cannot log in', 'account'],
+  ['How do I stop AI reviews?', 'free-ai-reviews|own-anthropic-key|none'],
+  ['how do I change the project name', 'none'],
+  ['can I get an email when it rolls back', 'slack-alerts|none'],
+  ['I can\'t sign in', 'account'],
+  ['the release check did not run', 'no-ai-review'],
+  ['how many credits do I have left', 'free-ai-reviews'],
+  ['I ran out of credits', 'free-ai-reviews'],
+  ['everyone should get the new version now', 'promote'],
+  ['go back to yesterday\'s version', 'roll-back'],
+  ['is my code safe', 'code-privacy'],
+  ['turn off the AI reviewer', 'free-ai-reviews|own-anthropic-key|none'],
+  ['can my colleague see my project', 'none'],
+  ['no release check on my pull request', 'no-ai-review'],
+  ['what does a release check cost', 'free-ai-reviews|none'],
+  ['how do I upgrade my plan', 'none'],
+  ['how do I get an invoice', 'none'],
+  ['can I pay by bank transfer', 'none'],
+  ['how do I delete a module', 'delete-and-export'],
+  ['how do I remove GitHub', 'connect-github'],
+  ['connect a second repository', 'connect-github|none'],
+  ['I lost my deploy key', 'keys'],
+  ['users are still on the old version', 'release-next|promote|none'],
+  ['how do I stop the rollout', 'release-next|none'],
+  ['something broke after I released', 'roll-back'],
+  ['send alerts to Microsoft Teams', 'none'],
+  ['which PostHog key do I need', 'posthog'],
+  ['can I use OpenAI instead of Claude', 'none'],
+  ['do you sell my data', 'none'],
+  ['who changed the version yesterday', 'older-history|none'],
+  ['how do I use it in React Native', 'install'],
+  ['the website is slow', 'none'],
+  ['I want to talk to someone', 'none'],
+  ['hello', 'none'],
+  ['help', 'none'],
+];
+
+/** Kept back while the search was changed, then run once. */
+const SECOND_HALF: [string, string][] = [
+  ['how do I log out', 'account'],
+  ['How do I add a user?', 'none'],
+  ['set next back to 0', 'release-next|none'],
+  ['where is my data stored', 'none'],
+  ['my sign in link expired', 'account'],
+  ['how do I turn on release checks', 'free-ai-reviews'],
+  ['when do my credits come back', 'free-ai-reviews'],
+  ['is it safe to put the key in my website', 'keys'],
+  ['the roll back button is grey', 'roll-back'],
+  ['does it roll back by itself at night', 'automatic-rollback'],
+  ['show me what changed last week', 'older-history'],
+  ['how do I invite my team', 'none'],
+  ['how do I rename my project', 'none'],
+  ['how do I stop release checks', 'free-ai-reviews|own-anthropic-key|none'],
+  ['can I buy more credits', 'none'],
+  ['how much does Pro cost', 'none'],
+  ['where is my receipt', 'none'],
+  ['delete my account', 'delete-and-export'],
+  ['rename a module', 'none'],
+  ['how do I change the repository', 'connect-github|repository-not-listed'],
+  ['how do I get a new read key', 'keys'],
+  ['who can see my key', 'keys|none'],
+  ['why does nobody get the new version', 'release-next'],
+  ['the promote button does not work', 'promote|none'],
+  ['how do I set a health check', 'automatic-rollback'],
+  ['slack messages stopped', 'slack-alerts'],
+  ['does it work with LaunchDarkly', 'none'],
+  ['which AI model do you use', 'free-ai-reviews|own-anthropic-key|code-privacy'],
+  ['how do I download my data', 'delete-and-export'],
+  ['does it work with Flutter', 'none'],
+  ['do you have a Rust library', 'none'],
+  ['I found a bug', 'none'],
+  ['how do I contact support', 'none'],
+  ['thanks', 'none'],
+];
+
+/** Cases the search still fails. Listed so the gap is on record, and taken off once one passes. */
+const KNOWN_MISSES: string[] = [
+  // Wrong article.
+  'set next back to 0',
+  'where is my data stored',
+  // No answer, though an article fits.
+  'my sign in link expired',
+  'when do my credits come back',
+  'is it safe to put the key in my website',
+  'the roll back button is grey',
+  'does it roll back by itself at night',
+  'show me what changed last week',
+];
+
+describe('everyday questions', () => {
+  it('give a fitting article, or none where no article covers them', () => {
+    const failed = [...FIRST_HALF, ...SECOND_HALF].flatMap(([question, wanted]) => {
+      const got = findHelp(question).answer?.id ?? 'none';
+      return wanted.split('|').includes(got) ? [] : [question];
+    });
+    assert.deepEqual(failed, KNOWN_MISSES);
+  });
+});
+
+/** Cases raised by the review of the first change. Each must stay fixed. */
+const REVIEW_FIXES: [string, string][] = [
+  ['why does everyone get an error now', 'none'],
+  ['everyone has a blank page now', 'none'],
+  ['everybody lost their settings now what', 'none'],
+  ['why can everyone see the beta now', 'none'],
+  ['is it safe to put the deploy key in my code', 'keys|none'],
+  ['is my code safe with the deploy key', 'keys|none'],
+  ['is my discount code safe to share', 'none'],
+  ['why have AI reviews stopped', 'no-ai-review'],
+  ['why did release checks stop', 'no-ai-review|none'],
+  ['what is a release check', 'free-ai-reviews|none'],
+  ['where can I see the log in my project', 'older-history'],
+];
+
+describe('review findings', () => {
+  it('give the right answer and never the wrong article', () => {
+    const failed = REVIEW_FIXES.flatMap(([question, wanted]) => {
+      const got = findHelp(question).answer?.id ?? 'none';
+      return wanted.split('|').includes(got) ? [] : [`${question}: wanted ${wanted}, got ${got}`];
+    });
+    assert.deepEqual(failed, []);
   });
 });
