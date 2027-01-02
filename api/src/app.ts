@@ -2317,7 +2317,7 @@ export function createApp(deps: Deps) {
     }
     if (sub === 'pictures' && method === 'GET') {
       if (!moduleName) return pictures.list(p.id, await store.listModules(p.id));
-      if (action && !extra) return pictures.get(p.id, moduleName, action);
+      if (action && !extra) return pictures.get(p.id, await store.listModules(p.id), moduleName, action);
     }
     if (sub === 'archive-requests' && !moduleName) return archiveRequests(s, p.id, request);
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);

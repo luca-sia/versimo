@@ -91,6 +91,14 @@ describe('pictures of modules', () => {
     assert.equal(bucket!.objects.size, 2);
   });
 
+  it('does not open a retired version picture still in the bucket', async () => {
+    const { deploy, as, ownerId, bucket } = await board();
+    for (const v of ['1.0.0', '1.1.0', '1.2.0']) assert.equal((await deploy('PUT', `/pictures/checkout/${v}`, png(v))).status, 201);
+    assert.equal((await deploy('POST', '/modules/checkout/promote', {})).status, 200);
+    assert.equal(bucket!.objects.size, 3);
+    assert.equal((await as(ownerId, '/pictures/checkout/1.0.0')).status, 404);
+  });
+
   it('hides pictures from other people and from a request with no session', async () => {
     const { deploy, as, store, app, project } = await board();
     assert.equal((await deploy('PUT', '/pictures/checkout/1.2.0', png())).status, 201);
@@ -118,6 +126,17 @@ describe('pictures of modules', () => {
     for (let i = 1; i < MAX_PICTURES; i++) bucket.objects.set(`updates/p/pictures/m${i}/1.0.0`, { bytes: png(), uploaded: new Date() });
     await assert.rejects(send('1.1.0'), /already keeps/);
     assert.equal((await send('1.0.0')).status, 201);
+  });
+
+  it('does not count retired pictures of the module toward the cap', async () => {
+    const bucket = new MemoryBucket();
+    const modules = [{ module: 'checkout', last: null, current: '1.0.0', next: '1.1.0' }] as never;
+    const pictures = createPictures({ bucket });
+    const send = (version: string) =>
+      pictures.put('p', async () => modules, 'checkout', version, new Request(ORIGIN, { method: 'PUT', body: png() }));
+    for (let i = 0; i < MAX_PICTURES; i++) bucket.objects.set(`updates/p/pictures/checkout/0.0.${i}`, { bytes: png(), uploaded: new Date() });
+    assert.equal((await send('1.0.0')).status, 201);
+    assert.equal(bucket.objects.size, 1);
   });
 
   it('goes away with the project', async () => {
