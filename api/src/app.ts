@@ -95,6 +95,7 @@ import { isRegion, keyHint, posthog, type PosthogLink, type SyncResult } from '.
 import { seal, unseal, type Kms } from './seal.js';
 import { FREE_PLAN_LIMITS, projectLimitSentence, type PlanLimits, type PlanLimitsOf } from './plan-limits.js';
 import { recordCacheUrl, RECORD_EDGE_TTL, type RecordsEdge } from './records-edge.js';
+import { createPictures } from './pictures.js';
 import { createUpdates, signBody, type UpdatesDeps } from './updates.js';
 import { checkSetup } from './setup-check.js';
 import { isSlackWebhook, postSlack, slackText } from './slack.js';
@@ -439,6 +440,7 @@ export function createApp(deps: Deps) {
   const doFetch = deps.fetch ?? fetch;
   const changeSettings = deps.changeSettings ?? (async () => NO_CHANGE_RULES);
   const updates = createUpdates(deps.updates);
+  const pictures = createPictures({ bucket: deps.updates?.bucket });
 
   async function checkChange(projectId: string, input: object): Promise<void> {
     const missing = missingChangeFields(await changeSettings(projectId), input);
@@ -1041,6 +1043,9 @@ export function createApp(deps: Deps) {
       const input = await body(request);
       await checkChange(owner.projectId, input);
       return updates.publishBundle(owner.projectId, await store.listModules(owner.projectId), moduleName, input, actorOf(actor));
+    }
+    if (collection === 'pictures' && moduleName && action && !extra && request.method === 'PUT') {
+      return pictures.put(owner.projectId, () => store.listModules(owner.projectId), moduleName, action, request);
     }
     if (collection !== 'modules' || extra) throw new HttpError(404, 'Not found');
     if (!moduleName && request.method === 'GET') return json({ modules: await store.listModules(owner.projectId) });
@@ -2309,6 +2314,10 @@ export function createApp(deps: Deps) {
     if (sub === 'github' && moduleName === 'connect' && !action && method === 'GET') return githubConnect(s, p.id, url);
     if (sub === 'history' && !moduleName && method === 'GET') {
       return json({ history: await store.listHistory(p.id, historyLimit(url)) });
+    }
+    if (sub === 'pictures' && method === 'GET') {
+      if (!moduleName) return pictures.list(p.id, await store.listModules(p.id));
+      if (action && !extra) return pictures.get(p.id, moduleName, action);
     }
     if (sub === 'archive-requests' && !moduleName) return archiveRequests(s, p.id, request);
     if (sub === 'modules' && !moduleName && method === 'POST') return createModule(s, p.id, request);

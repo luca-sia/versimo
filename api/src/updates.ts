@@ -119,7 +119,8 @@ export async function stableUuid(...parts: string[]): Promise<string> {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-const projectPrefix = (projectId: string) => `updates/${projectId}/`;
+/** Everything a project keeps in the bucket is under here, so deleting the project clears it. */
+export const projectPrefix = (projectId: string) => `updates/${projectId}/`;
 const assetKey = (projectId: string, hash: string) => `${assetPrefix(projectId)}${hash}`;
 const assetPrefix = (projectId: string) => `${projectPrefix(projectId)}assets/`;
 const bundleKey = (projectId: string, module: string, version: string, platform: Platform, runtime: string) =>
@@ -229,8 +230,8 @@ const sameBundle = (a: StoredBundle, b: StoredBundle) =>
   JSON.stringify([a.launchAsset, a.assets, a.metadata]) === JSON.stringify([b.launchAsset, b.assets, b.metadata]);
 
 /** The request body, refused with 413 once it passes the limit. */
-async function readCapped(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
-  const tooLarge = () => new HttpError(413, `An asset is at most ${limit} bytes`);
+export async function readCapped(request: Request, limit: number, what = 'An asset'): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () => new HttpError(413, `${what} is at most ${limit} bytes`);
   if (Number(request.headers.get('content-length') ?? 0) > limit) throw tooLarge();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -279,6 +280,18 @@ const sum = (objects: ListedObject[]) => objects.reduce((n, o) => n + o.size, 0)
  */
 const notAfter = (a: ListedObject, b: ListedObject) => a.uploaded.getTime() <= b.uploaded.getTime();
 
+/** Every object under a prefix, across pages. */
+export async function listAll(bucket: UpdatesBucket, prefix: string): Promise<ListedObject[]> {
+  const out: ListedObject[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    out.push(...page.objects);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
 export function createUpdates(deps: UpdatesDeps = {}) {
   function bucket(): UpdatesBucket {
     if (!deps.bucket) throw new HttpError(503, 'Updates are not set up');
@@ -302,16 +315,7 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     return json({ missing: unique.filter((_, i) => !found[i]) });
   }
 
-  async function listAssets(projectId: string): Promise<ListedObject[]> {
-    const out: ListedObject[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await bucket().list({ prefix: assetPrefix(projectId), cursor });
-      out.push(...page.objects);
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
-    return out;
-  }
+  const listAssets = (projectId: string) => listAll(bucket(), assetPrefix(projectId));
 
   /** Stores one asset under its own hash, once. */
   async function putAsset(projectId: string, hash: string, request: Request): Promise<Response> {
@@ -498,18 +502,11 @@ export function createUpdates(deps: UpdatesDeps = {}) {
     return res;
   }
 
-  /** Deletes every bundle and asset stored for one project. */
+  /** Deletes every bundle, asset and picture stored for one project. */
   async function deleteProject(projectId: string): Promise<void> {
     if (!deps.bucket) return;
     const b = deps.bucket;
-    const prefix = projectPrefix(projectId);
-    const keys: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await b.list({ prefix, cursor });
-      keys.push(...page.objects.map((o) => o.key));
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
+    const keys = (await listAll(b, projectPrefix(projectId))).map((o) => o.key);
     for (let i = 0; i < keys.length; i += 100) {
       await Promise.all(keys.slice(i, i + 100).map((key) => b.delete(key)));
     }
