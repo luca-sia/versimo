@@ -117,11 +117,15 @@ test('release journey: CLI create, draft, rollout, promote and rollback reach th
   }
 })
 
-test('the e2e workflow runs the end-to-end journey on every pull request and push to main', () => {
-  const workflow = readFileSync(join(root, '.github/workflows/e2e.yml'), 'utf8')
-  assert.match(workflow, /on:\n\s+pull_request:/)
-  assert.match(workflow, /push:\n\s+branches: \[main\]/)
-  assert.match(workflow, /node --import tsx --test e2e\/\*\.test\.ts/)
-  assert.match(workflow, /npm ci --prefix api/)
-  assert.match(workflow, /tsc -p e2e\/tsconfig\.json/)
+test('CI runs the end-to-end journey when the library or the API changes, and nightly', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
+  const job = workflow.match(/^ {2}e2e:\n([\s\S]*?)(?=^ {2}[a-z]+:\n)/m)?.[1] ?? ''
+  assert.match(job, /if: needs\.changes\.outputs\.e2e == 'true'/)
+  assert.match(job, /node --import tsx --test e2e\/\*\.test\.ts/)
+  assert.match(job, /npm ci --prefix api/)
+  assert.match(job, /tsc -p e2e\/tsconfig\.json/)
+  assert.match(workflow, /e2e: \$\{\{ steps\.affected\.outputs\.e2e \}\}/)
+  assert.match(workflow, /^ {2}schedule:/m)
+  const map = JSON.parse(readFileSync(join(root, 'versimo.ci.json'), 'utf8'))
+  assert.deepEqual(map.modules.e2e.uses, ['api', 'ts'])
 })

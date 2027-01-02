@@ -6,6 +6,7 @@
       "uses": ["spec"]
     },
     "api": { "paths": ["api/"], "uses": ["ts"] },
+    "e2e": { "paths": ["e2e/"], "uses": ["api", "ts"] },
     "python": { "paths": ["packages/python/"], "uses": ["spec"] },
     "go": { "paths": ["packages/go/"], "uses": ["spec"] },
     "kotlin": { "paths": ["packages/kotlin/"], "uses": ["spec", "ts"] },

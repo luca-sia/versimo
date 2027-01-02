@@ -23,22 +23,28 @@ test('a port change runs only that port', () => {
 });
 
 test('a TypeScript change runs TypeScript and the API that uses it', () => {
-  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'kotlin', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'e2e', 'kotlin', 'swift', 'ts']);
 });
 
 test('a TypeScript or spec change also runs the Kotlin and Swift ports, so vectors are proved in each', () => {
-  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'kotlin', 'swift', 'ts']);
-  assert.deepEqual(on(repoMap, ['schema/module-record.schema.json']), ['api', 'go', 'kotlin', 'python', 'spec', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['src/bucket.ts']), ['api', 'e2e', 'kotlin', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['schema/module-record.schema.json']), ['api', 'e2e', 'go', 'kotlin', 'python', 'spec', 'swift', 'ts']);
   assert.deepEqual(on(repoMap, ['packages/kotlin/build.gradle.kts']), ['kotlin']);
   assert.deepEqual(on(repoMap, ['Package.swift']), ['swift']);
 });
 
-test('an API change runs only the API', () => {
-  assert.deepEqual(on(repoMap, ['api/src/app.ts']), ['api']);
+test('an API change runs the API and the end to end test', () => {
+  assert.deepEqual(on(repoMap, ['api/src/app.ts']), ['api', 'e2e']);
 });
 
 test('a test vector change runs every language, through what uses them', () => {
-  assert.deepEqual(on(repoMap, ['spec/vectors.json']), ['api', 'go', 'kotlin', 'python', 'spec', 'swift', 'ts']);
+  assert.deepEqual(on(repoMap, ['spec/vectors.json']), ['api', 'e2e', 'go', 'kotlin', 'python', 'spec', 'swift', 'ts']);
+});
+
+test('the end to end test runs for the library and the API, not for another language', () => {
+  assert.deepEqual(on(repoMap, ['e2e/release-journey.test.ts']), ['e2e']);
+  assert.ok(on(repoMap, ['api/src/app.ts']).includes('e2e'));
+  assert.ok(!on(repoMap, ['packages/python/src/versimo/client.py']).includes('e2e'));
 });
 
 test('docs alone run nothing', () => {
