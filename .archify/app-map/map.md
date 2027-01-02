@@ -10,7 +10,7 @@ Other maps, linked and not repeated here:
 
 - Platform map: `luca-sia/lucaversia` `.archify/app-map/`
 - Connection map: `luca-sia/lucaversia` `.archify/app-map/connections/`
-- Umbrella map: `luca-sia/lucasia` PR 1195
+- Umbrella map: `luca-sia/lucasia` `.archify/app-map/`
 
 ## What is drawn
 
