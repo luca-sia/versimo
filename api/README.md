@@ -188,7 +188,7 @@ Email alerts are not built. Health check alerts from your own monitor are separa
 
 Automatic support for one project. `GET /api/projects/:id/setup-check` reads the project's saved settings and answers `{ findings, checkedAt }`. It changes nothing and uses no AI. `checkedAt` is an ISO date and time.
 
-A finding is `{ id, level, title, text, modules? }`. `level` is `problem` or `setup`. Problems come first, each group in the order below, and an empty list means nothing was found. No finding holds a key, a webhook, a hint, an email or a name of a person.
+A finding is `{ id, level, title, text, fix, modules? }`. `level` is `problem` or `setup`. Problems come first, each group in the order below, and an empty list means nothing was found. No finding holds a key, a webhook, a hint, an email or a name of a person.
 
 | Level | `id` | When |
 | --- | --- | --- |
@@ -201,6 +201,27 @@ A finding is `{ id, level, title, text, modules? }`. `level` is `problem` or `se
 | `setup` | `github-not-connected` | GitHub is not connected and no release check is set up |
 | `setup` | `reviews-off` | A repository is linked with no AI choice, or with a free credits choice while free credits are not on |
 | `setup` | `no-read-key` | There are modules and no read key |
+
+`fix` says what the button on a finding does, as data:
+
+- `{ action: 'open', place, label }` opens the app at `place`: `github`, `ai`, `posthog`, `slack`, `keys` or `modules`.
+- `{ action: 'use-credits', label }` stands for `PUT /api/projects/:id/ai` with `{ "quality": "fast" }`.
+- `{ action: 'rollback', modules, label }` stands for `POST /api/projects/:id/modules/:module/rollback`, once for each module named.
+
+| `id` | `fix` |
+| --- | --- |
+| `repository-not-chosen` | `open` at `github`, `Choose a repository` |
+| `reviews-without-repository`, `github-not-connected` | `open` at `github`, `Connect GitHub` |
+| `ai-key-unreadable` | `open` at `ai`, `Check your Anthropic key` |
+| `posthog-key-unreadable` | `open` at `posthog`, `Check your PostHog key` |
+| `slack-webhook-unreadable` | `open` at `slack`, `Check your Slack webhook` |
+| `credits-used-up` | `open` at `ai`, `Add your own key` |
+| `module-unhealthy` | `rollback` naming unhealthy modules with a last version, `Roll back`. With none, `open` at `modules`, `Open Modules` |
+| `no-modules` | `open` at `modules`, `Add a module` |
+| `reviews-off` | `use-credits`, `Use free credits` while some credits are left. Otherwise `open` at `ai`, `Add your own key` |
+| `no-read-key` | `open` at `keys`, `Create a read key` |
+
+The API never runs a fix by itself. The customer presses the button.
 
 It does not ask GitHub, PostHog, Slack or Anthropic, so a key or webhook revoked there is not seen, and nor is a removed repository permission. The only outside call is to the KMS, to open a sealed value. It also does not see the daily amount of free AI that everyone shares, or another project on the same repository whose key pays for the release checks. A failed read of the database answers 500, never a shorter list.
 
