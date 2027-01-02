@@ -75,7 +75,10 @@ export function createPictures(deps: { bucket?: UpdatesBucket }) {
     if (!type) throw new HttpError(415, 'A picture is a PNG, JPEG or WebP file');
     const key = pictureKey(projectId, module, version);
     const kept = await stored(projectId);
-    if (kept.length >= MAX_PICTURES && !kept.some((p) => p.key === key)) {
+    const current = await find();
+    const keepNow = current ? slots(current) : [];
+    const retired = kept.filter((p) => p.module === module && !keepNow.includes(p.version));
+    if (kept.length - retired.length >= MAX_PICTURES && !kept.some((p) => p.key === key)) {
       throw new HttpError(413, `This project already keeps ${MAX_PICTURES} pictures`);
     }
     await b.put(key, bytes.buffer, { httpMetadata: { contentType: type } });
@@ -94,8 +97,12 @@ export function createPictures(deps: { bucket?: UpdatesBucket }) {
     return json({ pictures });
   }
 
-  async function get(projectId: string, module: string, segment: string): Promise<Response> {
-    const found = await bucket().get(pictureKey(projectId, module, versionIn(segment)));
+  async function get(projectId: string, modules: StoredModule[], module: string, segment: string): Promise<Response> {
+    const b = bucket();
+    const version = versionIn(segment);
+    const inUse = modules.some((m) => m.module === module && slots(m).includes(version));
+    if (!inUse) throw new HttpError(404, 'No such picture');
+    const found = await b.get(pictureKey(projectId, module, version));
     const type = TYPES.find((t) => t === found?.httpMetadata?.contentType);
     if (!found || !type) throw new HttpError(404, 'No such picture');
     return new Response(found.body, {

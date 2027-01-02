@@ -79,7 +79,7 @@ It signs people in through Lucasia ID, the issuer at `https://lucasia.ai/api/aut
 | `POST /api/deploy/modules/:module/:action` | CI: `draft`, `rollout`, `promote` or `rollback`, with the same body as the app routes. Logged as "Deploy key" |
 | `PUT /api/deploy/pictures/:module/:version` | CI: the picture of one version, as the raw bytes of the file. See [Pictures of modules](#pictures-of-modules) |
 | `GET /api/projects/:id/pictures` | `{ pictures: [{ module, version, at }] }`, the pictures of versions that are last, current or next now |
-| `GET /api/projects/:id/pictures/:module/:version` | The picture itself, for the owner only |
+| `GET /api/projects/:id/pictures/:module/:version` | The picture itself, for the owner only, when the version is last, current or next |
 | `GET`, `PUT /api/deploy/registry` | CI: read or replace the project's registry record. A record that fails `validateRegistry` answers 400 with the reasons. A `PUT` also adds one `registry` line to the history (the module reads `registry:<name>`, `detail` has the change fields and the pins that changed). A `PUT` carries the project's required change fields next to the record's keys, as every change does. |
 | `GET /api/deploy/plans`, `GET`, `PUT /api/deploy/plans/:plan` | CI: list the plans that have a record, read one, or replace one. The record has the shape of a registry record, must pass `validateRegistry` and must be named `plan-<plan>` in `registry`, otherwise 400 with the reasons. The holders' `props` are the plan's limits for each app. A `PUT` adds one `registry` line to the history (`registry:plan-<plan>`), carries the project's required change fields and clears the edge copy. |
 | `GET /api/records/:readKey/plan-:plan.json` | The plan's record as saved, for an app holding the read key (the Lucasia app reads the allowed apps and their limits here). Same CORS, caching and `x-versimo-signature` as a module record. A module named `plan-<plan>` wins over the record. A miss is a 404. Needs migration 0019. |
@@ -243,8 +243,8 @@ The visual board of the app shows what each version of a module looks like. Vers
       https://versimo.dev/api/deploy/pictures/checkout/1.2.0
 
 - A picture is a PNG, JPEG or WebP file of at most 512 KB. The type is read from the bytes, not from what the sender says, and SVG is refused because it can hold script.
-- The version must be last, current or next of the module, otherwise the answer is 409. Sending it again replaces it. Each upload also drops this module's pictures of versions that are none of them any more. A project keeps up to 600.
-- Only the project's owner can list or open pictures, with a session. They are not behind the read key. Take them with test data, never with a customer's real data on the screen.
+- The version must be last, current or next of the module, otherwise the answer is 409. Sending it again replaces it. Each upload also drops this module's pictures of versions that are none of them any more. A project keeps up to 600 pictures of versions in use, so retired ones do not count toward the cap.
+- Only the project's owner can list or open pictures, with a session. Opening one answers 404 when its version is no longer last, current or next. They are not behind the read key. Take them with test data, never with a customer's real data on the screen.
 - They live in the `UPDATES` bucket under `updates/<projectId>/pictures/` and are deleted with the project or the account. Without the bucket the routes answer 503. No migration is needed, and the version before ignores them.
 
 <a id="the-memory-of-ai-reviews"></a>
